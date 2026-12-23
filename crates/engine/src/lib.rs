@@ -11,113 +11,255 @@ pub mod tls;
 pub mod transfer;
 
 use afterlight_protocol::*;
-use anyhow::{anyhow, bail, Context, Result};
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use anyhow::{Context, Result, anyhow, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use net::Link;
 use parking_lot::Mutex;
-use serde::{de::DeserializeOwned, Deserialize};
-use serde_json::{json, Value};
-use std::{collections::{HashMap, HashSet}, net::IpAddr, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU16, Ordering::SeqCst}, Arc}, time::Duration};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU16, Ordering::SeqCst},
+    },
+    time::Duration,
+};
 use store::{Host, Settings, Store};
-use tokio::sync::{broadcast, Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore, broadcast};
 use transfer::{Kind, Transfers};
 
 #[derive(Clone)]
-pub struct Dirs { pub data: PathBuf, pub cache: PathBuf, pub downloads: PathBuf, pub pictures: PathBuf, pub resources: PathBuf }
+pub struct Dirs {
+    pub data: PathBuf,
+    pub cache: PathBuf,
+    pub downloads: PathBuf,
+    pub pictures: PathBuf,
+    pub resources: PathBuf,
+}
 type Current = (Arc<Link>, tokio::task::JoinHandle<()>);
 
 pub struct Engine {
-    pub store: Store, pub dirs: Dirs, pub transfers: Transfers, pub play: session::Playing, pub mpv_options: Vec<(String, String)>,
-    ev: broadcast::Sender<Value>, link: Mutex<Option<Current>>, host: tokio::sync::Mutex<Option<afterlight_server::Running>>, host_view: Mutex<Option<Value>>,
-    peer: Mutex<Option<(u16, String)>>, pub(crate) loopback_port: AtomicU16, pub(crate) secret: String, pub(crate) tick: Notify,
-    shares: Mutex<Vec<Value>>, share_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>, share_slot: Semaphore,
-    pub(crate) subjobs: Mutex<HashMap<String, Value>>, pub(crate) sub_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>, pub(crate) ai_slot: Semaphore, pub(crate) runtime_lock: tokio::sync::Mutex<()>, pub(crate) installs: Mutex<HashMap<String, Value>>,
+    pub store: Store,
+    pub dirs: Dirs,
+    pub transfers: Transfers,
+    pub play: session::Playing,
+    pub mpv_options: Vec<(String, String)>,
+    ev: broadcast::Sender<Value>,
+    link: Mutex<Option<Current>>,
+    host: tokio::sync::Mutex<Option<afterlight_server::Running>>,
+    host_view: Mutex<Option<Value>>,
+    peer: Mutex<Option<(u16, String)>>,
+    pub(crate) loopback_port: AtomicU16,
+    pub(crate) secret: String,
+    pub(crate) tick: Notify,
+    shares: Mutex<Vec<Value>>,
+    share_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    share_slot: Semaphore,
+    pub(crate) subjobs: Mutex<HashMap<String, Value>>,
+    pub(crate) sub_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub(crate) ai_slot: Semaphore,
+    pub(crate) runtime_lock: tokio::sync::Mutex<()>,
+    pub(crate) installs: Mutex<HashMap<String, Value>>,
 }
 
-fn arg<T: DeserializeOwned>(v: Value) -> Result<T> { serde_json::from_value(v).map_err(|e| anyhow!("Invalid request: {e}")) }
+fn arg<T: DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|e| anyhow!("Invalid request: {e}"))
+}
 
 /// Private, CGNAT and link-local ranges can't be reached from the public internet.
 pub fn address_kind(ip: IpAddr) -> &'static str {
     match ip.to_canonical() {
-        IpAddr::V4(a) => { let o = a.octets(); if a.is_loopback() { "loopback" } else if o[0] == 100 && (64..128).contains(&o[1]) { "virtual" } else if a.is_private() { "lan" } else if a.is_link_local() { "none" } else { "public" } }
-        IpAddr::V6(a) => { let s = a.segments()[0]; if a.is_loopback() { "loopback" } else if s & 0xffc0 == 0xfe80 { "none" } else if s & 0xfe00 == 0xfc00 { "virtual" } else { "public" } }
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            if a.is_loopback() {
+                "loopback"
+            } else if o[0] == 100 && (64..128).contains(&o[1]) {
+                "virtual"
+            } else if a.is_private() {
+                "lan"
+            } else if a.is_link_local() {
+                "none"
+            } else {
+                "public"
+            }
+        }
+        IpAddr::V6(a) => {
+            let s = a.segments()[0];
+            if a.is_loopback() {
+                "loopback"
+            } else if s & 0xffc0 == 0xfe80 {
+                "none"
+            } else if s & 0xfe00 == 0xfc00 {
+                "virtual"
+            } else {
+                "public"
+            }
+        }
     }
 }
 fn local_ips() -> Vec<IpAddr> {
-    let mut v: Vec<IpAddr> = if_addrs::get_if_addrs().unwrap_or_default().into_iter().map(|i| i.ip()).filter(|i| !matches!(address_kind(*i), "loopback" | "none")).collect();
+    let mut v: Vec<IpAddr> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| i.ip())
+        .filter(|i| !matches!(address_kind(*i), "loopback" | "none"))
+        .collect();
     v.sort_by_key(|i| (i.is_ipv6(), address_kind(*i)));
     v.dedup();
     v
 }
-fn sock(ip: IpAddr, port: u16) -> String { std::net::SocketAddr::new(ip, port).to_string() }
+fn sock(ip: IpAddr, port: u16) -> String {
+    std::net::SocketAddr::new(ip, port).to_string()
+}
 
 impl Engine {
     pub async fn start(dirs: Dirs, mpv_options: Vec<(String, String)>) -> Result<Arc<Engine>> {
-        for d in [&dirs.data, &dirs.cache] { std::fs::create_dir_all(d)?; }
+        for d in [&dirs.data, &dirs.cache] {
+            std::fs::create_dir_all(d)?;
+        }
         let store = Store::open(&dirs.data)?;
         let e = Arc::new(Engine {
-            store, dirs, mpv_options, transfers: Default::default(), play: Default::default(), ev: broadcast::channel(1024).0, link: Default::default(), host: Default::default(), host_view: Default::default(), peer: Default::default(), loopback_port: 0.into(),
-            secret: afterlight_server::auth::random_token(), tick: Notify::new(), shares: Default::default(), share_cancel: Default::default(), share_slot: Semaphore::new(1),
-            subjobs: Default::default(), sub_cancel: Default::default(), ai_slot: Semaphore::new(1), runtime_lock: Default::default(), installs: Default::default(),
+            store,
+            dirs,
+            mpv_options,
+            transfers: Default::default(),
+            play: Default::default(),
+            ev: broadcast::channel(1024).0,
+            link: Default::default(),
+            host: Default::default(),
+            host_view: Default::default(),
+            peer: Default::default(),
+            loopback_port: 0.into(),
+            secret: afterlight_server::auth::random_token(),
+            tick: Notify::new(),
+            shares: Default::default(),
+            share_cancel: Default::default(),
+            share_slot: Semaphore::new(1),
+            subjobs: Default::default(),
+            sub_cancel: Default::default(),
+            ai_slot: Semaphore::new(1),
+            runtime_lock: Default::default(),
+            installs: Default::default(),
         });
         e.loopback_port.store(transfer::serve_loopback(e.clone()).await?, SeqCst);
         e.apply_limits();
         tokio::spawn(e.clone().run_session());
         let e2 = e.clone();
         tokio::spawn(async move {
-            if e2.store.settings().host_enabled { if let Err(x) = e2.host_start().await { tracing::error!("hosting: {x:#}"); e2.emit(json!({"t":"host","error":x.to_string()})); } }
-            if let Some(h) = e2.store.hosts().first() { let _ = e2.connect(&h.fp).await; }
+            if e2.store.settings().host_enabled
+                && let Err(x) = e2.host_start().await
+            {
+                tracing::error!("hosting: {x:#}");
+                e2.emit(json!({"t":"host","error":x.to_string()}));
+            }
+            if let Some(h) = e2.store.hosts().first() {
+                let _ = e2.connect(&h.fp).await;
+            }
             e2.transfers_restore();
             e2.trim_cache();
         });
         // Transfer figures move only while something is moving.
         let w = Arc::downgrade(&e);
-        tokio::spawn(async move { loop { tokio::time::sleep(Duration::from_millis(700)).await; let Some(e) = w.upgrade() else { break }; if e.transfers.map.lock().values().any(|t| matches!(t.status(), transfer::Status::Active | transfer::Status::Verifying)) { e.emit(json!({"t":"transfers"})); } } });
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                let Some(e) = w.upgrade() else { break };
+                if e.transfers
+                    .map
+                    .lock()
+                    .values()
+                    .any(|t| matches!(t.status(), transfer::Status::Active | transfer::Status::Verifying))
+                {
+                    e.emit(json!({"t":"transfers"}));
+                }
+            }
+        });
         Ok(e)
     }
-    pub fn subscribe(&self) -> broadcast::Receiver<Value> { self.ev.subscribe() }
-    pub fn emit(&self, v: Value) { let _ = self.ev.send(v); }
-    pub fn link(&self) -> Result<Arc<Link>> { self.link.lock().as_ref().map(|l| l.0.clone()).ok_or_else(|| anyhow!("You aren't connected to a host yet.")) }
+    pub fn subscribe(&self) -> broadcast::Receiver<Value> {
+        self.ev.subscribe()
+    }
+    pub fn emit(&self, v: Value) {
+        let _ = self.ev.send(v);
+    }
+    pub fn link(&self) -> Result<Arc<Link>> {
+        self.link.lock().as_ref().map(|l| l.0.clone()).ok_or_else(|| anyhow!("You aren't connected to a host yet."))
+    }
     /// Offered to room members only, through the host. The listener opens the first time we connect.
     pub fn peer_endpoint(&self) -> Option<Endpoint> {
         let (port, fp) = self.peer.lock().clone()?;
         let mut addrs: Vec<String> = local_ips().into_iter().map(|i| sock(i, port)).collect();
         let public = self.store.settings().public_addr;
-        if let Ok(ip) = public.parse::<IpAddr>() { addrs.push(sock(ip, port)); }
-        if addrs.is_empty() { addrs.push(format!("127.0.0.1:{port}")); }
+        if let Ok(ip) = public.parse::<IpAddr>() {
+            addrs.push(sock(ip, port));
+        }
+        if addrs.is_empty() {
+            addrs.push(format!("127.0.0.1:{port}"));
+        }
         Some(Endpoint { addrs, fp })
     }
     fn apply_limits(&self) {
         let s = self.store.settings();
         let cap = |x: u32| if s.low_resource { if x == 0 { 8000 } else { x.min(8000) } } else { x };
-        self.transfers.down.set(cap(s.down_limit_kbps)); self.transfers.up.set(cap(s.up_limit_kbps));
+        self.transfers.down.set(cap(s.down_limit_kbps));
+        self.transfers.up.set(cap(s.up_limit_kbps));
     }
 
     // ── Connecting ─────────────────────────────────────────────────────────────
     async fn adopt(self: &Arc<Self>, host: Host, token: String, addr: String) -> Result<()> {
-        if self.peer.lock().is_none() { let (p, fp, _) = transfer::serve_peers(self.clone(), self.store.settings().peer_port).await?; *self.peer.lock() = Some((p, fp)); }
+        if self.peer.lock().is_none() {
+            let (p, fp, _) = transfer::serve_peers(self.clone(), self.store.settings().peer_port).await?;
+            *self.peer.lock() = Some((p, fp));
+        }
         self.watch_close();
         let new = Link::start(self.clone(), host, token, addr);
-        if let Some((_, t)) = self.link.lock().replace(new) { t.abort(); }
+        if let Some((_, t)) = self.link.lock().replace(new) {
+            t.abort();
+        }
         self.transfers_rekick();
         self.emit(json!({"t":"conn"}));
         Ok(())
     }
-    fn transfers_rekick(self: &Arc<Self>) { self.schedule(); }
+    fn transfers_rekick(self: &Arc<Self>) {
+        self.schedule();
+    }
     async fn connect(self: &Arc<Self>, fp: &str) -> Result<()> {
         let h = self.store.hosts().into_iter().find(|h| h.fp == fp).ok_or_else(|| anyhow!("Unknown host."))?;
         let token = self.store.secret(&h.fp).ok_or_else(|| anyhow!("Sign in to {} again.", h.name))?;
-        let addr = if h.own { format!("127.0.0.1:{}", self.store.settings().host_port) } else { net::locate(&tls::client(&h.fp), &h.addrs).await.unwrap_or_else(|_| h.addrs.first().cloned().unwrap_or_default()) };
+        let addr = if h.own {
+            format!("127.0.0.1:{}", self.store.settings().host_port)
+        } else {
+            net::locate(&tls::client(&h.fp), &h.addrs).await.unwrap_or_else(|_| h.addrs.first().cloned().unwrap_or_default())
+        };
         self.adopt(h, token, addr).await
     }
-    async fn enter(self: &Arc<Self>, fp: String, addrs: Vec<String>, own: bool, method: &str, name: String, body: Value) -> Result<()> {
+    async fn enter(
+        self: &Arc<Self>,
+        fp: String,
+        addrs: Vec<String>,
+        own: bool,
+        method: &str,
+        name: String,
+        body: Value,
+    ) -> Result<()> {
         let http = tls::client(&fp);
         let addr = net::locate(&http, &addrs).await?;
         let s = net::post(&http, &addr, None, method, &body).await?;
         let token = s["token"].as_str().unwrap_or_default().to_string();
         let info = net::post(&http, &addr, Some(&token), "server.info", &json!({})).await?;
         let name = if own { name } else { info["name"].as_str().map_or(name, |n| format!("{n}'s cinema")) };
-        let h = Host { fp, name, addrs, username: body["username"].as_str().unwrap_or("").into(), user: s["user"].as_str().unwrap_or("").into(), ticket_key: info["ticket_key"].as_str().unwrap_or("").into(), own };
+        let h = Host {
+            fp,
+            name,
+            addrs,
+            username: body["username"].as_str().unwrap_or("").into(),
+            user: s["user"].as_str().unwrap_or("").into(),
+            ticket_key: info["ticket_key"].as_str().unwrap_or("").into(),
+            own,
+        };
         self.store.set_secret(&h.fp, Some(&token)).context("Couldn't save your sign-in securely.")?;
         self.store.save_host(&h)?;
         self.adopt(h, token, addr).await
@@ -126,17 +268,45 @@ impl Engine {
         tokio::spawn(async move {
             // The room may have moved on while we were away.
             let room = self.play.s.lock().room.clone();
-            if let Some(r) = room { let _ = self.watch_open(&r).await; }
-            for t in self.transfers.map.lock().values() { if t.status() == transfer::Status::Waiting { t.nudge(); } }
+            if let Some(r) = room {
+                let _ = self.watch_open(&r).await;
+            }
+            for t in self.transfers.map.lock().values() {
+                if t.status() == transfer::Status::Waiting {
+                    t.nudge();
+                }
+            }
             self.emit(json!({"t":"changed","part":"all"}));
         });
     }
     pub fn on_event(self: &Arc<Self>, v: Value) {
         match v["t"].as_str() {
-            Some("relay") => { let (e, v2) = (self.clone(), v); tokio::spawn(async move { if let Err(x) = e.relay_answer(v2).await { tracing::info!("relay: {x}"); } }); return; }
-            Some("playback") => if let Ok(p) = serde_json::from_value(v["playback"].clone()) { self.on_playback(v["room"].as_str().unwrap_or(""), p); },
-            Some("changed") if v["part"] == "deleted" => if self.play.s.lock().room.as_deref() == v["room"].as_str() { self.watch_close(); },
-            Some("changed") if v["part"] == "media" => for t in self.transfers.map.lock().values() { if t.status() == transfer::Status::Waiting { t.nudge(); } },
+            Some("relay") => {
+                let (e, v2) = (self.clone(), v);
+                tokio::spawn(async move {
+                    if let Err(x) = e.relay_answer(v2).await {
+                        tracing::info!("relay: {x}");
+                    }
+                });
+                return;
+            }
+            Some("playback") => {
+                if let Ok(p) = serde_json::from_value(v["playback"].clone()) {
+                    self.on_playback(v["room"].as_str().unwrap_or(""), p);
+                }
+            }
+            Some("changed") if v["part"] == "deleted" => {
+                if self.play.s.lock().room.as_deref() == v["room"].as_str() {
+                    self.watch_close();
+                }
+            }
+            Some("changed") if v["part"] == "media" => {
+                for t in self.transfers.map.lock().values() {
+                    if t.status() == transfer::Status::Waiting {
+                        t.nudge();
+                    }
+                }
+            }
             _ => {}
         }
         self.emit(v);
@@ -145,9 +315,13 @@ impl Engine {
     // ── Hosting ────────────────────────────────────────────────────────────────
     async fn host_start(self: &Arc<Self>) -> Result<()> {
         let mut g = self.host.lock().await;
-        if g.is_some() { return Ok(()); }
+        if g.is_some() {
+            return Ok(());
+        }
         let port = self.store.settings().host_port;
-        let r = afterlight_server::start(Some(&self.dirs.data.join("server")), ([0, 0, 0, 0], port).into()).await.with_context(|| format!("Port {port} is already in use. Choose another in Settings, under Hosting."))?;
+        let r = afterlight_server::start(Some(&self.dirs.data.join("server")), ([0, 0, 0, 0], port).into())
+            .await
+            .with_context(|| format!("Port {port} is already in use. Choose another in Settings, under Hosting."))?;
         *self.host_view.lock() = Some(json!({"fp": r.fingerprint, "port": r.addr.port(), "setup": r.setup_code}));
         *g = Some(r);
         self.emit(json!({"t":"host"}));
@@ -159,57 +333,132 @@ impl Engine {
         let mut addrs = vec![];
         if h.own {
             let (s, port) = (self.store.settings(), self.store.settings().host_port);
-            if !s.public_addr.trim().is_empty() { let a = s.public_addr.trim().to_string(); addrs.push(match a.parse::<IpAddr>() { Ok(ip) => sock(ip, port), Err(_) if a.contains(':') => a, _ => format!("{a}:{port}") }); }
+            if !s.public_addr.trim().is_empty() {
+                let a = s.public_addr.trim().to_string();
+                addrs.push(match a.parse::<IpAddr>() {
+                    Ok(ip) => sock(ip, port),
+                    Err(_) if a.contains(':') => a,
+                    _ => format!("{a}:{port}"),
+                });
+            }
             addrs.extend(local_ips().into_iter().map(|i| sock(i, port)));
-            if addrs.is_empty() { addrs.push(format!("127.0.0.1:{port}")); }
-        } else { addrs.push(l.addr()); addrs.extend(h.addrs.iter().filter(|a| **a != l.addr()).cloned()); }
+            if addrs.is_empty() {
+                addrs.push(format!("127.0.0.1:{port}"));
+            }
+        } else {
+            addrs.push(l.addr());
+            addrs.extend(h.addrs.iter().filter(|a| **a != l.addr()).cloned());
+        }
         addrs.truncate(8);
         Ok(InviteLink { h: addrs, f: h.fp, c: code.into() }.encode())
     }
     async fn host_status(&self) -> Value {
         let s = self.store.settings();
-        let (running, people) = match &*self.host.lock().await { Some(r) => (true, r.connected().len()), None => (false, 0) };
+        let (running, people) = match &*self.host.lock().await {
+            Some(r) => (true, r.connected().len()),
+            None => (false, 0),
+        };
         let ips = local_ips();
         let addrs: Vec<Value> = ips.iter().map(|i| json!({"addr": sock(*i, s.host_port), "kind": address_kind(*i)})).collect();
-        let reach = if !s.public_addr.is_empty() { "forwarded" } else if ips.iter().any(|i| address_kind(*i) == "public") { "public" } else if ips.iter().any(|i| address_kind(*i) == "virtual") { "virtual" } else { "lan" };
+        let reach = if !s.public_addr.is_empty() {
+            "forwarded"
+        } else if ips.iter().any(|i| address_kind(*i) == "public") {
+            "public"
+        } else if ips.iter().any(|i| address_kind(*i) == "virtual") {
+            "virtual"
+        } else {
+            "lan"
+        };
         json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "reach": reach, "uploads": self.transfers.uploads.lock().values().cloned().collect::<Vec<_>>(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.0)})
     }
     /// Runs only when the user presses the button: asks the router to forward the two ports.
     async fn open_ports(&self) -> Result<Value> {
-        use igd_next::{aio::tokio::search_gateway, PortMappingProtocol::TCP};
+        use igd_next::{PortMappingProtocol::TCP, aio::tokio::search_gateway};
         let s = self.store.settings();
         let gw = search_gateway(Default::default()).await.map_err(|_| anyhow!("Your router didn't answer. Turn on UPnP in the router, forward the ports yourself, or use a private network such as Tailscale."))?;
-        let ip = local_ips().into_iter().find(|i| i.is_ipv4() && address_kind(*i) == "lan").ok_or_else(|| anyhow!("This computer has no local network address."))?;
+        let ip = local_ips()
+            .into_iter()
+            .find(|i| i.is_ipv4() && address_kind(*i) == "lan")
+            .ok_or_else(|| anyhow!("This computer has no local network address."))?;
         let peer = self.peer.lock().as_ref().map_or(s.peer_port, |p| p.0);
-        for p in [s.host_port, peer] { gw.add_port(TCP, p, std::net::SocketAddr::new(ip, p), 0, "Afterlight Cinema").await.map_err(|e| anyhow!("The router refused to forward port {p}: {e}"))?; }
-        let ext = gw.get_external_ip().await.map_err(|e| anyhow!("The router forwarded the ports but didn't report its address: {e}"))?;
-        if address_kind(ext) != "public" { bail!("The ports are open on your router, but your provider shares one public address between customers (CGNAT), so friends still can't reach you directly. Use a private network such as Tailscale."); }
-        let mut s = self.store.settings(); s.public_addr = ext.to_string(); self.store.save_settings(&s)?;
+        for p in [s.host_port, peer] {
+            gw.add_port(TCP, p, std::net::SocketAddr::new(ip, p), 0, "Afterlight Cinema")
+                .await
+                .map_err(|e| anyhow!("The router refused to forward port {p}: {e}"))?;
+        }
+        let ext = gw
+            .get_external_ip()
+            .await
+            .map_err(|e| anyhow!("The router forwarded the ports but didn't report its address: {e}"))?;
+        if address_kind(ext) != "public" {
+            bail!(
+                "The ports are open on your router, but your provider shares one public address between customers (CGNAT), so friends still can't reach you directly. Use a private network such as Tailscale."
+            );
+        }
+        let mut s = self.store.settings();
+        s.public_addr = ext.to_string();
+        self.store.save_settings(&s)?;
         Ok(json!({"addr": ext}))
     }
 
     // ── Sharing ────────────────────────────────────────────────────────────────
     fn share_say(&self, id: &str, v: Value) {
-        { let mut s = self.shares.lock(); if let Some(x) = s.iter_mut().find(|x| x["id"] == id) { for (k, y) in v.as_object().into_iter().flatten() { x[k] = y.clone(); } } }
+        {
+            let mut s = self.shares.lock();
+            if let Some(x) = s.iter_mut().find(|x| x["id"] == id) {
+                for (k, y) in v.as_object().into_iter().flatten() {
+                    x[k] = y.clone();
+                }
+            }
+        }
         self.emit(json!({"t":"shares"}));
     }
     fn share_add(self: &Arc<Self>, room: String, paths: Vec<PathBuf>) -> Result<Value> {
         fn walk(p: &Path, depth: u8, out: &mut Vec<PathBuf>) {
-            if out.len() >= 500 { return; }
+            if out.len() >= 500 {
+                return;
+            }
             // Links are skipped so a shared folder can't expose files outside itself.
-            if p.is_symlink() { return; }
-            if p.is_dir() { if depth < 4 { let mut v: Vec<_> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| !p.file_name().unwrap_or_default().to_string_lossy().starts_with('.')).collect(); v.sort(); for x in v { walk(&x, depth + 1, out); } } }
-            else if p.is_file() { out.push(p.into()); }
+            if p.is_symlink() {
+                return;
+            }
+            if p.is_dir() {
+                if depth < 4 {
+                    let mut v: Vec<_> = std::fs::read_dir(p)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| !p.file_name().unwrap_or_default().to_string_lossy().starts_with('.'))
+                        .collect();
+                    v.sort();
+                    for x in v {
+                        walk(&x, depth + 1, out);
+                    }
+                }
+            } else if p.is_file() {
+                out.push(p.into());
+            }
         }
         let mut files = vec![];
         for p in &paths {
-            let mut v = vec![]; walk(p, 0, &mut v);
+            let mut v = vec![];
+            walk(p, 0, &mut v);
             // Subtitle files inside a folder belong to their videos and are picked up automatically.
-            if p.is_dir() { v.retain(|f| !["srt", "ass", "ssa", "vtt", "sub", "idx", "nfo", "txt"].contains(&f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default().as_str())); }
+            if p.is_dir() {
+                v.retain(|f| {
+                    !["srt", "ass", "ssa", "vtt", "sub", "idx", "nfo", "txt"]
+                        .contains(&f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default().as_str())
+                });
+            }
             files.extend(v);
         }
-        if files.is_empty() { bail!("There are no files to share there."); }
-        for f in &files { self.share_one(room.clone(), f.clone()); }
+        if files.is_empty() {
+            bail!("There are no files to share there.");
+        }
+        for f in &files {
+            self.share_one(room.clone(), f.clone());
+        }
         Ok(json!({"count": files.len()}))
     }
     fn share_one(self: &Arc<Self>, room: String, path: PathBuf) {
@@ -223,143 +472,493 @@ impl Engine {
             let r = async {
                 let _one = e.share_slot.acquire().await?;
                 e.share_run(&id, &room, &path, &cancel).await
-            }.await;
+            }
+            .await;
             e.share_cancel.lock().remove(&id);
             match r {
-                Ok(()) => { e.shares.lock().retain(|x| x["id"] != id); e.emit(json!({"t":"shares"})); }
+                Ok(()) => {
+                    e.shares.lock().retain(|x| x["id"] != id);
+                    e.emit(json!({"t":"shares"}));
+                }
                 Err(x) => e.share_say(&id, json!({"stage": "failed", "error": x.to_string()})),
             }
         });
     }
     async fn share_run(self: &Arc<Self>, id: &str, room: &str, path: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
-        if cancel.load(SeqCst) { bail!("Cancelled."); }
+        if cancel.load(SeqCst) {
+            bail!("Cancelled.");
+        }
         let link = self.link()?;
         self.share_say(id, json!({"stage": "inspecting"}));
         let info = media::probe(&self.tool("ffprobe"), path).await.ok();
         let kind = media::kind(path, &info);
         self.share_say(id, json!({"stage": "hashing"}));
-        let known = self.store.files().into_iter().find(|f| f.path == path && f.intact()).and_then(|f| self.store.kv(&format!("man:{}", f.hash)).and_then(|m| B64.decode(m).ok()).map(|m| (f.hash, m)));
-        let (hash, man) = match known { Some(x) => x, None => {
-            let (e, id2, p, c) = (self.clone(), id.to_string(), path.to_path_buf(), cancel.clone());
-            let mut last = 0.0;
-            tokio::task::spawn_blocking(move || media::hash_file(&p, &c, |x| if x - last > 0.01 { last = x; e.share_say(&id2, json!({"progress": x})) })).await?? } };
+        let known = self
+            .store
+            .files()
+            .into_iter()
+            .find(|f| f.path == path && f.intact())
+            .and_then(|f| self.store.kv(&format!("man:{}", f.hash)).and_then(|m| B64.decode(m).ok()).map(|m| (f.hash, m)));
+        let (hash, man) = match known {
+            Some(x) => x,
+            None => {
+                let (e, id2, p, c) = (self.clone(), id.to_string(), path.to_path_buf(), cancel.clone());
+                let mut last = 0.0;
+                tokio::task::spawn_blocking(move || {
+                    media::hash_file(&p, &c, |x| {
+                        if x - last > 0.01 {
+                            last = x;
+                            e.share_say(&id2, json!({"progress": x}))
+                        }
+                    })
+                })
+                .await??
+            }
+        };
         self.share_say(id, json!({"stage": "publishing", "progress": 1.0}));
         let info = info.filter(|_| kind == "video" || kind == "audio").unwrap_or_default();
-        let thumb = if kind == "video" || kind == "image" { media::thumbnail(&self.tool("ffmpeg"), path, info.duration, kind == "image").await } else { None };
+        let thumb = if kind == "video" || kind == "image" {
+            media::thumbnail(&self.tool("ffmpeg"), path, info.duration, kind == "image").await
+        } else {
+            None
+        };
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let p = if kind == "video" || kind == "audio" { media::parse_name(&name) } else { media::Parsed { title: name.clone(), ..Default::default() } };
+        let p = if kind == "video" || kind == "audio" {
+            media::parse_name(&name)
+        } else {
+            media::Parsed { title: name.clone(), ..Default::default() }
+        };
         // Registered before it is announced, so the first request already finds it.
         self.store.add_file(&hash, &link.fp(), path, "shared", true)?;
         self.store.put_kv(&format!("man:{hash}"), &B64.encode(&man))?;
         let size = std::fs::metadata(path)?.len();
         let r = link.call("media.add", json!({"room": room, "hash": hash, "size": size, "name": name, "kind": kind, "title": p.title, "season": p.season, "episode": p.episode, "year": p.year, "info": info, "thumb": thumb.map(|t| B64.encode(t)), "manifest": B64.encode(&man)})).await;
-        if r.is_err() { let _ = self.store.stop_serving(&hash, &link.fp()); }
+        if r.is_err() {
+            let _ = self.store.stop_serving(&hash, &link.fp());
+        }
         let mid = r?["id"].as_str().unwrap_or("").to_string();
-        if self.store.settings().auto_subtitles { if let Ok(m) = serde_json::from_value::<Media>(link.call("media.get", json!({"id": mid})).await?) { self.subs_start(m, false); } }
+        if self.store.settings().auto_subtitles
+            && let Ok(m) = serde_json::from_value::<Media>(link.call("media.get", json!({"id": mid})).await?)
+        {
+            self.subs_start(m, false);
+        }
         Ok(())
     }
 
     // ── Requests from the interface ────────────────────────────────────────────
     pub async fn dispatch(self: &Arc<Self>, method: &str, v: Value) -> Result<Value> {
         let ok = || Ok(json!({}));
-        #[derive(Deserialize)] struct Id { id: String }
-        #[derive(Deserialize)] struct RoomA { room: String }
+        #[derive(Deserialize)]
+        struct Id {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct RoomA {
+            room: String,
+        }
         match method {
-            "api" => { #[derive(Deserialize)] struct A { method: String, #[serde(default)] params: Value } let a: A = arg(v)?; if ["register", "login", "logout"].contains(&a.method.as_str()) { bail!("Use the connection calls."); }
-                let l = self.link()?; let r = l.call(&a.method, a.params).await?;
-                if a.method == "password.change" { if let Some(t) = r["token"].as_str() { let h = l.host.lock().clone(); let addr = l.addr(); self.store.set_secret(&h.fp, Some(t))?; self.adopt(h, t.into(), addr).await?; return ok(); } }
-                Ok(r) }
-            "ws" => { let l = self.link()?; if ["typing", "signal", "voice", "react"].contains(&v["t"].as_str().unwrap_or("")) { l.send(v); } ok() }
+            "api" => {
+                #[derive(Deserialize)]
+                struct A {
+                    method: String,
+                    #[serde(default)]
+                    params: Value,
+                }
+                let a: A = arg(v)?;
+                if ["register", "login", "logout"].contains(&a.method.as_str()) {
+                    bail!("Use the connection calls.");
+                }
+                let l = self.link()?;
+                let r = l.call(&a.method, a.params).await?;
+                if a.method == "password.change"
+                    && let Some(t) = r["token"].as_str()
+                {
+                    let h = l.host.lock().clone();
+                    let addr = l.addr();
+                    self.store.set_secret(&h.fp, Some(t))?;
+                    self.adopt(h, t.into(), addr).await?;
+                    return ok();
+                }
+                Ok(r)
+            }
+            "ws" => {
+                let l = self.link()?;
+                if ["typing", "signal", "voice", "react"].contains(&v["t"].as_str().unwrap_or("")) {
+                    l.send(v);
+                }
+                ok()
+            }
 
             "conn.status" => {
                 let cur = self.link.lock().as_ref().map(|l| l.0.clone());
-                Ok(json!({"current": cur.as_ref().map(|l| { let h = l.host.lock(); json!({"fp": h.fp, "name": h.name, "user": h.user, "username": h.username, "own": h.own, "up": l.up.load(SeqCst), "rtt": l.clock.lock().rtt()}) }), "hosts": self.store.hosts().iter().map(|h| json!({"fp": h.fp, "name": h.name, "username": h.username, "own": h.own})).collect::<Vec<_>>()}))
+                Ok(
+                    json!({"current": cur.as_ref().map(|l| { let h = l.host.lock(); json!({"fp": h.fp, "name": h.name, "user": h.user, "username": h.username, "own": h.own, "up": l.up.load(SeqCst), "rtt": l.clock.lock().rtt()}) }), "hosts": self.store.hosts().iter().map(|h| json!({"fp": h.fp, "name": h.name, "username": h.username, "own": h.own})).collect::<Vec<_>>()}),
+                )
             }
             "conn.host" => {
-                #[derive(Deserialize)] struct A { username: String, display_name: String, password: String }
+                #[derive(Deserialize)]
+                struct A {
+                    username: String,
+                    display_name: String,
+                    password: String,
+                }
                 let a: A = arg(v)?;
                 self.host_start().await?;
                 let hv = self.host_view.lock().clone().unwrap();
                 let (fp, addrs) = (hv["fp"].as_str().unwrap().to_string(), vec![format!("127.0.0.1:{}", hv["port"])]);
-                let body = json!({"username": a.username, "display_name": a.display_name, "password": a.password, "code": hv["setup"]});
+                let body =
+                    json!({"username": a.username, "display_name": a.display_name, "password": a.password, "code": hv["setup"]});
                 let name = format!("{}'s cinema", a.display_name.trim());
                 self.enter(fp, addrs, true, "register", name, body).await?;
-                let mut s = self.store.settings(); s.host_enabled = true; self.store.save_settings(&s)?;
+                let mut s = self.store.settings();
+                s.host_enabled = true;
+                self.store.save_settings(&s)?;
                 ok()
             }
             "conn.join" => {
-                #[derive(Deserialize)] struct A { link: String, username: Option<String>, display_name: Option<String>, password: Option<String>, #[serde(default)] existing: bool, room_password: Option<String> }
+                #[derive(Deserialize)]
+                struct A {
+                    link: String,
+                    username: Option<String>,
+                    display_name: Option<String>,
+                    password: Option<String>,
+                    #[serde(default)]
+                    existing: bool,
+                    room_password: Option<String>,
+                }
                 let a: A = arg(v)?;
                 let l = InviteLink::decode(&a.link);
                 if let Some(l) = &l {
                     let known = self.store.hosts().iter().any(|h| h.fp == l.f) && self.store.secret(&l.f).is_some();
                     let on = self.link().is_ok_and(|c| c.fp() == l.f);
                     if !on {
-                        if known { self.connect(&l.f).await?; } else {
+                        if known {
+                            self.connect(&l.f).await?;
+                        } else {
                             let (Some(u), Some(p)) = (a.username, a.password) else { return Ok(json!({"needs": "account"})) };
                             let d = a.display_name.filter(|d| !d.trim().is_empty()).unwrap_or_else(|| u.clone());
-                            self.enter(l.f.clone(), l.h.clone(), false, if a.existing { "login" } else { "register" }, format!("Host at {}", l.h.first().cloned().unwrap_or_default()), json!({"username": u, "display_name": d, "password": p, "code": l.c})).await?;
+                            self.enter(
+                                l.f.clone(),
+                                l.h.clone(),
+                                false,
+                                if a.existing { "login" } else { "register" },
+                                format!("Host at {}", l.h.first().cloned().unwrap_or_default()),
+                                json!({"username": u, "display_name": d, "password": p, "code": l.c}),
+                            )
+                            .await?;
                         }
                     }
                 }
                 let code = l.map(|l| l.c).unwrap_or(a.link.trim().to_uppercase());
-                self.link().map_err(|_| anyhow!("A short code only works after you've joined that host once. Paste the full invitation link instead."))?.call("room.join", json!({"code": code, "password": a.room_password})).await
+                self.link()
+                    .map_err(|_| {
+                        anyhow!(
+                            "A short code only works after you've joined that host once. Paste the full invitation link instead."
+                        )
+                    })?
+                    .call("room.join", json!({"code": code, "password": a.room_password}))
+                    .await
             }
-            "conn.login" => { #[derive(Deserialize)] struct A { fp: String, username: String, password: String } let a: A = arg(v)?; let h = self.store.hosts().into_iter().find(|h| h.fp == a.fp).ok_or_else(|| anyhow!("Unknown host."))?;
-                if h.own { self.host_start().await?; } self.enter(h.fp, h.addrs, h.own, "login", h.name, json!({"username": a.username, "password": a.password})).await?; ok() }
-            "conn.switch" => { #[derive(Deserialize)] struct A { fp: String } let a: A = arg(v)?; self.connect(&a.fp).await?; let h = self.link()?.host.lock().clone(); self.store.save_host(&h)?; ok() }
+            "conn.login" => {
+                #[derive(Deserialize)]
+                struct A {
+                    fp: String,
+                    username: String,
+                    password: String,
+                }
+                let a: A = arg(v)?;
+                let h = self.store.hosts().into_iter().find(|h| h.fp == a.fp).ok_or_else(|| anyhow!("Unknown host."))?;
+                if h.own {
+                    self.host_start().await?;
+                }
+                self.enter(h.fp, h.addrs, h.own, "login", h.name, json!({"username": a.username, "password": a.password}))
+                    .await?;
+                ok()
+            }
+            "conn.switch" => {
+                #[derive(Deserialize)]
+                struct A {
+                    fp: String,
+                }
+                let a: A = arg(v)?;
+                self.connect(&a.fp).await?;
+                let h = self.link()?.host.lock().clone();
+                self.store.save_host(&h)?;
+                ok()
+            }
             "conn.signout" => {
                 let l = self.link()?;
                 let _ = l.call("logout", json!({"token": l.token})).await;
                 self.watch_close();
                 self.store.set_secret(&l.fp(), None)?;
-                if let Some((_, t)) = self.link.lock().take() { t.abort(); }
-                self.emit(json!({"t":"conn"})); ok()
+                if let Some((_, t)) = self.link.lock().take() {
+                    t.abort();
+                }
+                self.emit(json!({"t":"conn"}));
+                ok()
             }
-            "invite.link" => { #[derive(Deserialize)] struct A { room: String, hours: Option<u32>, uses: Option<u32> } let a: A = arg(v)?; let r = self.link()?.call("invite.create", json!({"room": a.room, "hours": a.hours, "uses": a.uses})).await?; let c = r["code"].as_str().unwrap_or(""); Ok(json!({"code": c, "link": self.invite_link(c)?, "expires": r["expires"]})) }
+            "invite.link" => {
+                #[derive(Deserialize)]
+                struct A {
+                    room: String,
+                    hours: Option<u32>,
+                    uses: Option<u32>,
+                }
+                let a: A = arg(v)?;
+                let r = self.link()?.call("invite.create", json!({"room": a.room, "hours": a.hours, "uses": a.uses})).await?;
+                let c = r["code"].as_str().unwrap_or("");
+                Ok(json!({"code": c, "link": self.invite_link(c)?, "expires": r["expires"]}))
+            }
 
             "host.status" => Ok(self.host_status().await),
-            "host.set" => { #[derive(Deserialize)] struct A { on: bool } let a: A = arg(v)?; let mut s = self.store.settings(); s.host_enabled = a.on; self.store.save_settings(&s)?; if a.on { self.host_start().await?; } else if let Some(r) = self.host.lock().await.take() { r.stop(); } self.emit(json!({"t":"host"})); ok() }
+            "host.set" => {
+                #[derive(Deserialize)]
+                struct A {
+                    on: bool,
+                }
+                let a: A = arg(v)?;
+                let mut s = self.store.settings();
+                s.host_enabled = a.on;
+                self.store.save_settings(&s)?;
+                if a.on {
+                    self.host_start().await?;
+                } else if let Some(r) = self.host.lock().await.take() {
+                    r.stop();
+                }
+                self.emit(json!({"t":"host"}));
+                ok()
+            }
             "host.ports" => self.open_ports().await,
 
-            "share.add" => { #[derive(Deserialize)] struct A { room: String, paths: Vec<PathBuf> } let a: A = arg(v)?; self.share_add(a.room, a.paths) }
+            "share.add" => {
+                #[derive(Deserialize)]
+                struct A {
+                    room: String,
+                    paths: Vec<PathBuf>,
+                }
+                let a: A = arg(v)?;
+                self.share_add(a.room, a.paths)
+            }
             "share.list" => Ok(json!(*self.shares.lock())),
-            "share.cancel" => { let a: Id = arg(v)?; if let Some(c) = self.share_cancel.lock().get(&a.id) { c.store(true, SeqCst); } else { self.shares.lock().retain(|x| x["id"] != a.id); self.emit(json!({"t":"shares"})); } ok() }
-            "share.retry" => { let a: Id = arg(v)?; let x = { let mut s = self.shares.lock(); s.iter().position(|x| x["id"] == a.id && x["stage"] == "failed").map(|i| s.remove(i)) }; if let Some(x) = x { self.share_one(x["room"].as_str().unwrap_or("").into(), x["path"].as_str().unwrap_or("").into()); } ok() }
-            "share.stop" => { #[derive(Deserialize)] struct A { hash: String } let a: A = arg(v)?; let l = self.link()?; self.store.stop_serving(&a.hash, &l.fp())?; l.call("source.set", json!({"hash": a.hash, "on": false})).await }
-            "share.serve" => { #[derive(Deserialize)] struct A { hash: String } let a: A = arg(v)?; let l = self.link()?; let f = self.store.file(&a.hash).ok_or_else(|| anyhow!("Download this file first."))?; self.store.add_file(&a.hash, &l.fp(), &f.path, &f.origin, true)?; l.call("source.set", json!({"hash": a.hash, "on": true})).await }
+            "share.cancel" => {
+                let a: Id = arg(v)?;
+                if let Some(c) = self.share_cancel.lock().get(&a.id) {
+                    c.store(true, SeqCst);
+                } else {
+                    self.shares.lock().retain(|x| x["id"] != a.id);
+                    self.emit(json!({"t":"shares"}));
+                }
+                ok()
+            }
+            "share.retry" => {
+                let a: Id = arg(v)?;
+                let x = {
+                    let mut s = self.shares.lock();
+                    s.iter().position(|x| x["id"] == a.id && x["stage"] == "failed").map(|i| s.remove(i))
+                };
+                if let Some(x) = x {
+                    self.share_one(x["room"].as_str().unwrap_or("").into(), x["path"].as_str().unwrap_or("").into());
+                }
+                ok()
+            }
+            "share.stop" => {
+                #[derive(Deserialize)]
+                struct A {
+                    hash: String,
+                }
+                let a: A = arg(v)?;
+                let l = self.link()?;
+                self.store.stop_serving(&a.hash, &l.fp())?;
+                l.call("source.set", json!({"hash": a.hash, "on": false})).await
+            }
+            "share.serve" => {
+                #[derive(Deserialize)]
+                struct A {
+                    hash: String,
+                }
+                let a: A = arg(v)?;
+                let l = self.link()?;
+                let f = self.store.file(&a.hash).ok_or_else(|| anyhow!("Download this file first."))?;
+                self.store.add_file(&a.hash, &l.fp(), &f.path, &f.origin, true)?;
+                l.call("source.set", json!({"hash": a.hash, "on": true})).await
+            }
 
-            "dl.start" => { let a: Id = arg(v)?; let m: Media = serde_json::from_value(self.link()?.call("media.get", json!({"id": a.id})).await?)?; if let Some(f) = self.store.file(&m.hash).filter(|f| f.origin != "cache") { return Ok(json!({"already": f.path})); } self.transfer_start(&a.id, Kind::Download).await?; ok() }
-            "dl.list" => { let mut t: Vec<Value> = self.transfers.map.lock().values().map(|t| t.view()).collect(); t.sort_by_key(|t| (-t["priority"].as_i64().unwrap_or(0), -t["created"].as_i64().unwrap_or(0))); Ok(json!({"items": t, "dir": self.download_dir(), "free": transfer::free_space(&self.download_dir())})) }
-            "dl.control" => { #[derive(Deserialize)] struct A { hash: String, action: String } let a: A = arg(v)?; self.transfer_control(&a.hash, &a.action)?; ok() }
-            "local.files" => { let mut seen = HashSet::new(); Ok(json!(self.store.files().into_iter().filter(|f| f.intact() && seen.insert(f.hash.clone())).collect::<Vec<_>>())) }
+            "dl.start" => {
+                let a: Id = arg(v)?;
+                let m: Media = serde_json::from_value(self.link()?.call("media.get", json!({"id": a.id})).await?)?;
+                if let Some(f) = self.store.file(&m.hash).filter(|f| f.origin != "cache") {
+                    return Ok(json!({"already": f.path}));
+                }
+                self.transfer_start(&a.id, Kind::Download).await?;
+                ok()
+            }
+            "dl.list" => {
+                let mut t: Vec<Value> = self.transfers.map.lock().values().map(|t| t.view()).collect();
+                t.sort_by_key(|t| (-t["priority"].as_i64().unwrap_or(0), -t["created"].as_i64().unwrap_or(0)));
+                Ok(json!({"items": t, "dir": self.download_dir(), "free": transfer::free_space(&self.download_dir())}))
+            }
+            "dl.control" => {
+                #[derive(Deserialize)]
+                struct A {
+                    hash: String,
+                    action: String,
+                }
+                let a: A = arg(v)?;
+                self.transfer_control(&a.hash, &a.action)?;
+                ok()
+            }
+            "local.files" => {
+                let mut seen = HashSet::new();
+                Ok(json!(
+                    self.store.files().into_iter().filter(|f| f.intact() && seen.insert(f.hash.clone())).collect::<Vec<_>>()
+                ))
+            }
 
-            "watch.open" => { let a: RoomA = arg(v)?; self.watch_open(&a.room).await }
-            "watch.close" => { self.watch_close(); ok() }
-            "play" => { #[derive(Deserialize)] struct A { action: String, #[serde(default)] args: Value } let a: A = arg(v)?; self.control(&a.action, a.args).await }
-            "player.set" => { #[derive(Deserialize)] struct A { key: String, value: Value } let a: A = arg(v)?; self.player_set(&a.key, &a.value).await }
+            "watch.open" => {
+                let a: RoomA = arg(v)?;
+                self.watch_open(&a.room).await
+            }
+            "watch.close" => {
+                self.watch_close();
+                ok()
+            }
+            "play" => {
+                #[derive(Deserialize)]
+                struct A {
+                    action: String,
+                    #[serde(default)]
+                    args: Value,
+                }
+                let a: A = arg(v)?;
+                self.control(&a.action, a.args).await
+            }
+            "player.set" => {
+                #[derive(Deserialize)]
+                struct A {
+                    key: String,
+                    value: Value,
+                }
+                let a: A = arg(v)?;
+                self.player_set(&a.key, &a.value).await
+            }
             "player.tracks" => Ok(self.tracks()),
             "player.subs" => self.load_subs(v).await,
 
             "subs.jobs" => Ok(json!(self.subjobs.lock().values().collect::<Vec<_>>())),
-            "subs.start" => { #[derive(Deserialize)] struct A { id: String, #[serde(default)] force: bool } let a: A = arg(v)?; let m = serde_json::from_value(self.link()?.call("media.get", json!({"id": a.id})).await?)?; self.subs_start(m, a.force); ok() }
-            "subs.cancel" => { let a: Id = arg(v)?; if let Some(c) = self.sub_cancel.lock().get(&a.id) { c.store(true, SeqCst); } ok() }
-            "subs.cues" => { let a: Id = arg(v)?; let b = self.link()?.call("sub.get", json!({"id": a.id})).await?; let mut c = subs::parse(b["body"].as_str().unwrap_or("")); for f in self.store.kv(&format!("flags:{}", a.id)).and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok()).unwrap_or_default() { if let Some(x) = f["i"].as_u64().and_then(|i| c.get_mut(i as usize)) { x.flag = f["why"].as_str().map(String::from); } } Ok(json!({"cues": c, "format": b["format"], "lang": b["lang"], "media": b["media"]})) }
-            "subs.save" => { #[derive(Deserialize)] struct A { media: String, lang: String, cues: Vec<subs::Cue>, detail: String } let a: A = arg(v)?; let mut c = a.cues; c.retain(|c| !c.text.trim().is_empty() && c.end > c.start); c.sort_by(|a, b| a.start.total_cmp(&b.start)); if c.is_empty() { bail!("There are no lines to save."); } self.link()?.call("sub.put", json!({"media": a.media, "lang": a.lang, "format": "srt", "origin": "edited", "detail": a.detail, "flagged": 0, "cues": c.len(), "body": subs::to_srt(&c)})).await }
-            "subs.sync" => { let a: Id = arg(v)?; self.sub_sync(&a.id).await }
-            "subs.import" => { #[derive(Deserialize)] struct A { media: String, path: PathBuf } let a: A = arg(v)?; let (f, b, c) = self.read_sub_file(&a.path).await?; let l = subs::guess_lang(&c); self.link()?.call("sub.put", json!({"media": a.media, "lang": if l.is_empty() { "und" } else { l }, "format": f, "origin": "imported", "detail": a.path.file_name().unwrap_or_default().to_string_lossy(), "flagged": 0, "cues": c.len(), "body": b})).await }
-            "subs.export" => { #[derive(Deserialize)] struct A { id: String, name: String } let a: A = arg(v)?; let b = self.link()?.call("sub.get", json!({"id": a.id})).await?; let d = self.download_dir(); std::fs::create_dir_all(&d)?; let p = d.join(transfer::safe_name(&format!("{}.{}.{}", a.name, b["lang"].as_str().unwrap_or(""), b["format"].as_str().unwrap_or("srt")))); subgen::atomic_write(&p, b["body"].as_str().unwrap_or("").as_bytes())?; Ok(json!({"path": p})) }
+            "subs.start" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    #[serde(default)]
+                    force: bool,
+                }
+                let a: A = arg(v)?;
+                let m = serde_json::from_value(self.link()?.call("media.get", json!({"id": a.id})).await?)?;
+                self.subs_start(m, a.force);
+                ok()
+            }
+            "subs.cancel" => {
+                let a: Id = arg(v)?;
+                if let Some(c) = self.sub_cancel.lock().get(&a.id) {
+                    c.store(true, SeqCst);
+                }
+                ok()
+            }
+            "subs.cues" => {
+                let a: Id = arg(v)?;
+                let b = self.link()?.call("sub.get", json!({"id": a.id})).await?;
+                let mut c = subs::parse(b["body"].as_str().unwrap_or(""));
+                for f in self
+                    .store
+                    .kv(&format!("flags:{}", a.id))
+                    .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
+                    .unwrap_or_default()
+                {
+                    if let Some(x) = f["i"].as_u64().and_then(|i| c.get_mut(i as usize)) {
+                        x.flag = f["why"].as_str().map(String::from);
+                    }
+                }
+                Ok(json!({"cues": c, "format": b["format"], "lang": b["lang"], "media": b["media"]}))
+            }
+            "subs.save" => {
+                #[derive(Deserialize)]
+                struct A {
+                    media: String,
+                    lang: String,
+                    cues: Vec<subs::Cue>,
+                    detail: String,
+                }
+                let a: A = arg(v)?;
+                let mut c = a.cues;
+                c.retain(|c| !c.text.trim().is_empty() && c.end > c.start);
+                c.sort_by(|a, b| a.start.total_cmp(&b.start));
+                if c.is_empty() {
+                    bail!("There are no lines to save.");
+                }
+                self.link()?.call("sub.put", json!({"media": a.media, "lang": a.lang, "format": "srt", "origin": "edited", "detail": a.detail, "flagged": 0, "cues": c.len(), "body": subs::to_srt(&c)})).await
+            }
+            "subs.sync" => {
+                let a: Id = arg(v)?;
+                self.sub_sync(&a.id).await
+            }
+            "subs.import" => {
+                #[derive(Deserialize)]
+                struct A {
+                    media: String,
+                    path: PathBuf,
+                }
+                let a: A = arg(v)?;
+                let (f, b, c) = self.read_sub_file(&a.path).await?;
+                let l = subs::guess_lang(&c);
+                self.link()?.call("sub.put", json!({"media": a.media, "lang": if l.is_empty() { "und" } else { l }, "format": f, "origin": "imported", "detail": a.path.file_name().unwrap_or_default().to_string_lossy(), "flagged": 0, "cues": c.len(), "body": b})).await
+            }
+            "subs.export" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    name: String,
+                }
+                let a: A = arg(v)?;
+                let b = self.link()?.call("sub.get", json!({"id": a.id})).await?;
+                let d = self.download_dir();
+                std::fs::create_dir_all(&d)?;
+                let p = d.join(transfer::safe_name(&format!(
+                    "{}.{}.{}",
+                    a.name,
+                    b["lang"].as_str().unwrap_or(""),
+                    b["format"].as_str().unwrap_or("srt")
+                )));
+                subgen::atomic_write(&p, b["body"].as_str().unwrap_or("").as_bytes())?;
+                Ok(json!({"path": p}))
+            }
             "ai.status" => Ok(self.ai_status()),
-            "ai.install" => { let a: Id = arg(v)?; self.install_model(&a.id)?; ok() }
-            "ai.remove" => { let a: Id = arg(v)?; self.remove_model(&a.id)?; ok() }
+            "ai.install" => {
+                let a: Id = arg(v)?;
+                self.install_model(&a.id)?;
+                ok()
+            }
+            "ai.remove" => {
+                let a: Id = arg(v)?;
+                self.remove_model(&a.id)?;
+                ok()
+            }
 
-            "settings.get" => Ok(json!({"settings": self.store.settings(), "download_dir": self.download_dir(), "data_dir": self.dirs.data})),
+            "settings.get" => {
+                Ok(json!({"settings": self.store.settings(), "download_dir": self.download_dir(), "data_dir": self.dirs.data}))
+            }
             "settings.set" => {
                 let mut cur = serde_json::to_value(self.store.settings())?;
-                for (k, x) in v.as_object().into_iter().flatten() { cur[k] = x.clone(); }
+                for (k, x) in v.as_object().into_iter().flatten() {
+                    cur[k] = x.clone();
+                }
                 let s: Settings = arg(cur)?;
-                if s.host_port < 1024 || s.peer_port < 1024 { bail!("Choose a port above 1023."); }
-                self.store.save_settings(&s)?; self.apply_limits(); self.emit(json!({"t":"settings"})); ok()
+                if s.host_port < 1024 || s.peer_port < 1024 {
+                    bail!("Choose a port above 1023.");
+                }
+                self.store.save_settings(&s)?;
+                self.apply_limits();
+                self.emit(json!({"t":"settings"}));
+                ok()
             }
             _ => bail!("Unknown method {method}."),
         }
@@ -367,36 +966,83 @@ impl Engine {
 
     /// Loads the chosen track(s) into the player: one, or two merged with separate styling.
     async fn load_subs(self: &Arc<Self>, v: Value) -> Result<Value> {
-        #[derive(Deserialize)] struct A { primary: Option<String>, secondary: Option<String>, #[serde(default)] style: subs::Style, #[serde(default)] second_style: subs::Style, #[serde(default)] margin: u32 }
+        #[derive(Deserialize)]
+        struct A {
+            primary: Option<String>,
+            secondary: Option<String>,
+            #[serde(default)]
+            style: subs::Style,
+            #[serde(default)]
+            second_style: subs::Style,
+            #[serde(default)]
+            margin: u32,
+        }
         let a: A = arg(v)?;
         let (p, l) = (self.player()?, self.link()?);
         let _ = p.cmd(&["sub-remove"]);
-        while p.get("current-tracks/sub/external").as_deref() == Some("yes") { if p.cmd(&["sub-remove"]).is_err() { break; } }
-        let Some(first) = a.primary else { p.set("sid", "no")?; return Ok(json!({})) };
+        while p.get("current-tracks/sub/external").as_deref() == Some("yes") {
+            if p.cmd(&["sub-remove"]).is_err() {
+                break;
+            }
+        }
+        let Some(first) = a.primary else {
+            p.set("sid", "no")?;
+            return Ok(json!({}));
+        };
         let dir = self.dirs.cache.join("active-subs");
         std::fs::create_dir_all(&dir)?;
         let one = l.call("sub.get", json!({"id": first})).await?;
         let (fmt, body) = (one["format"].as_str().unwrap_or("srt"), one["body"].as_str().unwrap_or(""));
-        let (ext, text) = match a.secondary { Some(s) => { let two = l.call("sub.get", json!({"id": s})).await?; ("ass", subs::dual(&subs::parse(body), &subs::parse(two["body"].as_str().unwrap_or("")), &a.style, &a.second_style, a.margin.max(20))) } None => (fmt, subs::for_player(fmt, body)) };
+        let (ext, text) = match a.secondary {
+            Some(s) => {
+                let two = l.call("sub.get", json!({"id": s})).await?;
+                (
+                    "ass",
+                    subs::dual(
+                        &subs::parse(body),
+                        &subs::parse(two["body"].as_str().unwrap_or("")),
+                        &a.style,
+                        &a.second_style,
+                        a.margin.max(20),
+                    ),
+                )
+            }
+            None => (fmt, subs::for_player(fmt, body)),
+        };
         let f = dir.join(format!("{}.{ext}", &blake3::hash(text.as_bytes()).to_hex()[..16]));
         subgen::atomic_write(&f, text.as_bytes())?;
         p.cmd(&["sub-add", &f.to_string_lossy(), "select"])?;
         Ok(json!({}))
     }
     pub async fn shutdown(&self) {
-        if let Some(p) = self.play.player.lock().take() { p.quit(); }
-        if let Some((_, t)) = self.link.lock().take() { t.abort(); }
-        if let Some(r) = self.host.lock().await.take() { r.stop(); }
-        for t in self.transfers.map.lock().values() { let _ = self.store.save_transfer(&t.media.hash, &t.save()); }
+        if let Some(p) = self.play.player.lock().take() {
+            p.quit();
+        }
+        if let Some((_, t)) = self.link.lock().take() {
+            t.abort();
+        }
+        if let Some(r) = self.host.lock().await.take() {
+            r.stop();
+        }
+        for t in self.transfers.map.lock().values() {
+            let _ = self.store.save_transfer(&t.media.hash, &t.save());
+        }
     }
 }
 
 /// Compile-time check: requests must be movable between runtime threads (no lock held across await).
 #[allow(dead_code)]
-fn dispatch_is_send(e: &Arc<Engine>) { fn check<T: Send>(_: T) {} check(e.dispatch("", Value::Null)); }
+fn dispatch_is_send(e: &Arc<Engine>) {
+    fn check<T: Send>(_: T) {}
+    check(e.dispatch("", Value::Null));
+}
 
 impl Engine {
     /// Cuts one member's event connections from the host side, as a network failure would.
     #[doc(hidden)]
-    pub async fn host_drop_for_test(&self, user: &str) { if let Some(r) = &*self.host.lock().await { r.drop_connections(user); } }
+    pub async fn host_drop_for_test(&self, user: &str) {
+        if let Some(r) = &*self.host.lock().await {
+            r.drop_connections(user);
+        }
+    }
 }

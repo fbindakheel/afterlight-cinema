@@ -1,6 +1,6 @@
 //! Wire types shared by the coordination server, the desktop engine and (via ts-rs) the UI.
 //! Regenerate the TypeScript with `cargo test -p afterlight-protocol`.
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -20,17 +20,40 @@ macro_rules! wire { ($($i:item)*) => { $(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export, export_to = "../../../packages/shared-types/")]
-pub enum Role { Member, Moderator, Owner }
+pub enum Role {
+    Member,
+    Moderator,
+    Owner,
+}
 
 impl Role {
-    pub fn parse(s: &str) -> Role { match s { "owner" => Role::Owner, "moderator" => Role::Moderator, _ => Role::Member } }
-    pub fn as_str(self) -> &'static str { match self { Role::Owner => "owner", Role::Moderator => "moderator", Role::Member => "member" } }
+    pub fn parse(s: &str) -> Role {
+        match s {
+            "owner" => Role::Owner,
+            "moderator" => Role::Moderator,
+            _ => Role::Member,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Owner => "owner",
+            Role::Moderator => "moderator",
+            Role::Member => "member",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export, export_to = "../../../packages/shared-types/")]
-pub enum Ready { #[default] Idle, Missing, Downloading, Buffering, Ready }
+pub enum Ready {
+    #[default]
+    Idle,
+    Missing,
+    Downloading,
+    Buffering,
+    Ready,
+}
 
 wire! {
     pub struct User {
@@ -123,8 +146,18 @@ wire! {
 impl Default for Perms {
     fn default() -> Self {
         use Role::*;
-        Perms { upload: Member, download: Member, play: Member, pause: Member, seek: Member, queue: Member,
-            delete_media: Moderator, invite: Member, manage: Moderator, voice: Member }
+        Perms {
+            upload: Member,
+            download: Member,
+            play: Member,
+            pause: Member,
+            seek: Member,
+            queue: Member,
+            delete_media: Moderator,
+            invite: Member,
+            manage: Moderator,
+            voice: Member,
+        }
     }
 }
 
@@ -135,7 +168,9 @@ impl Default for Playback {
 }
 
 impl InviteLink {
-    pub fn encode(&self) -> String { format!("afterlight://join/{}", B64.encode(serde_json::to_vec(self).unwrap())) }
+    pub fn encode(&self) -> String {
+        format!("afterlight://join/{}", B64.encode(serde_json::to_vec(self).unwrap()))
+    }
     pub fn decode(s: &str) -> Option<InviteLink> {
         let raw = s.trim().trim_start_matches("afterlight://join/").trim_end_matches('/');
         serde_json::from_slice(&B64.decode(raw).ok()?).ok()

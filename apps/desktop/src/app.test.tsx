@@ -48,7 +48,7 @@ describe("app", () => {
     act(() => { fire({ t: "playback", room: "r1", playback: pb }); fire({ t: "player", media: "m1", position: 100, duration: 7000, paused: false, ready: true, buffering: false, drift: 0.01, at: Date.now() }); });
     await screen.findByRole("button", { name: "Pause" }); expect(screen.getByText("1 of 2 ready")).toBeTruthy();
     await userEvent.keyboard(" "); await waitFor(() => expect(calls.some((c) => c.m === "play" && c.p.action === "pause")).toBe(true));
-    await userEvent.keyboard("{ArrowRight}"); await waitFor(() => { const c = calls.find((c) => c.m === "play" && c.p.action === "seek"); expect((c?.p.args as { position: number }).position).toBeGreaterThan(109); });
+    await userEvent.keyboard("{ArrowRight}"); await waitFor(() => { const c = calls.find((c) => c.m === "play" && c.p.action === "seek"); expect((c?.p.args as { position: number } | undefined)?.position).toBeGreaterThan(109); });
     await waitFor(() => expect(calls.find((c) => c.m === "player.subs")?.p).toMatchObject({ primary: "s2", secondary: null }));
     act(() => s.useApp.getState().setPrefs({ subs: "ar+en" })); await waitFor(() => expect(calls.filter((c) => c.m === "player.subs").at(-1)?.p).toMatchObject({ primary: "s2", secondary: "s3" }));
     expect(calls.some((c) => c.m === "play" && ["aid", "sid", "volume"].includes(String(c.p.action)))).toBe(false);

@@ -7,12 +7,19 @@ mod ws;
 
 use afterlight_protocol::*;
 use anyhow::Result;
-use axum::{body::Body, extract::{ConnectInfo, DefaultBodyLimit, Path as P, State}, http::{header, HeaderMap, StatusCode}, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{ConnectInfo, DefaultBodyLimit, Path as P, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
 use ed25519_dalek::SigningKey;
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use rusqlite::Connection;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
@@ -21,24 +28,47 @@ pub type Tx = mpsc::Sender<Arc<str>>;
 #[derive(Debug)]
 pub struct ApiError(pub StatusCode, pub String);
 impl ApiError {
-    pub fn bad(m: impl Into<String>) -> Self { Self(StatusCode::BAD_REQUEST, m.into()) }
+    pub fn bad(m: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, m.into())
+    }
     /// Deliberately identical for "does not exist" and "you are not a member".
-    pub fn hidden() -> Self { Self(StatusCode::NOT_FOUND, "That room or item isn't available to you.".into()) }
-    pub fn denied(what: &str) -> Self { Self(StatusCode::FORBIDDEN, format!("Your role in this room can't {what}.")) }
+    pub fn hidden() -> Self {
+        Self(StatusCode::NOT_FOUND, "That room or item isn't available to you.".into())
+    }
+    pub fn denied(what: &str) -> Self {
+        Self(StatusCode::FORBIDDEN, format!("Your role in this room can't {what}."))
+    }
 }
 impl From<rusqlite::Error> for ApiError {
     fn from(e: rusqlite::Error) -> Self {
-        if matches!(e, rusqlite::Error::QueryReturnedNoRows) { return Self::hidden(); }
+        if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
+            return Self::hidden();
+        }
         tracing::error!("database: {e}");
         Self(StatusCode::INTERNAL_SERVER_ERROR, "The host couldn't save that. Its log has the details.".into())
     }
 }
-impl IntoResponse for ApiError { fn into_response(self) -> Response { (self.0, Json(json!({"error": self.1}))).into_response() } }
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
 pub type R<T> = Result<T, ApiError>;
 
-pub(crate) struct Conn { pub id: u64, pub tx: Tx, pub room: Option<String>, pub endpoint: Option<Endpoint> }
+pub(crate) struct Conn {
+    pub id: u64,
+    pub tx: Tx,
+    pub room: Option<String>,
+    pub endpoint: Option<Endpoint>,
+}
 #[derive(Default, Clone)]
-pub(crate) struct Seat { pub ready: Ready, pub progress: f64, pub voice: bool, pub muted: bool, pub deafened: bool }
+pub(crate) struct Seat {
+    pub ready: Ready,
+    pub progress: f64,
+    pub voice: bool,
+    pub muted: bool,
+    pub deafened: bool,
+}
 #[derive(Default)]
 pub(crate) struct Live {
     pub conns: HashMap<String, Vec<Conn>>,
@@ -46,46 +76,86 @@ pub(crate) struct Live {
     pub relays: HashMap<String, (String, oneshot::Sender<Body>)>,
     pub next_conn: u64,
 }
-pub struct Inner { pub(crate) db: Mutex<Connection>, pub(crate) live: Mutex<Live>, pub(crate) limiter: Mutex<auth::Limiter>, pub(crate) key: SigningKey, pub(crate) setup_code: String }
+pub struct Inner {
+    pub(crate) db: Mutex<Connection>,
+    pub(crate) live: Mutex<Live>,
+    pub(crate) limiter: Mutex<auth::Limiter>,
+    pub(crate) key: SigningKey,
+    pub(crate) setup_code: String,
+}
 pub type App = Arc<Inner>;
 
 impl Inner {
     pub(crate) fn send(&self, user: &str, ev: &Value) {
         let s: Arc<str> = ev.to_string().into();
-        if let Some(cs) = self.live.lock().conns.get_mut(user) { cs.retain(|c| c.tx.try_send(s.clone()).is_ok()); }
+        if let Some(cs) = self.live.lock().conns.get_mut(user) {
+            cs.retain(|c| c.tx.try_send(s.clone()).is_ok());
+        }
     }
     pub(crate) fn members(&self, room: &str) -> Vec<String> {
         let db = self.db.lock();
         let mut q = db.prepare_cached("SELECT user FROM members WHERE room=?").unwrap();
-        let v = q.query_map([room], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default();
-        v
+
+        q.query_map([room], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default()
     }
     /// A slow client's bounded queue filling up drops that connection; it reconnects and resyncs.
     pub(crate) fn broadcast(&self, room: &str, ev: Value) {
         let users = self.members(room);
         let s: Arc<str> = ev.to_string().into();
         let mut l = self.live.lock();
-        for u in users { if let Some(cs) = l.conns.get_mut(&u) { cs.retain(|c| c.tx.try_send(s.clone()).is_ok()); } }
+        for u in users {
+            if let Some(cs) = l.conns.get_mut(&u) {
+                cs.retain(|c| c.tx.try_send(s.clone()).is_ok());
+            }
+        }
     }
-    pub(crate) fn changed(&self, room: &str, part: &str) { self.broadcast(room, json!({"t":"changed","room":room,"part":part})); }
-    pub(crate) fn online(&self, user: &str) -> bool { self.live.lock().conns.get(user).is_some_and(|c| !c.is_empty()) }
+    pub(crate) fn changed(&self, room: &str, part: &str) {
+        self.broadcast(room, json!({"t":"changed","room":room,"part":part}));
+    }
+    pub(crate) fn online(&self, user: &str) -> bool {
+        self.live.lock().conns.get(user).is_some_and(|c| !c.is_empty())
+    }
     pub(crate) fn user_of(&self, h: &HeaderMap) -> R<String> {
-        let t = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
+        let t = h
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(ApiError(StatusCode::UNAUTHORIZED, "Sign in first.".into()))?;
-        self.db.lock().query_row("SELECT user FROM sessions WHERE hash=? AND expires>?", (auth::token_hash(t), now_ms()), |r| r.get(0))
+        self.db
+            .lock()
+            .query_row("SELECT user FROM sessions WHERE hash=? AND expires>?", (auth::token_hash(t), now_ms()), |r| r.get(0))
             .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "Your session has expired. Sign in again.".into()))
     }
 }
 
-async fn api(State(app): State<App>, ConnectInfo(ip): ConnectInfo<SocketAddr>, P(method): P<String>, h: HeaderMap, Json(v): Json<Value>) -> R<Json<Value>> {
+async fn api(
+    State(app): State<App>,
+    ConnectInfo(ip): ConnectInfo<SocketAddr>,
+    P(method): P<String>,
+    h: HeaderMap,
+    Json(v): Json<Value>,
+) -> R<Json<Value>> {
     if matches!(method.as_str(), "register" | "login") {
         // Per account when signing in, so guessing one password is slow without locking out a household.
-        let (key, burst) = if method == "login" { (format!("login:{}:{}", ip.ip(), v["username"].as_str().unwrap_or("").to_lowercase()), 8.0) } else { (format!("register:{}", ip.ip()), 30.0) };
-        if !app.limiter.lock().allow(&key, burst, 0.1) { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into())); }
-        return tokio::task::spawn_blocking(move || if method == "register" { rpc::register(&app, v) } else { rpc::login(&app, v) }).await.unwrap().map(Json);
+        let (key, burst) = if method == "login" {
+            (format!("login:{}:{}", ip.ip(), v["username"].as_str().unwrap_or("").to_lowercase()), 8.0)
+        } else {
+            (format!("register:{}", ip.ip()), 30.0)
+        };
+        if !app.limiter.lock().allow(&key, burst, 0.1) {
+            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into()));
+        }
+        return tokio::task::spawn_blocking(
+            move || if method == "register" { rpc::register(&app, v) } else { rpc::login(&app, v) },
+        )
+        .await
+        .unwrap()
+        .map(Json);
     }
     let user = app.user_of(&h)?;
-    if !app.limiter.lock().allow(&user, 120.0, 40.0) { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Slow down a little.".into())); }
+    if !app.limiter.lock().allow(&user, 120.0, 40.0) {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Slow down a little.".into()));
+    }
     tokio::task::spawn_blocking(move || rpc::call(&app, &user, &method, v)).await.unwrap().map(Json)
 }
 
@@ -94,15 +164,21 @@ async fn relay_down(State(app): State<App>, P((media, source)): P<(String, Strin
     let user = app.user_of(&h)?;
     let (hash, ticket) = rpc::ticket(&app, &user, &media)?;
     let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).unwrap_or("bytes=0-").to_string();
-    let owns: bool = app.db.lock().query_row("SELECT count(*)>0 FROM sources WHERE hash=? AND user=?", [&hash, &source], |r| r.get(0))?;
-    if !owns || !app.online(&source) { return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "That source is offline.".into())); }
+    let owns: bool =
+        app.db.lock().query_row("SELECT count(*)>0 FROM sources WHERE hash=? AND user=?", [&hash, &source], |r| r.get(0))?;
+    if !owns || !app.online(&source) {
+        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "That source is offline.".into()));
+    }
     let (tx, rx) = oneshot::channel();
     let id = auth::random_id();
     app.live.lock().relays.insert(id.clone(), (source.clone(), tx));
     app.send(&source, &json!({"t":"relay","id":id,"ticket":ticket,"hash":hash,"range":range}));
     match tokio::time::timeout(Duration::from_secs(12), rx).await {
         Ok(Ok(body)) => Ok((StatusCode::PARTIAL_CONTENT, body).into_response()),
-        _ => { app.live.lock().relays.remove(&id); Err(ApiError(StatusCode::GATEWAY_TIMEOUT, "The source didn't answer.".into())) }
+        _ => {
+            app.live.lock().relays.remove(&id);
+            Err(ApiError(StatusCode::GATEWAY_TIMEOUT, "The source didn't answer.".into()))
+        }
     }
 }
 async fn relay_up(State(app): State<App>, P(id): P<String>, h: HeaderMap, body: Body) -> R<StatusCode> {
@@ -110,32 +186,68 @@ async fn relay_up(State(app): State<App>, P(id): P<String>, h: HeaderMap, body: 
     let tx = {
         let mut l = app.live.lock();
         // Only the member who was asked may answer.
-        if l.relays.get(&id).is_none_or(|r| r.0 != user) { return Err(ApiError::hidden()); }
+        if l.relays.get(&id).is_none_or(|r| r.0 != user) {
+            return Err(ApiError::hidden());
+        }
         l.relays.remove(&id).unwrap().1
     };
     let (done_tx, done_rx) = oneshot::channel::<()>();
     let guard = Guard(Some(done_tx));
-    let s = body.into_data_stream().map(move |x| { let _ = &guard; x });
+    let s = body.into_data_stream().map(move |x| {
+        let _ = &guard;
+        x
+    });
     tx.send(Body::from_stream(s)).map_err(|_| ApiError::hidden())?;
     let _ = done_rx.await; // keep the upload open until the downloader has drained or left
     Ok(StatusCode::NO_CONTENT)
 }
 struct Guard(Option<oneshot::Sender<()>>);
-impl Drop for Guard { fn drop(&mut self) { if let Some(t) = self.0.take() { let _ = t.send(()); } } }
-
-pub struct Running { pub addr: SocketAddr, pub fingerprint: String, pub setup_code: String, pub app: App, handle: axum_server::Handle, tasks: Vec<tokio::task::JoinHandle<()>> }
-impl Running {
-    pub fn stop(&self) { self.handle.shutdown(); for t in &self.tasks { t.abort(); } self.app.live.lock().conns.clear(); }
-    pub fn drop_connections(&self, user: &str) { if let Some(v) = self.app.live.lock().conns.get_mut(user) { v.clear(); } }
-    pub fn connected(&self) -> Vec<String> { self.app.live.lock().conns.iter().filter(|c| !c.1.is_empty()).map(|c| c.0.clone()).collect() }
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(t) = self.0.take() {
+            let _ = t.send(());
+        }
+    }
 }
-impl Drop for Running { fn drop(&mut self) { self.stop() } }
+
+pub struct Running {
+    pub addr: SocketAddr,
+    pub fingerprint: String,
+    pub setup_code: String,
+    pub app: App,
+    handle: axum_server::Handle,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+impl Running {
+    pub fn stop(&self) {
+        self.handle.shutdown();
+        for t in &self.tasks {
+            t.abort();
+        }
+        self.app.live.lock().conns.clear();
+    }
+    pub fn drop_connections(&self, user: &str) {
+        if let Some(v) = self.app.live.lock().conns.get_mut(user) {
+            v.clear();
+        }
+    }
+    pub fn connected(&self) -> Vec<String> {
+        self.app.live.lock().conns.iter().filter(|c| !c.1.is_empty()).map(|c| c.0.clone()).collect()
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
 
 /// Loads or creates a self-signed identity. Clients authenticate it by fingerprint, not by a public CA.
 #[allow(deprecated)] // ring is chosen for a simpler Windows cross-build
 pub fn identity(dir: Option<&Path>, name: &str) -> Result<(rustls::ServerConfig, String)> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let load = |d: &Path| -> Option<(Vec<u8>, Vec<u8>)> { Some((std::fs::read(d.join(format!("{name}.crt"))).ok()?, std::fs::read(d.join(format!("{name}.key"))).ok()?)) };
+    let load = |d: &Path| -> Option<(Vec<u8>, Vec<u8>)> {
+        Some((std::fs::read(d.join(format!("{name}.crt"))).ok()?, std::fs::read(d.join(format!("{name}.key"))).ok()?))
+    };
     let (crt, key) = match dir.and_then(load) {
         Some(x) => x,
         None => {
@@ -150,26 +262,50 @@ pub fn identity(dir: Option<&Path>, name: &str) -> Result<(rustls::ServerConfig,
         }
     };
     let fp = sha256_hex(&crt);
-    let mut cfg = rustls::ServerConfig::builder().with_no_client_auth()
+    let mut cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
         .with_single_cert(vec![crt.into()], rustls::pki_types::PrivatePkcs8KeyDer::from(key).into())?;
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok((cfg, fp))
 }
-pub fn sha256_hex(b: &[u8]) -> String { use sha2::Digest; sha2::Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect() }
+pub fn sha256_hex(b: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect()
+}
 pub fn write_private(p: &Path, b: &[u8]) -> std::io::Result<()> {
     std::fs::write(p, b)?;
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))?; }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))?;
+    }
     Ok(())
 }
 
 pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
-    if let Some(d) = dir { std::fs::create_dir_all(d)?; }
+    if let Some(d) = dir {
+        std::fs::create_dir_all(d)?;
+    }
     let (tls, fingerprint) = identity(dir, "server")?;
     let key = match dir.map(|d| d.join("ticket.key")) {
-        Some(p) if p.exists() => SigningKey::from_bytes(&std::fs::read(&p)?.try_into().map_err(|_| anyhow::anyhow!("ticket.key is damaged"))?),
-        p => { let k = auth::signing_key(); if let Some(p) = p { write_private(&p, &k.to_bytes())?; } k }
+        Some(p) if p.exists() => {
+            SigningKey::from_bytes(&std::fs::read(&p)?.try_into().map_err(|_| anyhow::anyhow!("ticket.key is damaged"))?)
+        }
+        p => {
+            let k = auth::signing_key();
+            if let Some(p) = p {
+                write_private(&p, &k.to_bytes())?;
+            }
+            k
+        }
     };
-    let app: App = Arc::new(Inner { db: Mutex::new(db::open(dir.map(|d| d.join("server.db")).as_deref())?), live: Default::default(), limiter: Default::default(), key, setup_code: auth::invite_code() });
+    let app: App = Arc::new(Inner {
+        db: Mutex::new(db::open(dir.map(|d| d.join("server.db")).as_deref())?),
+        live: Default::default(),
+        limiter: Default::default(),
+        key,
+        setup_code: auth::invite_code(),
+    });
     let router = Router::new()
         .route("/api/{method}", post(api))
         .route("/ws", get(ws::upgrade))
@@ -182,9 +318,19 @@ pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
     let addr = listener.local_addr()?;
     let handle = axum_server::Handle::new();
     let srv = axum_server::from_tcp_rustls(listener, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(tls)))
-        .handle(handle.clone()).serve(router.into_make_service_with_connect_info::<SocketAddr>());
-    let t1 = tokio::spawn(async move { if let Err(e) = srv.await { tracing::error!("server stopped: {e}"); } });
+        .handle(handle.clone())
+        .serve(router.into_make_service_with_connect_info::<SocketAddr>());
+    let t1 = tokio::spawn(async move {
+        if let Err(e) = srv.await {
+            tracing::error!("server stopped: {e}");
+        }
+    });
     let a = app.clone();
-    let t2 = tokio::spawn(async move { loop { tokio::time::sleep(Duration::from_secs(600)).await; rpc::cleanup(&a); } });
+    let t2 = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            rpc::cleanup(&a);
+        }
+    });
     Ok(Running { addr, fingerprint, setup_code: app.setup_code.clone(), app, handle, tasks: vec![t1, t2] })
 }

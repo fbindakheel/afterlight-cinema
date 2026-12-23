@@ -5,32 +5,48 @@ use std::collections::VecDeque;
 /// Estimates (server clock - local clock) from ping round trips. The lowest-latency samples carry
 /// the least queueing error, so the estimate is the median offset of the fastest quarter.
 #[derive(Default)]
-pub struct ClockEstimator { samples: VecDeque<(f64, f64)> }
+pub struct ClockEstimator {
+    samples: VecDeque<(f64, f64)>,
+}
 
 impl ClockEstimator {
     pub fn add(&mut self, sent: i64, server: i64, received: i64) {
         let rtt = (received - sent) as f64;
-        if !(0.0..=10_000.0).contains(&rtt) { return; }
+        if !(0.0..=10_000.0).contains(&rtt) {
+            return;
+        }
         self.samples.push_back((rtt, server as f64 - (sent as f64 + rtt / 2.0)));
-        if self.samples.len() > 40 { self.samples.pop_front(); }
+        if self.samples.len() > 40 {
+            self.samples.pop_front();
+        }
     }
     pub fn offset(&self) -> f64 {
-        if self.samples.is_empty() { return 0.0; }
+        if self.samples.is_empty() {
+            return 0.0;
+        }
         let mut v: Vec<_> = self.samples.iter().copied().collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v.truncate((v.len() / 4).max(1));
         v.sort_by(|a, b| a.1.total_cmp(&b.1));
         v[v.len() / 2].1
     }
-    pub fn rtt(&self) -> Option<f64> { self.samples.iter().map(|s| s.0).min_by(f64::total_cmp) }
-    pub fn reset(&mut self) { self.samples.clear(); }
+    pub fn rtt(&self) -> Option<f64> {
+        self.samples.iter().map(|s| s.0).min_by(f64::total_cmp)
+    }
+    pub fn reset(&mut self) {
+        self.samples.clear();
+    }
 }
 
-pub fn halted(p: &Playback) -> bool { p.paused || !p.holding.is_empty() }
+pub fn halted(p: &Playback) -> bool {
+    p.paused || !p.holding.is_empty()
+}
 
 /// Where playback should be at `server_now`. Before `at`, a scheduled start sits at `position`.
 pub fn expected(p: &Playback, server_now: f64) -> f64 {
-    if halted(p) { return p.position; }
+    if halted(p) {
+        return p.position;
+    }
     p.position + ((server_now - p.at as f64).max(0.0) / 1000.0) * p.speed
 }
 
@@ -41,12 +57,18 @@ pub fn rebase(p: &mut Playback, now: i64) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Correction { Hold, Speed(f64), Seek(f64) }
+pub enum Correction {
+    Hold,
+    Speed(f64),
+    Seek(f64),
+}
 
 /// Drift = actual - expected, in seconds. Has hysteresis, so correction runs until drift is
 /// nearly gone rather than stopping at the threshold and oscillating around it.
 #[derive(Default)]
-pub struct DriftController { correcting: bool }
+pub struct DriftController {
+    correcting: bool,
+}
 
 impl DriftController {
     pub const START: f64 = 0.040;
@@ -57,10 +79,15 @@ impl DriftController {
 
     pub fn step(&mut self, actual: f64, target: f64, speed: f64) -> Correction {
         let drift = actual - target;
-        if drift.abs() > Self::SEEK { self.correcting = false; return Correction::Seek(target); }
+        if drift.abs() > Self::SEEK {
+            self.correcting = false;
+            return Correction::Seek(target);
+        }
         let limit = if self.correcting { Self::STOP } else { Self::START };
         self.correcting = drift.abs() > limit;
-        if !self.correcting { return Correction::Hold; }
+        if !self.correcting {
+            return Correction::Hold;
+        }
         Correction::Speed(speed * (1.0 - (drift * 0.35).clamp(-Self::MAX_NUDGE, Self::MAX_NUDGE)))
     }
 }
@@ -68,7 +95,9 @@ impl DriftController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn playing(pos: f64, at: i64) -> Playback { Playback { position: pos, at, paused: false, ..Default::default() } }
+    fn playing(pos: f64, at: i64) -> Playback {
+        Playback { position: pos, at, paused: false, ..Default::default() }
+    }
 
     #[test]
     fn anchor_maths() {
@@ -107,9 +136,14 @@ mod tests {
             match ctl.step(pos, want, 1.0) {
                 Correction::Hold => rate = 1.0,
                 Correction::Speed(s) => rate = s,
-                Correction::Seek(t) => { pos = t; seeks += 1 }
+                Correction::Seek(t) => {
+                    pos = t;
+                    seeks += 1
+                }
             }
-            if tick > 200 { worst = worst.max((pos - want).abs()); }
+            if tick > 200 {
+                worst = worst.max((pos - want).abs());
+            }
         }
         assert_eq!(seeks, 0);
         assert!(worst < 0.06, "worst drift {worst}");

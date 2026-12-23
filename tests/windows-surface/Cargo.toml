@@ -1,0 +1,9 @@
+# Kept out of the workspace so the check builds in seconds.
+[workspace]
+[package]
+name = "windows-surface"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Shell"] }

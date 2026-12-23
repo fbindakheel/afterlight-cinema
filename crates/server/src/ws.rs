@@ -1,12 +1,24 @@
-use crate::{rpc, App, Conn, R};
+use crate::{App, Conn, R, rpc};
 use afterlight_protocol::*;
-use axum::{extract::{ws::{Message as M, WebSocket}, ConnectInfo, State, WebSocketUpgrade}, http::HeaderMap, response::Response};
+use axum::{
+    extract::{
+        ConnectInfo, State, WebSocketUpgrade,
+        ws::{Message as M, WebSocket},
+    },
+    http::HeaderMap,
+    response::Response,
+};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{net::SocketAddr, time::Duration};
 
-pub async fn upgrade(State(app): State<App>, ConnectInfo(ip): ConnectInfo<SocketAddr>, h: HeaderMap, ws: WebSocketUpgrade) -> R<Response> {
+pub async fn upgrade(
+    State(app): State<App>,
+    ConnectInfo(ip): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> R<Response> {
     let user = app.user_of(&h)?;
     Ok(ws.max_message_size(256 * 1024).on_upgrade(move |s| run(app, user, s, ip)))
 }
@@ -14,15 +26,39 @@ pub async fn upgrade(State(app): State<App>, ConnectInfo(ip): ConnectInfo<Socket
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 enum In {
-    Hello { endpoint: Option<Endpoint> },
-    Ping { c: i64 },
+    Hello {
+        endpoint: Option<Endpoint>,
+    },
+    Ping {
+        c: i64,
+    },
     /// The room this window is showing; null when none.
-    Active { room: Option<String> },
-    Ready { room: String, state: Ready, progress: f64 },
-    Typing { room: String },
-    Signal { room: String, to: String, data: Value },
-    Voice { room: String, on: bool, muted: bool, deafened: bool },
-    React { room: String, kind: String },
+    Active {
+        room: Option<String>,
+    },
+    Ready {
+        room: String,
+        state: Ready,
+        progress: f64,
+    },
+    Typing {
+        room: String,
+    },
+    Signal {
+        room: String,
+        to: String,
+        data: Value,
+    },
+    Voice {
+        room: String,
+        on: bool,
+        muted: bool,
+        deafened: bool,
+    },
+    React {
+        room: String,
+        kind: String,
+    },
 }
 
 async fn run(app: App, user: String, sock: WebSocket, ip: SocketAddr) {
@@ -37,10 +73,20 @@ async fn run(app: App, user: String, sock: WebSocket, ip: SocketAddr) {
         (id, v.len() == 1)
     };
     // Only the registry owns the sender: dropping a connection there must really close it.
-    let tx = { let w = tx.downgrade(); drop(tx); w };
-    if first { rpc::presence(&app, &user); }
+    let tx = {
+        let w = tx.downgrade();
+        drop(tx);
+        w
+    };
+    if first {
+        rpc::presence(&app, &user);
+    }
     let writer = tokio::spawn(async move {
-        while let Some(m) = rx.recv().await { if out.send(M::Text(m.as_ref().into())).await.is_err() { break; } }
+        while let Some(m) = rx.recv().await {
+            if out.send(M::Text(m.as_ref().into())).await.is_err() {
+                break;
+            }
+        }
         let _ = out.close().await;
     });
     // Clients ping every 5 s; silence for 20 s means the network dropped without a close frame.
@@ -48,12 +94,19 @@ async fn run(app: App, user: String, sock: WebSocket, ip: SocketAddr) {
         let M::Text(t) = m else { if matches!(m, M::Close(_)) { break } else { continue } };
         let Ok(m) = serde_json::from_str::<In>(&t) else { continue };
         if let In::Ping { c } = m {
-            let sent = tx.upgrade().is_some_and(|t| t.try_send(json!({"t":"pong","c":c,"s":now_ms()}).to_string().into()).is_ok());
-            if !sent { break; }
+            let sent =
+                tx.upgrade().is_some_and(|t| t.try_send(json!({"t":"pong","c":c,"s":now_ms()}).to_string().into()).is_ok());
+            if !sent {
+                break;
+            }
             continue;
         }
-        if !app.live.lock().conns.get(&user).is_some_and(|v| v.iter().any(|c| c.id == id)) { break; }
-        if !app.limiter.lock().allow(&format!("ws:{user}"), 200.0, 50.0) { continue; }
+        if !app.live.lock().conns.get(&user).is_some_and(|v| v.iter().any(|c| c.id == id)) {
+            break;
+        }
+        if !app.limiter.lock().allow(&format!("ws:{user}"), 200.0, 50.0) {
+            continue;
+        }
         handle(&app, &user, id, m, ip);
     }
     writer.abort();
@@ -61,13 +114,21 @@ async fn run(app: App, user: String, sock: WebSocket, ip: SocketAddr) {
         let mut l = app.live.lock();
         let mut room = None;
         let v = l.conns.entry(user.clone()).or_default();
-        if let Some(i) = v.iter().position(|c| c.id == id) { room = v.remove(i).room; }
+        if let Some(i) = v.iter().position(|c| c.id == id) {
+            room = v.remove(i).room;
+        }
         let empty = v.is_empty();
-        if empty { l.conns.remove(&user); }
+        if empty {
+            l.conns.remove(&user);
+        }
         (empty, room)
     };
-    if let Some(r) = room { rpc::left_room(&app, &user, &r, true); }
-    if gone { rpc::presence(&app, &user); }
+    if let Some(r) = room {
+        rpc::left_room(&app, &user, &r, true);
+    }
+    if gone {
+        rpc::presence(&app, &user);
+    }
 }
 
 fn handle(app: &App, user: &str, id: u64, m: In, ip: SocketAddr) {
@@ -80,10 +141,14 @@ fn handle(app: &App, user: &str, id: u64, m: In, ip: SocketAddr) {
                 e.addrs.truncate(12);
                 if let Some(port) = e.addrs.first().and_then(|a| a.rsplit_once(':')).map(|x| x.1.to_string()) {
                     let seen = SocketAddr::new(ip.ip().to_canonical(), port.parse().unwrap_or(0)).to_string();
-                    if !e.addrs.contains(&seen) { e.addrs.push(seen); }
+                    if !e.addrs.contains(&seen) {
+                        e.addrs.push(seen);
+                    }
                 }
             }
-            if let Some(c) = app.live.lock().conns.get_mut(user).and_then(|v| v.iter_mut().find(|c| c.id == id)) { c.endpoint = endpoint; }
+            if let Some(c) = app.live.lock().conns.get_mut(user).and_then(|v| v.iter_mut().find(|c| c.id == id)) {
+                c.endpoint = endpoint;
+            }
             rpc::sources_changed(app, user);
         }
         In::Active { room } => {
@@ -93,27 +158,60 @@ fn handle(app: &App, user: &str, id: u64, m: In, ip: SocketAddr) {
                 let Some(c) = l.conns.get_mut(user).and_then(|v| v.iter_mut().find(|c| c.id == id)) else { return };
                 std::mem::replace(&mut c.room, room.clone())
             };
-            if old == room { return; }
-            if let Some(o) = old { rpc::left_room(app, user, &o, false); }
-            if let Some(r) = room { rpc::entered_room(app, user, &r); }
+            if old == room {
+                return;
+            }
+            if let Some(o) = old {
+                rpc::left_room(app, user, &o, false);
+            }
+            if let Some(r) = room {
+                rpc::entered_room(app, user, &r);
+            }
         }
         In::Ready { room, state, progress } => {
-            if member(&room).is_none() { return; }
-            let prev = { let mut l = app.live.lock(); let s = l.seats.entry((room.clone(), user.into())).or_default(); let p = s.ready; s.ready = state; s.progress = progress.clamp(0.0, 1.0); p };
+            if member(&room).is_none() {
+                return;
+            }
+            let prev = {
+                let mut l = app.live.lock();
+                let s = l.seats.entry((room.clone(), user.into())).or_default();
+                let p = s.ready;
+                s.ready = state;
+                s.progress = progress.clamp(0.0, 1.0);
+                p
+            };
             app.broadcast(&room, json!({"t":"ready","room":room,"user":user,"state":state,"progress":progress}));
-            if prev != state { rpc::hold(app, &room, user, state == Ready::Buffering); }
+            if prev != state {
+                rpc::hold(app, &room, user, state == Ready::Buffering);
+            }
         }
-        In::Typing { room } => if member(&room).is_some() { app.broadcast(&room, json!({"t":"typing","room":room,"user":user})); },
-        In::Signal { room, to, data } => if member(&room).is_some() && rpc::role(&app.db.lock(), &room, &to).is_ok() {
-            app.send(&to, &json!({"t":"signal","room":room,"from":user,"data":data}));
-        },
+        In::Typing { room } => {
+            if member(&room).is_some() {
+                app.broadcast(&room, json!({"t":"typing","room":room,"user":user}));
+            }
+        }
+        In::Signal { room, to, data } => {
+            if member(&room).is_some() && rpc::role(&app.db.lock(), &room, &to).is_ok() {
+                app.send(&to, &json!({"t":"signal","room":room,"from":user,"data":data}));
+            }
+        }
         In::Voice { room, on, muted, deafened } => {
-            if rpc::allow(&app.db.lock(), &room, user, |p| p.voice, "use voice").is_err() { return; }
-            { let mut l = app.live.lock(); let s = l.seats.entry((room.clone(), user.into())).or_default(); s.voice = on; s.muted = muted; s.deafened = deafened; }
+            if rpc::allow(&app.db.lock(), &room, user, |p| p.voice, "use voice").is_err() {
+                return;
+            }
+            {
+                let mut l = app.live.lock();
+                let s = l.seats.entry((room.clone(), user.into())).or_default();
+                s.voice = on;
+                s.muted = muted;
+                s.deafened = deafened;
+            }
             app.broadcast(&room, json!({"t":"voice","room":room,"user":user,"on":on,"muted":muted,"deafened":deafened}));
         }
-        In::React { room, kind } => if member(&room).is_some() && kind.chars().count() <= 8 {
-            app.broadcast(&room, json!({"t":"react","room":room,"user":user,"kind":kind}));
-        },
+        In::React { room, kind } => {
+            if member(&room).is_some() && kind.chars().count() <= 8 {
+                app.broadcast(&room, json!({"t":"react","room":room,"user":user,"kind":kind}));
+            }
+        }
     }
 }

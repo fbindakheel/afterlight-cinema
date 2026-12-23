@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -41,7 +41,10 @@ CREATE INDEX activity_room ON activity(room, at);
 "#];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {
-    let mut c = match path { Some(p) => Connection::open(p)?, None => Connection::open_in_memory()? };
+    let mut c = match path {
+        Some(p) => Connection::open(p)?,
+        None => Connection::open_in_memory()?,
+    };
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000;")?;
     migrate(&mut c, MIGRATIONS)?;
     Ok(c)
@@ -49,7 +52,9 @@ pub fn open(path: Option<&Path>) -> Result<Connection> {
 
 pub fn migrate(c: &mut Connection, steps: &[&str]) -> Result<()> {
     let have: usize = c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
-    if have > steps.len() { bail!("This data was created by a newer version of Afterlight Cinema."); }
+    if have > steps.len() {
+        bail!("This data was created by a newer version of Afterlight Cinema.");
+    }
     for (i, sql) in steps.iter().enumerate().skip(have) {
         let tx = c.transaction()?;
         tx.execute_batch(sql)?;

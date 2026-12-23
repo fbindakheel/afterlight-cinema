@@ -26,7 +26,7 @@ export interface SubJob { media: string; title: string; stage: string; progress:
 export async function rpc<T = unknown>(method: string, params: unknown = {}): Promise<T> {
   if (native) {
     const { invoke } = await import("@tauri-apps/api/core");
-    try { return await invoke<T>("rpc", { method, params }); } catch (e) { throw new Error(String(e)); }
+    try { return await invoke<T>("rpc", { method, params }); } catch (e) { throw new Error(String(e), { cause: e }); }
   }
   const r = await fetch(`/rpc/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(params) });
   const v = await r.json();

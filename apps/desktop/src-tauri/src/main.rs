@@ -3,7 +3,7 @@
 #[cfg(windows)]
 mod surface;
 use afterlight_engine::{Dirs, Engine};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Emitter, Manager, State, WindowEvent};
 
@@ -17,14 +17,25 @@ async fn rpc(engine: State<'_, Eng>, method: String, params: Value) -> Result<Va
 #[tauri::command]
 fn reveal(path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
-    if !p.is_absolute() || !p.exists() { return Err("That file has been moved or deleted.".into()); }
-    #[cfg(windows)] {
+    if !p.is_absolute() || !p.exists() {
+        return Err("That file has been moved or deleted.".into());
+    }
+    #[cfg(windows)]
+    {
         use std::os::windows::process::CommandExt;
         let mut c = std::process::Command::new("explorer.exe");
-        if p.is_dir() { c.arg(&p); } else { c.raw_arg(format!("/select,\"{}\"", p.display())); }
+        if p.is_dir() {
+            c.arg(&p);
+        } else {
+            c.raw_arg(format!("/select,\"{}\"", p.display()));
+        }
         c.spawn().map_err(|e| e.to_string())?;
     }
-    #[cfg(not(windows))] { let d = if p.is_dir() { p.as_path() } else { p.parent().unwrap() }; std::process::Command::new("xdg-open").arg(d).spawn().map_err(|e| e.to_string())?; }
+    #[cfg(not(windows))]
+    {
+        let d = if p.is_dir() { p.as_path() } else { p.parent().unwrap() };
+        std::process::Command::new("xdg-open").arg(d).spawn().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -32,7 +43,12 @@ fn main() {
     let started = std::time::Instant::now();
     tauri::Builder::default()
         // A second copy would fight over the same database and ports, so focus the first one.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| if let Some(w) = app.get_webview_window("main") { let _ = w.unminimize(); let _ = w.set_focus(); }))
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![rpc, reveal])
         .setup(move |app| {
@@ -40,33 +56,75 @@ fn main() {
             let data = std::env::var("AFTERLIGHT_PROFILE").map(PathBuf::from).unwrap_or(p.app_local_data_dir()?);
             let logs = data.join("logs");
             std::fs::create_dir_all(&logs)?;
-            let file = tracing_appender::rolling::Builder::new().rotation(tracing_appender::rolling::Rotation::DAILY).max_log_files(7).filename_prefix("afterlight").filename_suffix("log").build(&logs)?;
-            tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,mdns=off".into())).with_ansi(false).with_writer(std::sync::Mutex::new(file)).init();
-            let dirs = Dirs { data: data.join("data"), cache: data.join("cache"), downloads: p.download_dir().unwrap_or_else(|_| data.clone()).join("Afterlight"), pictures: p.picture_dir().unwrap_or_else(|_| data.clone()).join("Afterlight"), resources: p.resource_dir()? };
+            let file = tracing_appender::rolling::Builder::new()
+                .rotation(tracing_appender::rolling::Rotation::DAILY)
+                .max_log_files(7)
+                .filename_prefix("afterlight")
+                .filename_suffix("log")
+                .build(&logs)?;
+            tracing_subscriber::fmt()
+                .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,mdns=off".into()))
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .init();
+            let dirs = Dirs {
+                data: data.join("data"),
+                cache: data.join("cache"),
+                downloads: p.download_dir().unwrap_or_else(|_| data.clone()).join("Afterlight"),
+                pictures: p.picture_dir().unwrap_or_else(|_| data.clone()).join("Afterlight"),
+                resources: p.resource_dir()?,
+            };
             let engine = tauri::async_runtime::block_on(Engine::start(dirs, mpv_options()))?;
             let window = app.get_webview_window("main").ok_or("no window")?;
-            #[cfg(windows)] { let s = surface::create(window.hwnd()?.0 as _); *engine.play.wid.lock() = Some(s as i64); }
+            #[cfg(windows)]
+            {
+                let s = surface::create(window.hwnd()?.0 as _);
+                *engine.play.wid.lock() = Some(s as i64);
+            }
             app.manage(engine.clone());
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut rx = engine.subscribe();
-                loop { match rx.recv().await { Ok(v) => { let _ = handle.emit("ev", v); } Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { let _ = handle.emit("ev", json!({"t":"changed","part":"all"})); } Err(_) => break } }
+                loop {
+                    match rx.recv().await {
+                        Ok(v) => {
+                            #[cfg(windows)]
+                            match v["t"].as_str() {
+                                Some("player.media") => surface::set_active(true),
+                                Some("player") if v["media"].is_null() => surface::set_active(false),
+                                _ => {}
+                            }
+                            let _ = handle.emit("ev", v);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let _ = handle.emit("ev", json!({"t":"changed","part":"all"}));
+                        }
+                        Err(_) => break,
+                    }
+                }
             });
             window.show()?;
             tracing::info!("window shown after {} ms", started.elapsed().as_millis());
             Ok(())
         })
-        .on_window_event(|w, e| match e {
-            #[cfg(windows)]
-            WindowEvent::Resized(s) => surface::resize(s.width as i32, s.height as i32),
+        .on_window_event(|w, e| {
             // Saves transfer maps and tells the host we left, instead of just vanishing.
-            WindowEvent::Destroyed => if let Some(e) = w.try_state::<Eng>() { let e = e.inner().clone(); tauri::async_runtime::block_on(async move { let _ = tokio::time::timeout(std::time::Duration::from_secs(3), e.shutdown()).await; }); },
-            _ => {}
+            if let (WindowEvent::Destroyed, Some(e)) = (e, w.try_state::<Eng>()) {
+                let e = e.inner().clone();
+                tauri::async_runtime::block_on(async move {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), e.shutdown()).await;
+                });
+            }
         })
         .run(tauri::generate_context!())
         .expect("Afterlight Cinema couldn't start");
 }
 fn mpv_options() -> Vec<(String, String)> {
     let o = if cfg!(windows) { "vo=gpu-next,gpu-api=d3d11,ao=wasapi" } else { "vo=null,ao=null" };
-    std::env::var("AFTERLIGHT_MPV").unwrap_or(o.into()).split(',').filter_map(|x| x.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect()
+    std::env::var("AFTERLIGHT_MPV")
+        .unwrap_or(o.into())
+        .split(',')
+        .filter_map(|x| x.split_once('='))
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect()
 }

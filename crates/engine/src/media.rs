@@ -1,26 +1,38 @@
 //! Inspection: FFprobe metadata, content hashing, thumbnails and file-name parsing.
 use crate::Engine;
 use afterlight_protocol::*;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
-use std::{io::Read, path::Path, process::Stdio, sync::atomic::{AtomicBool, Ordering::SeqCst}};
+use std::{
+    io::Read,
+    path::Path,
+    process::Stdio,
+    sync::atomic::{AtomicBool, Ordering::SeqCst},
+};
 
 pub fn command(p: &Path) -> tokio::process::Command {
-    #[allow(unused_mut)] let mut c = tokio::process::Command::new(p);
+    #[allow(unused_mut)]
+    let mut c = tokio::process::Command::new(p);
     c.stdin(Stdio::null()).kill_on_drop(true);
     // No console flash, and below-normal priority so games and playback win.
-    #[cfg(windows)] c.creation_flags(0x0800_0000 | 0x0000_4000);
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000 | 0x0000_4000);
     c
 }
 
 /// Hashes the whole file and each chunk in one pass. Returns (file hash, concatenated chunk hashes).
 pub fn hash_file(p: &Path, cancel: &AtomicBool, mut progress: impl FnMut(f64)) -> Result<(String, Vec<u8>)> {
-    let mut f = std::fs::File::open(p).with_context(|| format!("Can't open {}. Another program may be using it.", p.display()))?;
+    let mut f =
+        std::fs::File::open(p).with_context(|| format!("Can't open {}. Another program may be using it.", p.display()))?;
     let size = f.metadata()?.len();
-    if size == 0 { bail!("That file is empty."); }
+    if size == 0 {
+        bail!("That file is empty.");
+    }
     let (mut whole, mut man, mut buf, mut done) = (blake3::Hasher::new(), vec![], vec![0u8; CHUNK as usize], 0u64);
     while done < size {
-        if cancel.load(SeqCst) { bail!("Cancelled."); }
+        if cancel.load(SeqCst) {
+            bail!("Cancelled.");
+        }
         let n = (size - done).min(CHUNK) as usize;
         f.read_exact(&mut buf[..n]).context("The file changed while it was being read.")?;
         let mut h = blake3::Hasher::new();
@@ -35,30 +47,84 @@ pub fn hash_file(p: &Path, cancel: &AtomicBool, mut progress: impl FnMut(f64)) -
 
 fn lang(s: &str) -> String {
     let s = s.to_lowercase();
-    let two = match s.as_str() { "ara" | "arabic" => "ar", "eng" | "english" => "en", "jpn" | "jp" => "ja", "kor" => "ko", "chi" | "zho" | "cmn" => "zh", "fre" | "fra" => "fr", "spa" => "es", "ger" | "deu" => "de", "ita" => "it", "por" => "pt", "rus" => "ru", "tur" => "tr", "hin" => "hi", "und" | "" => "", x => x };
+    let two = match s.as_str() {
+        "ara" | "arabic" => "ar",
+        "eng" | "english" => "en",
+        "jpn" | "jp" => "ja",
+        "kor" => "ko",
+        "chi" | "zho" | "cmn" => "zh",
+        "fre" | "fra" => "fr",
+        "spa" => "es",
+        "ger" | "deu" => "de",
+        "ita" => "it",
+        "por" => "pt",
+        "rus" => "ru",
+        "tur" => "tr",
+        "hin" => "hi",
+        "und" | "" => "",
+        x => x,
+    };
     two.into()
 }
-pub fn normalize_lang(s: &str) -> String { lang(s.split(['-', '_']).next().unwrap_or("")) }
+pub fn normalize_lang(s: &str) -> String {
+    lang(s.split(['-', '_']).next().unwrap_or(""))
+}
 
 pub async fn probe(ffprobe: &Path, p: &Path) -> Result<MediaInfo> {
-    let o = command(ffprobe).args(["-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters"]).arg(p).output().await.context("FFprobe is missing from the installation.")?;
-    if !o.status.success() { bail!("This file couldn't be read as media."); }
+    let o = command(ffprobe)
+        .args(["-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters"])
+        .arg(p)
+        .output()
+        .await
+        .context("FFprobe is missing from the installation.")?;
+    if !o.status.success() {
+        bail!("This file couldn't be read as media.");
+    }
     let v: Value = serde_json::from_slice(&o.stdout)?;
-    let mut m = MediaInfo { duration: v["format"]["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0), chapters: v["chapters"].as_array().map_or(0, |c| c.len()) as u32, ..Default::default() };
+    let mut m = MediaInfo {
+        duration: v["format"]["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0),
+        chapters: v["chapters"].as_array().map_or(0, |c| c.len()) as u32,
+        ..Default::default()
+    };
     for s in v["streams"].as_array().into_iter().flatten() {
         let (g, d) = (|k: &str| s[k].as_str().unwrap_or("").to_string(), &s["disposition"]);
         let on = |k: &str| d[k].as_i64() == Some(1);
         let title = s["tags"]["title"].as_str().unwrap_or("").to_string();
         let low = title.to_lowercase();
-        let t = TrackInfo { index: s["index"].as_u64().unwrap_or(0) as u32, lang: normalize_lang(s["tags"]["language"].as_str().unwrap_or("")), codec: g("codec_name"), default: on("default"),
-            forced: on("forced") || low.contains("forced"), sdh: on("hearing_impaired") || low.contains("sdh") || low.contains("hearing"), signs: low.contains("sign") || low.contains("songs"), channels: s["channels"].as_u64().unwrap_or(0) as u32, title };
+        let t = TrackInfo {
+            index: s["index"].as_u64().unwrap_or(0) as u32,
+            lang: normalize_lang(s["tags"]["language"].as_str().unwrap_or("")),
+            codec: g("codec_name"),
+            default: on("default"),
+            forced: on("forced") || low.contains("forced"),
+            sdh: on("hearing_impaired") || low.contains("sdh") || low.contains("hearing"),
+            signs: low.contains("sign") || low.contains("songs"),
+            channels: s["channels"].as_u64().unwrap_or(0) as u32,
+            title,
+        };
         match s["codec_type"].as_str() {
             Some("video") if !on("attached_pic") && m.width == 0 => {
-                m.width = s["width"].as_u64().unwrap_or(0) as u32; m.height = s["height"].as_u64().unwrap_or(0) as u32; m.vcodec = t.codec;
-                let dovi = s["side_data_list"].as_array().into_iter().flatten().any(|x| x["side_data_type"].as_str().is_some_and(|x| x.contains("DOVI")));
-                m.hdr = match s["color_transfer"].as_str() { _ if dovi => Some("Dolby Vision".into()), Some("smpte2084") => Some("HDR10".into()), Some("arib-std-b67") => Some("HLG".into()), _ => None };
+                m.width = s["width"].as_u64().unwrap_or(0) as u32;
+                m.height = s["height"].as_u64().unwrap_or(0) as u32;
+                m.vcodec = t.codec;
+                let dovi = s["side_data_list"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|x| x["side_data_type"].as_str().is_some_and(|x| x.contains("DOVI")));
+                m.hdr = match s["color_transfer"].as_str() {
+                    _ if dovi => Some("Dolby Vision".into()),
+                    Some("smpte2084") => Some("HDR10".into()),
+                    Some("arib-std-b67") => Some("HLG".into()),
+                    _ => None,
+                };
             }
-            Some("audio") => { if m.acodec.is_empty() { m.acodec = t.codec.clone(); } m.audio.push(t) }
+            Some("audio") => {
+                if m.acodec.is_empty() {
+                    m.acodec = t.codec.clone();
+                }
+                m.audio.push(t)
+            }
             Some("subtitle") => m.text.push(t),
             _ => {}
         }
@@ -70,8 +136,13 @@ pub fn kind(p: &Path, i: &Option<MediaInfo>) -> &'static str {
     let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match e.as_str() {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "avif" => "image",
-        "srt" | "ass" | "ssa" | "vtt" | "sub" | "txt" | "pdf" | "zip" | "rar" | "7z" | "exe" | "msi" | "docx" | "bat" | "cmd" | "ps1" | "lnk" => "file",
-        _ => match i { Some(i) if i.width > 0 && i.duration > 0.0 => "video", Some(i) if !i.audio.is_empty() => "audio", _ => "file" },
+        "srt" | "ass" | "ssa" | "vtt" | "sub" | "txt" | "pdf" | "zip" | "rar" | "7z" | "exe" | "msi" | "docx" | "bat" | "cmd"
+        | "ps1" | "lnk" => "file",
+        _ => match i {
+            Some(i) if i.width > 0 && i.duration > 0.0 => "video",
+            Some(i) if !i.audio.is_empty() => "audio",
+            _ => "file",
+        },
     }
 }
 
@@ -79,34 +150,96 @@ pub fn kind(p: &Path, i: &Option<MediaInfo>) -> &'static str {
 pub async fn thumbnail(ffmpeg: &Path, p: &Path, dur: f64, image: bool) -> Option<Vec<u8>> {
     let mut c = command(ffmpeg);
     c.args(["-v", "error"]);
-    if !image { c.args(["-ss", &format!("{:.2}", (dur * 0.2).min(600.0))]); }
-    c.arg("-i").arg(p).args(["-vf", if image { "scale=640:-2" } else { "thumbnail=24,scale=640:-2" }, "-frames:v", "1", "-an", "-q:v", "4", "-f", "mjpeg", "pipe:1"]);
+    if !image {
+        c.args(["-ss", &format!("{:.2}", (dur * 0.2).min(600.0))]);
+    }
+    c.arg("-i").arg(p).args([
+        "-vf",
+        if image { "scale=640:-2" } else { "thumbnail=24,scale=640:-2" },
+        "-frames:v",
+        "1",
+        "-an",
+        "-q:v",
+        "4",
+        "-f",
+        "mjpeg",
+        "pipe:1",
+    ]);
     let o = tokio::time::timeout(std::time::Duration::from_secs(40), c.output()).await.ok()?.ok()?;
     (o.status.success() && o.stdout.len() > 500).then_some(o.stdout)
 }
 
 #[derive(Debug, PartialEq, Default)]
-pub struct Parsed { pub title: String, pub season: Option<u32>, pub episode: Option<u32>, pub year: Option<u32> }
+pub struct Parsed {
+    pub title: String,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    pub year: Option<u32>,
+}
 
 /// Reads release-style names: `Show.Name.S02E05.1080p`, `[Group] Title - 07 [1080p]`, `Film (2019)`.
 pub fn parse_name(file: &str) -> Parsed {
     let stem = file.rsplit_once('.').map_or(file, |x| x.0);
     let (mut s, mut depth) = (String::new(), 0);
-    for c in stem.chars() { match c { '[' | '{' => depth += 1, ']' | '}' => depth -= 1, '.' | '_' if depth == 0 => s.push(' '), c if depth <= 0 => s.push(c), _ => {} } }
+    for c in stem.chars() {
+        match c {
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            '.' | '_' if depth == 0 => s.push(' '),
+            c if depth <= 0 => s.push(c),
+            _ => {}
+        }
+    }
     let words: Vec<&str> = s.split_whitespace().collect();
     let mut p = Parsed::default();
     let mut end = words.len();
     let num = |x: &str| x.parse::<u32>().ok();
     for (i, w) in words.iter().enumerate() {
         let l = w.trim_matches(['(', ')', '-']).to_lowercase();
-        if let Some((a, b)) = l.strip_prefix('s').and_then(|r| r.split_once('e')) { if let (Some(a), Some(b)) = (num(a), num(b.split(|c: char| !c.is_ascii_digit()).next().unwrap_or(""))) { p.season = Some(a); p.episode = Some(b); end = end.min(i); break; } }
-        if let Some((a, b)) = l.split_once('x') { if a.len() <= 2 && b.len() <= 3 { if let (Some(a), Some(b)) = (num(a), num(b)) { p.season = Some(a); p.episode = Some(b); end = end.min(i); break; } } }
-        if i > 0 && l.len() == 4 && num(&l).is_some_and(|y| (1900..2100).contains(&y)) { p.year = num(&l); end = end.min(i); continue; }
-        if i > 0 && words[i - 1] == "-" { let d = l.split_once('v').map_or(l.as_str(), |x| x.0); if let Some(n) = num(d).or_else(|| num(&l)).filter(|n| *n < 2000) { p.episode = Some(n); end = end.min(i - 1); break; } }
-        if ["2160p", "1080p", "720p", "480p", "1440p", "4k", "bluray", "web-dl", "webrip", "web", "hdtv", "x264", "x265", "hevc", "remux", "bdrip", "hdr"].contains(&l.as_str()) { end = end.min(i); }
+        if let Some((a, b)) = l.strip_prefix('s').and_then(|r| r.split_once('e'))
+            && let (Some(a), Some(b)) = (num(a), num(b.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("")))
+        {
+            p.season = Some(a);
+            p.episode = Some(b);
+            end = end.min(i);
+            break;
+        }
+        if let Some((a, b)) = l.split_once('x')
+            && a.len() <= 2
+            && b.len() <= 3
+            && let (Some(a), Some(b)) = (num(a), num(b))
+        {
+            p.season = Some(a);
+            p.episode = Some(b);
+            end = end.min(i);
+            break;
+        }
+        if i > 0 && l.len() == 4 && num(&l).is_some_and(|y| (1900..2100).contains(&y)) {
+            p.year = num(&l);
+            end = end.min(i);
+            continue;
+        }
+        if i > 0 && words[i - 1] == "-" {
+            let d = l.split_once('v').map_or(l.as_str(), |x| x.0);
+            if let Some(n) = num(d).or_else(|| num(&l)).filter(|n| *n < 2000) {
+                p.episode = Some(n);
+                end = end.min(i - 1);
+                break;
+            }
+        }
+        if [
+            "2160p", "1080p", "720p", "480p", "1440p", "4k", "bluray", "web-dl", "webrip", "web", "hdtv", "x264", "x265", "hevc",
+            "remux", "bdrip", "hdr",
+        ]
+        .contains(&l.as_str())
+        {
+            end = end.min(i);
+        }
     }
     p.title = words[..end].join(" ").trim_matches([' ', '-', '(']).to_string();
-    if p.title.is_empty() { p.title = stem.to_string(); }
+    if p.title.is_empty() {
+        p.title = stem.to_string();
+    }
     p
 }
 
@@ -123,7 +256,10 @@ mod tests {
     use super::*;
     #[test]
     fn names() {
-        let t = |s: &str| { let p = parse_name(s); (p.title, p.season, p.episode, p.year) };
+        let t = |s: &str| {
+            let p = parse_name(s);
+            (p.title, p.season, p.episode, p.year)
+        };
         assert_eq!(t("Show.Name.S02E05.1080p.WEB-DL.x264.mkv"), ("Show Name".into(), Some(2), Some(5), None));
         assert_eq!(t("[Group] Some Title - 07 [1080p][ABCD1234].mkv"), ("Some Title".into(), None, Some(7), None));
         assert_eq!(t("[Group] Some Title - 07v2 [1080p].mkv"), ("Some Title".into(), None, Some(7), None));

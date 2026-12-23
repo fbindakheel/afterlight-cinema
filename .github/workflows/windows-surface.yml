@@ -1,0 +1,14 @@
+name: Video window
+on:
+  push:
+    paths: ["apps/desktop/src-tauri/src/surface.rs", "tests/windows-surface/**", ".github/workflows/windows-surface.yml"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo run --release
+        working-directory: tests/windows-surface
