@@ -14,8 +14,12 @@
 | Hostile names | Separators, reserved names, direction-override characters removed | yes |
 | Malicious media | mpv: no config, scripts, yt-dlp or nested references; settings go through an allow-list | allow-list |
 | Script injection | React escaping, strict CSP, raster-only images, bound SQL parameters | yes |
+| Private ratings and reviews | Decided in SQL on the host, for every list, count and statistic | yes, three people |
+| Hostile subtitle files | 8 MB limit, parsed as text, shown escaped, 40 tracks per film, rate limits; file paths are never sent | yes |
+| Catalog key | Only on the host, in Credential Manager, never in answers or logs | yes |
+| Links to web pages | The app opens only addresses on a short list | yes |
 | Auto-running downloads | The app can only select a file in Explorer | by design |
 
 **Residual risks.** FFmpeg and libmpv parse untrusted media in-process with your user rights: accept files from people you trust and keep the app updated. A removed member keeps files already downloaded and a ticket for up to 10 minutes. Whoever obtains an unexpired multi-use invitation can join. TLS keys and the ticket key are files readable by your Windows account.
 
-**Dependencies.** `cargo audit` found two vulnerabilities (SQLite, curve25519); both were fixed by upgrading. None remain; four crates are marked unmaintained, three of them Linux-only. `npm audit`: none. Full output: `docs/AUDIT.txt`.
+**Dependencies.** `cargo audit` found two vulnerabilities (SQLite, curve25519); both were fixed by upgrading. None remain; four crates are marked unmaintained, three of them Linux-only. `npm audit`: none. Both checks run on every change. Full output: `docs/AUDIT.txt`.

@@ -3,32 +3,37 @@ import { QueryClient, useQuery } from "@tanstack/react-query";
 import { api, onEvent, rpc, type PlayerTick, type SubJob } from "./bridge";
 import type { Conn, HistoryItem, Media, Message, Party, Room, RoomSummary, Share, Track, Transfer, User, WatchItem } from "./types";
 
-export type Page = { p: "home" } | { p: "rooms" } | { p: "room"; id: string } | { p: "downloads" } | { p: "history" } | { p: "watchlist" } | { p: "friends" } | { p: "settings"; tab?: string };
+export type Page = { p: "home" } | { p: "rooms" } | { p: "room"; id: string } | { p: "downloads" } | { p: "history" } | { p: "watchlist" } | { p: "friends" } | { p: "ratings" } | { p: "title"; key: string } | { p: "settings"; tab?: string };
 export interface SubStyle { font: string; size: number; color: string; outline: number; background: number }
 export interface Prefs {
   /** Whether the first-launch setup has been finished on this PC. */
   setup: boolean;
+  /** Chosen track per video, personal delay in ms per track, what "on" returns to, and whether imports are matched. */
+  subPicks: Record<string, string>; subNudge: Record<string, number>; subsLast: "ar" | "en" | "ar+en" | "original"; syncImports: boolean;
   theme: "oled" | "charcoal"; accent: "violet" | "indigo" | "blue" | "ember"; reduced: boolean; sidebar: boolean; compact: boolean;
   subs: "ar" | "en" | "ar+en" | "off" | "original"; audioLang: string; subStyle: SubStyle; subStyle2: SubStyle; subMargin: number; subLine: number; reactions: boolean; volume: number;
   mic: string; speaker: string; ptt: boolean; pttKey: string; noise: boolean; echo: boolean; gain: boolean; vad: number; stun: string; turn: string; turnUser: string; turnPass: string;
   duck: boolean; duckTo: number; duckAttack: number; duckRelease: number; duckMin: number; keys: Record<string, string>;
 }
-export const defaultKeys: Record<string, string> = { "Play or pause": "Space", "Back 10 seconds": "ArrowLeft", "Forward 10 seconds": "ArrowRight", "Volume up": "ArrowUp", "Volume down": "ArrowDown", "Fullscreen": "KeyF", "Mute": "KeyM", "Next in queue": "KeyN", "Side panel": "KeyC", "Subtitles on or off": "KeyS", "Cinema mode": "KeyH", "Previous frame": "Comma", "Next frame": "Period", "Screenshot": "KeyP" };
+export const defaultKeys: Record<string, string> = { "Play or pause": "Space", "Back 10 seconds": "ArrowLeft", "Forward 10 seconds": "ArrowRight", "Volume up": "ArrowUp", "Volume down": "ArrowDown", "Fullscreen": "KeyF", "Mute": "KeyM", "Next in queue": "KeyN", "Side panel": "KeyC", "Subtitles on or off": "KeyS", "Subtitles earlier": "KeyZ", "Subtitles later": "KeyX", "Cinema mode": "KeyH", "Previous frame": "Comma", "Next frame": "Period", "Screenshot": "KeyP" };
 export const defaults: Prefs = {
-  setup: false,
+  setup: false, subPicks: {}, subNudge: {}, subsLast: "ar", syncImports: true,
   theme: "oled", accent: "violet", reduced: false, sidebar: true, compact: false, subs: "ar", audioLang: "", subMargin: 48, subLine: 0, reactions: true, volume: 100,
   subStyle: { font: "Segoe UI", size: 48, color: "#FFFFFF", outline: 2.4, background: 0 }, subStyle2: { font: "Segoe UI", size: 38, color: "#F3D58A", outline: 2, background: 0 },
   mic: "", speaker: "", ptt: false, pttKey: "KeyV", noise: true, echo: true, gain: true, vad: 12, stun: "stun:stun.cloudflare.com:3478", turn: "", turnUser: "", turnPass: "", duck: true, duckTo: 45, duckAttack: 120, duckRelease: 700, duckMin: 150, keys: defaultKeys,
 };
+/** Films and episodes this person just finished, waiting for a quiet moment to ask about. */
+export const useFinished = create<{ queue: { media: string; room: string }[] }>(() => ({ queue: [] }));
 interface Toast { id: number; text: string; bad: boolean }
 interface S {
-  page: Page; prefs: Prefs; up: boolean; player: PlayerTick; watching: boolean; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
-  go: (page: Page) => void; setPrefs: (p: Partial<Prefs>) => void; toast: (text: string, bad?: boolean) => void;
+  page: Page; trail: { page: Page; scroll: number }[]; restore: number; prefs: Prefs; up: boolean; player: PlayerTick; watching: boolean; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
+  go: (page: Page) => void; back: () => void; setPrefs: (p: Partial<Prefs>) => void; toast: (text: string, bad?: boolean) => void;
 }
 let n = 0, saver: ReturnType<typeof setTimeout> | undefined;
 export const useApp = create<S>((set, get) => ({
-  page: { p: "home" }, prefs: defaults, up: false, player: { media: null }, watching: false, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
-  go: (page) => set({ page, watching: false }),
+  page: { p: "home" }, trail: [], restore: 0, prefs: defaults, up: false, player: { media: null }, watching: false, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
+  go: (page) => set((s) => ({ page, watching: false, restore: 0, trail: [...s.trail.slice(-19), { page: s.page, scroll: document.querySelector("[data-scroller]")?.scrollTop ?? 0 }] })),
+  back: () => set((s) => { const t = s.trail.at(-1); return t ? { page: t.page, restore: t.scroll, trail: s.trail.slice(0, -1), watching: false } : { page: { p: "home" }, restore: 0 }; }),
   setPrefs: (p) => { const prefs = { ...get().prefs, ...p }; set({ prefs }); clearTimeout(saver); saver = setTimeout(() => void rpc("settings.set", { ui: prefs }), 300); },
   toast: (text, bad = false) => { const id = ++n; set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, bad }] })); setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), bad ? 7000 : 3500); },
 }));
@@ -62,14 +67,14 @@ function patch<T>(key: unknown[], f: (v: T) => T) {
   qc.setQueryData<T>(key, (v) => (v === undefined ? v : f(v)));
   if (qc.isFetching({ queryKey: key, exact: true })) void qc.invalidateQueries({ queryKey: key, exact: true });
 }
-let dlTimer = 0;
+let dlTimer = 0, libTimer = 0;
 export function startEvents() {
   const inv = (...k: unknown[]) => void qc.invalidateQueries({ queryKey: k });
   return onEvent((e) => {
     const set = useApp.setState;
     switch (e.t) {
       case "link": set({ up: e.up }); inv("conn"); if (e.up) void qc.invalidateQueries(); break;
-      case "conn": qc.removeQueries({ predicate: (q) => !["conn", "settings", "dl", "local"].includes(String(q.queryKey[0])) }); inv("conn"); set({ watching: false, page: { p: "home" } }); break;
+      case "conn": qc.removeQueries({ predicate: (q) => !["conn", "settings", "dl", "local"].includes(String(q.queryKey[0])) }); inv("conn"); set({ watching: false, page: { p: "home" }, trail: [] }); break;
       case "changed": {
         if (e.part === "all") { void qc.invalidateQueries(); break; }
         if (e.part === "deleted") { const p = useApp.getState().page; if (p.p === "room" && p.id === e.room) set({ page: { p: "rooms" }, watching: false }); inv("rooms"); break; }
@@ -77,6 +82,10 @@ export function startEvents() {
         if (e.part === "media") { inv("media", e.room); inv("one"); inv("recent"); }
         if (e.part === "watchlist") inv("watchlist", e.room);
         if (e.part === "parties") inv("parties");
+        // Several entries can change in a moment; one refresh covers them all.
+        if (e.part === "library" && !libTimer) libTimer = window.setTimeout(() => { libTimer = 0; inv("lib"); inv("cat", "title"); inv("cat", "shelf", "friends"); inv("cat", "shelf", "foryou"); }, 600);
+        if (e.part === "catalog") inv("cat");
+        if (e.part === "art") inv("cat", "media");
         break;
       }
       case "playback": {
@@ -96,6 +105,15 @@ export function startEvents() {
       case "unsend": patch<Message[]>(messagesKey(e.room), (l) => l.filter((m) => m.id !== e.id)); break;
       case "typing": set((s) => ({ typing: { ...s.typing, [`${e.room}:${e.user}`]: Date.now() } })); break;
       case "react": if (useApp.getState().prefs.reactions) { const id = ++n; set((s) => ({ floats: [...s.floats.slice(-12), { id, kind: e.kind, x: 70 + Math.random() * 24 }] })); setTimeout(() => set((s) => ({ floats: s.floats.filter((f) => f.id !== id) })), 3300); } break;
+      case "finished": useFinished.setState((s) => s.queue.some((q) => q.media === e.media) ? s : { queue: [...s.queue, { media: e.media, room: e.room }] }); break;
+      case "subs.local": inv("subs.local"); break;
+      case "subsync": {
+        inv("subsync"); const j = e.job; if (!j) break;
+        if (j.stage === "done") { inv("cues"); toast((j.moved ?? 0) < 0.12 ? "Those subtitles were already in time with the film." : `Subtitles matched to the film. Lines moved by up to ${j.moved! < 10 ? j.moved!.toFixed(1) : Math.round(j.moved!)} s.`); }
+        if (j.stage === "unsure") toast("Those subtitles don't clearly fit this film, so nothing was changed.", true);
+        if (j.stage === "failed") toast(j.error ?? "The subtitles couldn't be matched.", true);
+        break;
+      }
       case "roulette": toast(`Tonight's pick: ${e.title}`); break;
       case "subjob": set((s) => ({ jobs: { ...s.jobs, [e.job.media]: e.job } })); break;
       case "player": set({ player: e }); if (!e.media) inv("tracks"); break;

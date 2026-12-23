@@ -16,6 +16,8 @@ export type EngineEvent =
   | { t: "subjob"; job: SubJob }
   | ({ t: "player" } & PlayerTick)
   | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" }
+  | { t: "subs.local" } | { t: "subsync"; job?: { id: string; stage: string; moved?: number; error?: string } | null }
+  | { t: "finished"; media: string; room: string }
   | { t: "link"; up: boolean } | { t: "host"; error?: string };
 export interface PlayerTick {
   media: string | null; position?: number | null; duration?: number | null; paused?: boolean; ready?: boolean; buffering?: boolean; cached?: number | null; drift?: number;
@@ -51,11 +53,11 @@ export function onEvent(f: (e: EngineEvent) => void): () => void {
 export async function pickFiles(opts: { folder?: boolean; subtitles?: boolean } = {}): Promise<string[]> {
   if (!native) { const p = window.prompt("File path (test bridge)"); return p ? [p] : []; }
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const r = await open({ multiple: !opts.subtitles, directory: opts.folder, filters: opts.subtitles ? [{ name: "Subtitles", extensions: ["srt", "ass", "ssa", "vtt", "sub"] }] : undefined });
+  const r = await open({ multiple: !opts.subtitles, directory: opts.folder, filters: opts.subtitles ? [{ name: "Subtitles", extensions: ["srt", "ass", "ssa", "vtt"] }] : undefined });
   return r === null ? [] : Array.isArray(r) ? r : [r];
 }
 export async function onDrop(over: (on: boolean) => void, drop: (paths: string[]) => void): Promise<() => void> {
-  if (!native) return () => {};
+  if (!native) { const f = (e: Event) => drop((e as CustomEvent<string[]>).detail); window.addEventListener("test-drop", f); return () => window.removeEventListener("test-drop", f); }
   const { getCurrentWebview } = await import("@tauri-apps/api/webview");
   return getCurrentWebview().onDragDropEvent((e) => {
     if (e.payload.type === "enter") over(true);
@@ -68,6 +70,8 @@ export async function setFullscreen(on: boolean) {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().setFullscreen(on);
 }
+/** Opens one of the web pages the app links to, in the default browser. The native side refuses any other address. */
+export async function openLink(url: string) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("open_link", { url }); } else window.open(url, "_blank", "noopener"); }
 /** Puts the film's window on screen, or takes it off, on Windows. The film keeps playing either way. */
 export async function playerView(on: boolean) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("player_view", { on }).catch(() => {}); } }
 /** Shows a file in Explorer. It never opens or runs the file. */

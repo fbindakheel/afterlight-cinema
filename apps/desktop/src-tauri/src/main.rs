@@ -13,6 +13,32 @@ type Eng = Arc<Engine>;
 async fn rpc(engine: State<'_, Eng>, method: String, params: Value) -> Result<Value, String> {
     engine.dispatch(&method, params).await.map_err(|e| e.to_string())
 }
+/// Opens one of the few pages the app links to, in the default browser. Anything else is refused.
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    const OK: [&str; 6] = [
+        "https://github.com/Alhariri-1",
+        "https://www.themoviedb.org/",
+        "https://kitsu.app/",
+        "https://ollama.com/",
+        "https://github.com/fbindakheel/afterlight-cinema",
+        "https://tailscale.com/",
+    ];
+    let clean = url.len() < 300 && url.bytes().all(|b| b.is_ascii_alphanumeric() || b":/.-_".contains(&b));
+    if !clean || !OK.iter().any(|p| url.starts_with(p)) {
+        return Err("Afterlight doesn't open that address.".into());
+    }
+    #[cfg(windows)]
+    unsafe {
+        let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (verb, url) = (w("open"), w(&url));
+        let none = std::ptr::null();
+        windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), none, none, 1);
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new("xdg-open").arg(&url).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
 /// The page calls this before it turns transparent for the film, and after it is solid again.
 #[tauri::command]
 async fn player_view(on: bool) {
@@ -57,7 +83,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![rpc, reveal, player_view])
+        .invoke_handler(tauri::generate_handler![rpc, reveal, open_link, player_view])
         .setup(move |app| {
             let p = app.path();
             let data = std::env::var("AFTERLIGHT_PROFILE").map(PathBuf::from).unwrap_or(p.app_local_data_dir()?);

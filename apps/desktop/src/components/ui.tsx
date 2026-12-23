@@ -35,8 +35,8 @@ export function Menu({ items, children, side, align = "end", onOpenChange }: { i
 export function Context({ items, children }: { items: Item[]; children: ReactNode }) {
   return <CM.Root modal={false}><CM.Trigger asChild>{children}</CM.Trigger><CM.Portal><CM.Content collisionPadding={10} className={menuCls}>{items.map((i, k) => i.sep ? <CM.Separator key={k} className="my-1.5 h-px bg-line" /> : <CM.Item key={k} disabled={i.disabled} onSelect={i.run} className={itemCls(i.danger)}>{inner(i)}</CM.Item>)}</CM.Content></CM.Portal></CM.Root>;
 }
-export function Popover({ trigger, children, side = "top", onOpenChange }: { trigger: ReactNode; children: ReactNode; side?: "top" | "bottom"; onOpenChange?: (o: boolean) => void }) {
-  return <P.Root onOpenChange={onOpenChange}><P.Trigger asChild>{trigger}</P.Trigger><P.Portal><P.Content side={side} sideOffset={10} collisionPadding={12} className="pop z-[70] max-h-[72vh] w-80 overflow-y-auto rounded-lg bg-lift p-4 shadow-2xl ring-1 ring-line outline-none">{children}</P.Content></P.Portal></P.Root>;
+export function Popover({ trigger, children, side = "top", wide, onOpenChange }: { trigger: ReactNode; children: ReactNode; side?: "top" | "bottom"; wide?: boolean; onOpenChange?: (o: boolean) => void }) {
+  return <P.Root onOpenChange={onOpenChange}><P.Trigger asChild>{trigger}</P.Trigger><P.Portal><P.Content side={side} sideOffset={10} collisionPadding={12} className={cx("pop z-[70] max-h-[76vh] overflow-y-auto rounded-lg bg-lift p-4 shadow-2xl ring-1 ring-line outline-none", wide ? "w-[400px]" : "w-80")}>{children}</P.Content></P.Portal></P.Root>;
 }
 export function Tabs({ value, onChange, tabs, className }: { value: string; onChange: (v: string) => void; tabs: { id: string; label: string; count?: number }[]; className?: string }) {
   return <T.Root value={value} onValueChange={onChange}><T.List className={cx("flex gap-5", className)}>{tabs.map((t) => <T.Trigger key={t.id} value={t.id} className="relative h-10 text-sm text-soft transition-colors hover:text-ink data-[state=active]:font-medium data-[state=active]:text-ink data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:bottom-0 data-[state=active]:after:h-0.5 data-[state=active]:after:rounded-full data-[state=active]:after:bg-glow">{t.label}{!!t.count && " "}{!!t.count && <span className="num ml-1.5 text-xs text-faint">{t.count}</span>}</T.Trigger>)}</T.List></T.Root>;
@@ -56,7 +56,7 @@ export function Slider({ value, set, min = 0, max = 100, step = 1, label, classN
   return <input type="range" aria-label={label} min={min} max={max} step={step} value={v} style={{ "--v": `${((v - min) / (max - min || 1)) * 100}%` } as React.CSSProperties} className={className}
     onPointerDown={() => setDrag(true)} onPointerUp={(e) => { setDrag(false); if (!live) set(Number(e.currentTarget.value)); }} onKeyUp={() => !live && set(v)} onChange={(e) => { const x = Number(e.target.value); setV(x); if (live) set(x); }} />;
 }
-const hue = (s: string) => ([...s].reduce((a, c) => (Math.imul(a, 31) + c.codePointAt(0)!) >>> 0, 7) * 137.508) % 360;
+export const hue = (s: string) => ([...s].reduce((a, c) => (Math.imul(a, 31) + c.codePointAt(0)!) >>> 0, 7) * 137.508) % 360;
 export function Avatar({ user, size = 32, ring, dot }: { user: Pick<User, "id" | "display_name" | "avatar" | "online">; size?: number; ring?: boolean; dot?: boolean }) {
   return <span className="relative inline-block shrink-0" style={{ width: size, height: size }}>
     {user.avatar ? <img src={user.avatar} alt="" className="size-full rounded-full object-cover" /> : <span aria-hidden className="grid size-full place-items-center rounded-full font-semibold" style={{ background: `oklch(0.36 0.07 ${hue(user.id)})`, color: `oklch(0.93 0.04 ${hue(user.id)})`, fontSize: size * 0.42 }}>{[...user.display_name][0]?.toUpperCase()}</span>}

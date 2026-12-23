@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, ratings, subtitles]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
 permissions:
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,7 +24,7 @@ jobs:
         run: |
           for i in 1 2 3; do
             timeout 200 sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=3 update &&
-            timeout 200 sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg libmpv2 && exit 0
+            timeout 200 sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg libmpv2 espeak-ng && exit 0
           done; exit 1
       - name: Interface - types, lint, tests, build
         working-directory: apps/desktop
@@ -34,5 +34,18 @@ jobs:
       - run: cargo test --locked
       - name: Page switching in a real browser
         run: cargo build --locked -p afterlight-devbridge && node tests/ui/navigation.mjs shots
+      - name: Ratings, by three people in a real browser
+        run: pip install --quiet pillow && python3 tests/make_media.py /tmp/media && node tests/ui/ratings.mjs /tmp/media shots
+      - name: Subtitles matched, shared, corrected and replaced between four separate apps
+        run: |
+          espeak-ng -v en-us -s 150 -w /tmp/speech.wav "The lamps were lit early that evening. She waited by the harbor wall, and nobody came. Did you hear that? I told him we would leave at dawn. He never listens to anyone. You said the same thing last winter, and the winter before. Close the door, please. There is a letter for you on the table. It arrived this morning. I have not opened it. Why would anyone write to us here? Perhaps they know about the boat."
+          python3 tests/make_speech_film.py /tmp/speech.wav /tmp/sf 8 && node tests/ui/subtitles.mjs /tmp/sf shots
+      - name: Subtitle matching accuracy on full-length films
+        run: cargo test --release --locked -p afterlight-engine --test sync_accuracy -- --nocapture
+        env: { AFTERLIGHT_TEST_SPEECH: /tmp/speech.wav }
+      - name: The real Kitsu service still answers as expected
+        continue-on-error: true
+        run: cargo test --locked -p afterlight-server live_kitsu -- --nocapture
+        env: { AFTERLIGHT_TEST_LIVE: "1" }
       - name: Known vulnerabilities in Rust dependencies
         run: cargo install cargo-audit --locked && cargo audit

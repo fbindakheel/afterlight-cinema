@@ -3,7 +3,8 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Ordered, append-only. Each entry runs once, inside a transaction.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL,
   avatar TEXT, status TEXT NOT NULL DEFAULT '', pass TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE sessions(hash BLOB PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
@@ -38,7 +39,40 @@ CREATE TABLE history(user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, 
 CREATE TABLE parties(id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, title TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE activity(room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, at INTEGER NOT NULL, user TEXT NOT NULL, what TEXT NOT NULL);
 CREATE INDEX activity_room ON activity(room, at);
-"#];
+"#,
+    r#"
+-- 0.3: ratings. Nothing above changes, so everything saved before stays as it was.
+CREATE TABLE titles(id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('movie','tv','anime')), series INTEGER NOT NULL, title TEXT NOT NULL,
+  norm TEXT NOT NULL, norm_original TEXT NOT NULL, year INTEGER, runtime INTEGER, genres TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL,
+  made_by TEXT, doc TEXT NOT NULL, fetched INTEGER NOT NULL);
+CREATE INDEX titles_norm ON titles(norm);
+CREATE TABLE title_ids(ext TEXT PRIMARY KEY, title TEXT NOT NULL REFERENCES titles(id) ON DELETE CASCADE);
+CREATE INDEX title_ids_title ON title_ids(title);
+CREATE TABLE library(user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, title TEXT NOT NULL REFERENCES titles(id),
+  watched INTEGER NOT NULL DEFAULT 0, rating INTEGER CHECK(rating BETWEEN 1 AND 10), favorite INTEGER NOT NULL DEFAULT 0, wanted INTEGER NOT NULL DEFAULT 0,
+  review TEXT NOT NULL DEFAULT '', visibility TEXT NOT NULL DEFAULT 'friends' CHECK(visibility IN ('private','friends','public')),
+  rated_at INTEGER, added INTEGER NOT NULL, changed INTEGER NOT NULL, PRIMARY KEY(user,title));
+CREATE INDEX library_title ON library(title);
+CREATE INDEX library_changed ON library(user, changed);
+CREATE TABLE watches(id TEXT PRIMARY KEY, user TEXT NOT NULL, title TEXT NOT NULL, day TEXT, at INTEGER NOT NULL,
+  FOREIGN KEY(user,title) REFERENCES library(user,title) ON DELETE CASCADE);
+CREATE INDEX watches_entry ON watches(user, title);
+CREATE TABLE library_defaults(user TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, visibility TEXT NOT NULL);
+CREATE TABLE media_titles(media TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, title TEXT REFERENCES titles(id), at INTEGER NOT NULL);
+CREATE TABLE media_frames(media TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, jpeg BLOB NOT NULL);
+CREATE TABLE rating_asked(user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, media TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE, PRIMARY KEY(user,media));
+CREATE TABLE catalog_cache(url TEXT PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL);
+"#,
+    r#"
+-- 0.3: shared subtitle timing. The body stays as it was added; how to move it is kept beside it.
+ALTER TABLE subs ADD COLUMN by_user TEXT NOT NULL DEFAULT '';
+ALTER TABLE subs ADD COLUMN hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE subs ADD COLUMN rev INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE subs ADD COLUMN pieces TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE subs ADD COLUMN shift REAL NOT NULL DEFAULT 0;
+ALTER TABLE subs ADD COLUMN confidence INTEGER;
+"#,
+];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {
     let mut c = match path {
@@ -67,6 +101,34 @@ pub fn migrate(c: &mut Connection, steps: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A database from 0.1/0.2 with something in every kind of table keeps all of it.
+    #[test]
+    fn existing_data_survives_the_ratings_update() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        migrate(&mut c, &MIGRATIONS[..1]).unwrap();
+        c.execute_batch(
+            "INSERT INTO users VALUES('u','n','N',NULL,'','x',1); INSERT INTO rooms(id,name,perms,playback,created) VALUES('r','R','{}','{}',1);
+             INSERT INTO members VALUES('r','u','owner',1,0); INSERT INTO media(id,room,hash,size,name,kind,title,info,uploader,created,manifest) VALUES('m','r','h',1,'f','video','T','{}','u',1,x'00');
+             INSERT INTO ratings VALUES('m','u',4); INSERT INTO subs VALUES('s','m','ar','srt','imported','a.srt',0,1,'x',1); INSERT INTO history VALUES('u','r','m',60,0,60,1,1,2); INSERT INTO watchlist VALUES('w','r','T','movie','',NULL,NULL,'','u',0,1);",
+        )
+        .unwrap();
+        migrate(&mut c, MIGRATIONS).unwrap();
+        for (t, n) in [
+            ("users", 1),
+            ("rooms", 1),
+            ("members", 1),
+            ("media", 1),
+            ("ratings", 1),
+            ("subs", 1),
+            ("history", 1),
+            ("watchlist", 1),
+            ("library", 0),
+        ] {
+            let have: i64 = c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(have, n, "{t}");
+        }
+    }
     #[test]
     fn failed_migration_rolls_back() {
         let mut c = Connection::open_in_memory().unwrap();

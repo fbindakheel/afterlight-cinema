@@ -560,7 +560,15 @@ async fn specialist_translator_downloads_and_translates() {
         let m = shared(&e, &room).await;
         go(&e, "subs.start", json!({"id": m.id})).await;
     }
-    let ar = until("Arabic", 1200, || async { shared(&e, &room).await.subs.iter().find(|s| s.lang == "ar").cloned() }).await;
+    let said_at = parking_lot::Mutex::new(std::time::Instant::now());
+    let ar = until("Arabic", 3000, || async {
+        if real.is_some() && said_at.lock().elapsed().as_secs() > 30 {
+            *said_at.lock() = std::time::Instant::now();
+            println!("JOBS {}", go(&e, "subs.jobs", json!({})).await);
+        }
+        shared(&e, &room).await.subs.iter().find(|s| s.lang == "ar").cloned()
+    })
+    .await;
     let c: Vec<afterlight_engine::subs::Cue> =
         serde_json::from_value(go(&e, "subs.cues", json!({"id": ar.id})).await["cues"].clone()).unwrap();
     for (a, b) in said.iter().zip(&c) {
