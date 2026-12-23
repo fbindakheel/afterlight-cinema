@@ -18,13 +18,15 @@ Spread between players: median 0–41 ms, worst 45 ms over four runs. The film r
 Message to 19 other people: 2–4 ms on one machine. Five simultaneous 40 MB downloads: 120–171 MB/s total (debug build). Subtitles for 66 s of speech with Whisper Tiny on 2 CPU cores: 21–48 s, including model loading.
 Shell on Linux, debug build: window shown 320 ms after launch.
 
-## On Windows (GitHub's Windows Server machine, 4 cores, no GPU, 0.2.0-beta)
+## On Windows (GitHub's Windows Server machine, 4 cores, no GPU, 0.3.0-beta)
 | | |
 |---|---|
-| Page changes, 120 in a row | median 12 ms, 95 % under 20 ms, worst 26 ms |
-| Filmed frames with the interface missing | 0 of 281. The version before the fix: 8 of 282 |
-| Memory, idle, all 7 processes | 127 MB private, 392 MB working set |
-| Memory, playing | 263 MB private, 555 MB working set |
+| Page changes while a film plays, 120 in a row, Ratings included | median 17 ms, 95 % under 80 ms, worst 120 ms |
+| The same in 0.2.0, without Ratings | median 12 ms, 95 % under 20 ms, worst 26 ms |
+| Filmed frames with the interface missing | 0 of 505. Before the fix: 8 of 282 |
+| First start | 11 s, on this slow machine |
+| Memory, idle, all 7 processes | 126 MB private, 395 MB working set, 0.6 % of one core |
+| Memory, playing | 262 MB private, 559 MB working set |
 
 Most of the memory is WebView2. The working set counts pages that the processes share more than once.
 
