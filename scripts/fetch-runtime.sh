@@ -10,5 +10,6 @@ FF=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest; Z=ffmpeg-mast
 curl -fsSLO "$FF/$Z"; curl -fsSL "$FF/checksums.sha256" | grep " $Z\$" | sha256sum -c
 pip download uv==0.14.0 --platform win_amd64 --only-binary=:all: --no-deps -d uv >/dev/null
 mkdir -p "$L/ffmpeg" "$L/licenses/uv"; 7z x -y -ompv "$F" >/dev/null; cp mpv/libmpv-2.dll "$L/"
-unzip -oqj "$Z" '*/bin/ffmpeg.exe' '*/bin/ffprobe.exe' '*/bin/*.dll' -d "$L/ffmpeg"; unzip -oqj "$Z" '*/LICENSE.txt' -d .; cp LICENSE.txt "$L/licenses/FFmpeg.txt"; cp LICENSE.txt "$L/licenses/mpv-LGPL.txt"
-unzip -oqj uv/*.whl '*/uv.exe' -d "$L"; unzip -oqj uv/*.whl '*/LICENSE-*' -d "$L/licenses/uv"; echo "Ready in $L"
+# 7-Zip rather than unzip: Windows build machines have only the former. Relative paths keep Git Bash from rewriting them.
+7z e -y -off "$Z" -r ffmpeg.exe ffprobe.exe '*.dll' LICENSE.txt >/dev/null; cp ff/LICENSE.txt "$L/licenses/FFmpeg.txt"; cp ff/LICENSE.txt "$L/licenses/mpv-LGPL.txt"; rm ff/LICENSE.txt; cp ff/* "$L/ffmpeg/"
+7z e -y -ouvx uv/*.whl -r uv.exe 'LICENSE-*' >/dev/null; cp uvx/uv.exe "$L/"; cp uvx/LICENSE-* "$L/licenses/uv/"; echo "Ready in $L"

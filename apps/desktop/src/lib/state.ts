@@ -6,6 +6,8 @@ import type { Conn, HistoryItem, Media, Message, Party, Room, RoomSummary, Share
 export type Page = { p: "home" } | { p: "rooms" } | { p: "room"; id: string } | { p: "downloads" } | { p: "history" } | { p: "watchlist" } | { p: "friends" } | { p: "settings"; tab?: string };
 export interface SubStyle { font: string; size: number; color: string; outline: number; background: number }
 export interface Prefs {
+  /** Whether the first-launch setup has been finished on this PC. */
+  setup: boolean;
   theme: "oled" | "charcoal"; accent: "violet" | "indigo" | "blue" | "ember"; reduced: boolean; sidebar: boolean; compact: boolean;
   subs: "ar" | "en" | "ar+en" | "off" | "original"; audioLang: string; subStyle: SubStyle; subStyle2: SubStyle; subMargin: number; subLine: number; reactions: boolean; volume: number;
   mic: string; speaker: string; ptt: boolean; pttKey: string; noise: boolean; echo: boolean; gain: boolean; vad: number; stun: string; turn: string; turnUser: string; turnPass: string;
@@ -13,6 +15,7 @@ export interface Prefs {
 }
 export const defaultKeys: Record<string, string> = { "Play or pause": "Space", "Back 10 seconds": "ArrowLeft", "Forward 10 seconds": "ArrowRight", "Volume up": "ArrowUp", "Volume down": "ArrowDown", "Fullscreen": "KeyF", "Mute": "KeyM", "Next in queue": "KeyN", "Side panel": "KeyC", "Subtitles on or off": "KeyS", "Cinema mode": "KeyH", "Previous frame": "Comma", "Next frame": "Period", "Screenshot": "KeyP" };
 export const defaults: Prefs = {
+  setup: false,
   theme: "oled", accent: "violet", reduced: false, sidebar: true, compact: false, subs: "ar", audioLang: "", subMargin: 48, subLine: 0, reactions: true, volume: 100,
   subStyle: { font: "Segoe UI", size: 48, color: "#FFFFFF", outline: 2.4, background: 0 }, subStyle2: { font: "Segoe UI", size: 38, color: "#F3D58A", outline: 2, background: 0 },
   mic: "", speaker: "", ptt: false, pttKey: "KeyV", noise: true, echo: true, gain: true, vad: 12, stun: "stun:stun.cloudflare.com:3478", turn: "", turnUser: "", turnPass: "", duck: true, duckTo: 45, duckAttack: 120, duckRelease: 700, duckMin: 150, keys: defaultKeys,

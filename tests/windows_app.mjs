@@ -24,7 +24,7 @@ try {
   for (let i = 0; !browser; i++) { try { browser = await chromium.connectOverCDP("http://127.0.0.1:9333"); } catch (e) { if (i > 120) throw e; await wait(250); } }
   const page = browser.contexts()[0].pages()[0]; page.setDefaultTimeout(30000);
   await page.getByText("Host from this PC").waitFor(); report.first_start_ms = Date.now() - started; step(`opens in ${report.first_start_ms} ms`);
-  await page.getByText("Host from this PC").click(); await page.getByLabel("Your name").fill("Layla"); await page.getByLabel("Username").fill("layla"); await page.getByLabel("Password").fill("moonlight-88"); await page.getByRole("button", { name: "Start hosting" }).click();
+  await page.getByText("Host from this PC").click(); await page.getByLabel("Your name").fill("Layla"); await page.getByLabel("Username").fill("layla"); await page.getByLabel("Password").fill("moonlight-88"); await page.getByRole("button", { name: "Start hosting" }).click(); await page.getByRole("button", { name: "Done" }).click();
   await page.getByRole("button", { name: "Create room" }).first().click(); await page.getByLabel("Room name").fill("Thursday Screening"); await page.getByRole("dialog").getByRole("button", { name: "Create room" }).click();
   await page.getByText("Drop a movie or a whole season here").waitFor(); step("hosts and creates a room");
   await wait(15000); const a = tree(); await wait(20000); const b = tree(); report.idle = { processes: b.count, private_mb: b.privateMB, working_mb: b.workingMB, own_process_mb: b.own, cpu_percent_of_one_core: +(((b.cpu - a.cpu) / 20) * 100).toFixed(2) }; step(`idle ${JSON.stringify(report.idle)}`);

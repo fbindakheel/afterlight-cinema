@@ -1,0 +1,22 @@
+import { useQuery } from "@tanstack/react-query";
+import { pickFiles, rpc } from "../lib/bridge";
+import { act, useApp } from "../lib/state";
+import { bytes } from "../lib/format";
+import { Button, Pick, Row } from "../components/ui";
+import { reach, subChoices, useSettings } from "./settings";
+import type { Prefs } from "../lib/state";
+
+/** Shown once, after the first sign-in. Everything here can be changed later in Settings. */
+export function Setup() {
+  const { settings: s, download_dir, set } = useSettings(), p = useApp((x) => x.prefs), sp = useApp((x) => x.setPrefs);
+  const { data: h } = useQuery({ queryKey: ["host"], queryFn: () => rpc<{ running: boolean; reach: string }>("host.status") });
+  const { data: ai } = useQuery({ queryKey: ["ai"], queryFn: () => rpc<{ models: { id: string; bytes: number; installed: boolean }[]; installs: Record<string, { stage: string }> }>("ai.status") });
+  const model = ai?.models.find((m) => m.id === s?.asr_model), busy = model && ai?.installs[model.id] && ai.installs[model.id]!.stage !== "failed", net = h?.running ? reach[h.reach] ?? reach.lan! : null;
+  return <div className="lit grid h-full place-items-center overflow-y-auto bg-ground p-8"><div className="pop z-10 w-full max-w-[640px]">
+    <h1 className="text-3xl font-semibold tracking-tight">Set up this PC</h1><p className="mt-2 mb-6 text-sm text-soft">You can change all of this later in Settings.</p>
+    <Row title="Your subtitles" note="Only for you. Everyone in a room picks their own."><Pick label="Your subtitles" value={p.subs} onChange={(subs) => sp({ subs: subs as Prefs["subs"] })} options={subChoices} /></Row>
+    <Row title="Download folder" note={<span dir="ltr">{download_dir}</span>}><Button onClick={async () => { const d = await pickFiles({ folder: true }); if (d[0]) set({ download_dir: d[0] }); }}>Change</Button></Row>
+    {model && <Row title="Create missing subtitles (optional)" note={`Films that already have subtitles don't need this. Downloads about ${bytes(model.bytes)}, plus a speech engine of 0.5 GB, or 2.3 GB with GPU support.`}>{model.installed ? <span className="text-sm text-good">Installed</span> : busy ? <span className="text-sm text-soft">Downloading in the background</span> : <Button onClick={() => void act(() => rpc("ai.install", { id: model.id }))}>Download</Button>}</Row>}
+    {net && <div className="border-b border-line py-4"><div className={`text-sm font-medium ${net[2]}`}>{net[0]}</div><p className="mt-1 text-sm text-soft">{net[1]}</p></div>}
+    <Button tone="solid" size="lg" className="mt-7 w-full" onClick={() => sp({ setup: true })}>Done</Button></div></div>;
+}
