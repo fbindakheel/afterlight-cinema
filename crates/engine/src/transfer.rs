@@ -402,7 +402,7 @@ impl Engine {
         use base64::Engine as _;
         let man = base64::engine::general_purpose::STANDARD
             .decode(link.call("media.manifest", json!({"id": media_id})).await?.as_str().unwrap_or(""))?;
-        let manifest: Vec<[u8; 32]> = man.chunks_exact(32).map(|c| c.try_into().unwrap()).collect();
+        let manifest: Vec<[u8; 32]> = man.as_chunks::<32>().0.to_vec();
         if manifest.len() as u64 != media.size.div_ceil(CHUNK) {
             bail!("The file's integrity data is damaged. Ask the uploader to share it again.");
         }
@@ -491,7 +491,7 @@ impl Engine {
                 r.host,
                 Kind::Download,
                 r.dest,
-                r.manifest.chunks_exact(32).map(|c| c.try_into().unwrap()).collect(),
+                r.manifest.as_chunks::<32>().0.to_vec(),
                 Some(r.have.iter().map(|b| *b == 1).collect()),
                 st,
                 r.error,

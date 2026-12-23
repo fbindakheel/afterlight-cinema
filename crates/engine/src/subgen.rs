@@ -57,6 +57,24 @@ pub const MODELS: &[Model] = &[
         note: "For computers without a strong GPU.",
     },
     Model {
+        id: "gemma4",
+        name: "Gemma 4 12B",
+        repo: "gemma4:12b",
+        license: "Apache 2.0",
+        bytes: 8_000_000_000,
+        kind: "llm",
+        note: "Recommended for 12 GB or more of GPU memory. Translates whole scenes, so names and jokes carry over.",
+    },
+    Model {
+        id: "hy-mt2",
+        name: "Hy-MT2 7B",
+        repo: "hf.co/tencent/Hy-MT2-7B-GGUF:Q6_K",
+        license: "Apache 2.0",
+        bytes: 6_160_000_000,
+        kind: "llm",
+        note: "A translation specialist, strong from English to Arabic. Lighter on the GPU.",
+    },
+    Model {
         id: "madlad-3b",
         name: "MADLAD-400 3B",
         repo: "Nextcloud-AI/madlad400-3b-mt-ct2-int8",
@@ -118,8 +136,16 @@ impl Engine {
     fn has_model(&self, id: &str) -> bool {
         self.model_dir(id).join(".complete").exists()
     }
-    pub fn ai_status(&self) -> Value {
-        json!({"runtime": self.python().is_some(), "free": crate::transfer::free_space(&self.dirs.data), "models": MODELS.iter().map(|m| json!({"id": m.id, "name": m.name, "license": m.license, "bytes": m.bytes, "kind": m.kind, "note": m.note, "installed": self.has_model(m.id), "source": format!("huggingface.co/{}", m.repo)})).collect::<Vec<_>>(), "installs": *self.installs.lock()})
+    pub async fn ai_status(&self) -> Value {
+        let tags = ollama_tags().await;
+        let has =
+            |m: &Model| if m.kind == "llm" { tags.as_ref().is_some_and(|t| has_tag(t, m.repo)) } else { self.has_model(m.id) };
+        let source = |m: &Model| match m.kind {
+            "llm" if !m.repo.starts_with("hf.co/") => format!("ollama.com/library/{}", m.repo),
+            "llm" => m.repo.replace("hf.co/", "huggingface.co/"),
+            _ => format!("huggingface.co/{}", m.repo),
+        };
+        json!({"ollama": tags.is_some(), "runtime": self.python().is_some(), "free": crate::transfer::free_space(&self.dirs.data), "models": MODELS.iter().map(|m| json!({"id": m.id, "name": m.name, "license": m.license, "bytes": m.bytes, "kind": m.kind, "note": m.note, "installed": has(m), "source": source(m)})).collect::<Vec<_>>(), "installs": *self.installs.lock()})
     }
     /// Installs the isolated Python runtime with the bundled `uv`. Nothing touches system Python.
     async fn ensure_runtime(self: &Arc<Self>, say: impl Fn(Value)) -> Result<PathBuf> {
@@ -187,12 +213,13 @@ impl Engine {
             return Ok(());
         }
         if let Some(f) = crate::transfer::free_space(&self.dirs.data)
-            && f < m.bytes + 5_000_000_000
+            && f < m.bytes + if m.kind == "llm" { 1_000_000_000 } else { 5_000_000_000 }
         {
             bail!(
-                "Not enough disk space for {}. It needs {:.1} GB plus about 4 GB for the subtitle engine.",
+                "Not enough disk space for {}. It needs {:.1} GB{}.",
                 m.name,
-                m.bytes as f64 / 1e9
+                m.bytes as f64 / 1e9,
+                if m.kind == "llm" { "" } else { " plus about 4 GB for the subtitle engine" }
             );
         }
         let set = |e: &Engine, v: Value| {
@@ -203,6 +230,10 @@ impl Engine {
         let e = self.clone();
         tokio::spawn(async move {
             let r = async {
+                if m.kind == "llm" {
+                    set(&e, json!({"stage": "download", "progress": 0.0}));
+                    return ollama_pull(m.repo, |p| set(&e, json!({"stage": "download", "progress": p}))).await;
+                }
                 e.ensure_runtime(|v| set(&e, v)).await?;
                 set(&e, json!({"stage": "download", "progress": 0.0}));
                 let mut last = 0.0;
@@ -230,11 +261,19 @@ impl Engine {
         });
         Ok(())
     }
-    pub fn remove_model(&self, id: &str) -> Result<()> {
-        if !MODELS.iter().any(|m| m.id == id) {
-            bail!("Unknown model.");
-        }
+    pub async fn remove_model(&self, id: &str) -> Result<()> {
+        let m = MODELS.iter().find(|m| m.id == id).ok_or_else(|| anyhow!("Unknown model."))?;
         self.installs.lock().remove(id);
+        if m.kind == "llm" {
+            let c = reqwest::Client::builder().no_proxy().build()?;
+            let r =
+                c.delete(format!("{}/api/delete", ollama())).json(&json!({"model": m.repo})).send().await.context(NO_OLLAMA)?;
+            if !r.status().is_success() {
+                bail!("Ollama couldn't remove {}.", m.name);
+            }
+            self.emit(json!({"t":"ai"}));
+            return Ok(());
+        }
         let d = self.model_dir(id);
         if d.exists() {
             std::fs::remove_dir_all(d)?;
@@ -583,26 +622,40 @@ impl Engine {
     }
 
     async fn ollama_model(&self) -> Option<String> {
-        let c = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().ok()?;
-        let v: Value = c.get(format!("{}/api/tags", ollama())).send().await.ok()?.json().await.ok()?;
-        let names: Vec<String> = v["models"].as_array()?.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect();
+        let names = ollama_tags().await?;
         let want = self.store.settings().ollama_model;
         if !want.is_empty() {
             return names.into_iter().find(|n| *n == want || n.split(':').next() == Some(&want));
         }
         // Families with solid Arabic, in order of preference. Embedding and coding models never qualify.
-        ["aya", "command-r7b-arabic", "gemma", "qwen", "command-r", "mistral", "llama"].iter().find_map(|f| {
-            names
-                .iter()
-                .find(|n| n.starts_with(f) && !n.contains("embed") && !n.contains("coder") && !n.contains("code"))
-                .cloned()
-        })
+        ["gemma4", "hf.co/tencent/Hy-MT2", "aya", "command-r7b-arabic", "gemma", "qwen", "command-r", "mistral", "llama"]
+            .iter()
+            .find_map(|f| {
+                names
+                    .iter()
+                    .find(|n| n.starts_with(f) && !n.contains("embed") && !n.contains("coder") && !n.contains("code"))
+                    .cloned()
+            })
     }
 
     async fn translate(self: &Arc<Self>, j: &Job, src: &[Cue], from: &str, to: &str) -> Result<(Vec<Cue>, String)> {
         let st = self.store.settings();
-        let llm = if st.translator != "madlad" { self.ollama_model().await } else { None };
-        let label = llm.clone().unwrap_or_else(|| "MADLAD-400 3B".into());
+        let llm = match MODELS.iter().find(|m| m.kind == "llm" && m.id == st.translator) {
+            // A translator picked by name is used or reported, never swapped for another without saying so.
+            Some(m) => {
+                let tags = ollama_tags().await.ok_or_else(|| anyhow!(NO_OLLAMA))?;
+                if !has_tag(&tags, m.repo) {
+                    bail!("{} isn't downloaded yet. Download it in Settings, under Subtitles.", m.name);
+                }
+                Some(m.repo.to_string())
+            }
+            None if st.translator == "madlad" => None,
+            None => self.ollama_model().await,
+        };
+        let label = match &llm {
+            Some(t) => MODELS.iter().find(|m| m.repo == t).map(|m| m.name.to_string()).unwrap_or_else(|| t.clone()),
+            None => "MADLAD-400 3B".into(),
+        };
         let key = blake3::hash(
             format!("{}|{from}|{to}|{label}|v2", src.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join("\n")).as_bytes(),
         )
@@ -629,9 +682,12 @@ impl Engine {
                 }
                 let r = g * GROUP..((g + 1) * GROUP).min(src.len());
                 let lines: Vec<String> = src[r.clone()].iter().map(|c| c.text.replace('\n', " ")).collect();
-                let got = self
-                    .ask_llm(&http, m, &j.media.title, from, to, &prev, &lines, src[r.end..].first().map(|c| c.text.as_str()))
-                    .await?;
+                let got = if m.to_lowercase().contains("hy-mt2") {
+                    self.ask_specialist(j, &http, m, to, &prev, &lines).await?
+                } else {
+                    let next = src[r.end..].first().map(|c| c.text.as_str());
+                    self.ask_llm(&http, m, &j.media.title, from, to, &prev, &lines, next).await?
+                };
                 for (k, t) in got.iter().enumerate() {
                     let c = &mut out[r.start + k];
                     match t {
@@ -704,13 +760,7 @@ impl Engine {
             let body = json!({"model": model, "stream": false, "think": false, "keep_alive": "2m", "options": {"temperature": 0.2 + attempt as f64 * 0.2, "num_ctx": 8192},
                 "format": {"type": "object", "required": ["lines"], "properties": {"lines": {"type": "array", "items": {"type": "object", "required": ["id", "text"], "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}}}}},
                 "messages": [{"role": "system", "content": sys}, {"role": "user", "content": user.to_string()}]});
-            let r = http.post(format!("{}/api/chat", ollama())).json(&body).send().await.context("Ollama stopped responding.")?;
-            if !r.status().is_success() {
-                let e: Value = r.json().await.unwrap_or_default();
-                bail!("Ollama: {}", e["error"].as_str().unwrap_or("request failed"));
-            }
-            let v: Value = r.json().await?;
-            let ans: Value = serde_json::from_str(v["message"]["content"].as_str().unwrap_or("")).unwrap_or_default();
+            let ans: Value = serde_json::from_str(&ollama_chat(http, &body).await?).unwrap_or_default();
             for l in ans["lines"].as_array().into_iter().flatten() {
                 let (Some(i), Some(t)) = (l["id"].as_u64().map(|i| i as usize), l["text"].as_str().map(str::trim)) else {
                     continue;
@@ -718,16 +768,55 @@ impl Engine {
                 if i >= lines.len() || t.is_empty() || out[i].is_some() {
                     continue;
                 }
-                // Reject copies of the source, wrong scripts and runaway output.
-                let letters = lines[i].chars().filter(|c| c.is_alphabetic()).count();
-                if letters > 8 && (t == lines[i] || (to == "ar") != (subs::arabic_ratio(t) > 0.4)) {
-                    continue;
+                if plausible(&lines[i], t, to) {
+                    out[i] = Some(t.to_string());
                 }
-                if t.chars().count() > lines[i].chars().count() * 4 + 40 {
-                    continue;
-                }
-                out[i] = Some(t.to_string());
             }
+        }
+        Ok(out)
+    }
+
+    /// Hy-MT2 is trained on plain translation requests, not on instructions about JSON, so each line is its own
+    /// request, with the dialogue just before it as background. Settings are the ones its authors recommend.
+    async fn ask_specialist(
+        &self,
+        j: &Job,
+        http: &reqwest::Client,
+        model: &str,
+        to: &str,
+        prev: &[(String, String)],
+        lines: &[String],
+    ) -> Result<Vec<Option<String>>> {
+        let target = if to == "ar" { "Arabic" } else { "English" };
+        let mut said: Vec<&str> = prev.iter().map(|p| p.0.as_str()).collect();
+        let mut out = vec![];
+        for line in lines {
+            j.check()?;
+            let background = said[said.len().saturating_sub(6)..].join("\n");
+            let ask = format!(
+                "translate the following text into {target}. Output only the translated result, without any explanation:\n\n{line}"
+            );
+            let with_context =
+                format!("[Background information]\n{background}\n\nTaking the background information into consideration, {ask}");
+            let mut got = None;
+            // The last try drops the background, in case the model translated that too.
+            for attempt in 0..3 {
+                let content =
+                    if background.is_empty() || attempt == 2 { format!("T{}", &ask[1..]) } else { with_context.clone() };
+                let v = ollama_chat(
+                    http,
+                    &json!({"model": model, "stream": false, "keep_alive": "2m", "messages": [{"role": "user", "content": content}],
+                        "options": {"temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05, "num_ctx": 4096, "num_predict": 512}}),
+                )
+                .await?;
+                let t = v.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !t.is_empty() && plausible(line, &t, to) {
+                    got = Some(t);
+                    break;
+                }
+            }
+            said.push(line);
+            out.push(got);
         }
         Ok(out)
     }
@@ -821,6 +910,70 @@ fn folder_size(p: &Path) -> u64 {
 }
 fn ollama() -> String {
     std::env::var("AFTERLIGHT_OLLAMA").unwrap_or_else(|_| "http://127.0.0.1:11434".into())
+}
+const NO_OLLAMA: &str = "Ollama isn't running on this PC. Install it from ollama.com or start it, then try again in Settings.";
+
+/// Names of the models Ollama has, or nothing if it isn't running.
+async fn ollama_tags() -> Option<Vec<String>> {
+    let c = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().ok()?;
+    let v: Value = c.get(format!("{}/api/tags", ollama())).send().await.ok()?.json().await.ok()?;
+    Some(v["models"].as_array()?.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect())
+}
+fn has_tag(tags: &[String], want: &str) -> bool {
+    tags.iter().any(|t| t.eq_ignore_ascii_case(want))
+}
+async fn ollama_chat(http: &reqwest::Client, body: &Value) -> Result<String> {
+    let r = http.post(format!("{}/api/chat", ollama())).json(body).send().await.context("Ollama stopped responding.")?;
+    let ok = r.status().is_success();
+    let v: Value = r.json().await.unwrap_or_default();
+    if !ok {
+        bail!("Ollama: {}", v["error"].as_str().unwrap_or("request failed"));
+    }
+    Ok(v["message"]["content"].as_str().unwrap_or("").to_string())
+}
+/// Ollama reports each file of a model separately; the figure shown is their sum.
+async fn ollama_pull(tag: &str, mut say: impl FnMut(f64)) -> Result<()> {
+    let c = reqwest::Client::builder().no_proxy().build()?;
+    let mut r = c.post(format!("{}/api/pull", ollama())).json(&json!({"model": tag})).send().await.context(NO_OLLAMA)?;
+    let (mut buf, mut files, mut last, mut done) = (Vec::new(), std::collections::HashMap::new(), 0.0, false);
+    loop {
+        let part = r.chunk().await.context("The download was interrupted. Try again to continue it.")?;
+        let end = part.is_none();
+        buf.extend_from_slice(&part.unwrap_or_default());
+        if end {
+            buf.push(b'\n');
+        }
+        while let Some(n) = buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=n).collect();
+            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+            if let Some(e) = v["error"].as_str() {
+                bail!("Ollama couldn't download it: {e}");
+            }
+            done |= v["status"] == "success";
+            if let (Some(d), Some(t)) = (v["digest"].as_str(), v["total"].as_u64()) {
+                files.insert(d.to_string(), (v["completed"].as_u64().unwrap_or(0), t));
+                let (got, all) = files.values().fold((0, 0), |a, f| (a.0 + f.0, a.1 + f.1));
+                let p = got as f64 / all.max(1) as f64;
+                if (p - last).abs() > 0.005 {
+                    last = p;
+                    say(p);
+                }
+            }
+        }
+        if end {
+            break;
+        }
+    }
+    if !done {
+        bail!("The download was interrupted. Try again to continue it.");
+    }
+    Ok(())
+}
+/// Rejects copies of the source, the wrong script and runaway output.
+fn plausible(src: &str, t: &str, to: &str) -> bool {
+    let letters = src.chars().filter(|c| c.is_alphabetic()).count();
+    !(letters > 8 && (t == src || (to == "ar") != (subs::arabic_ratio(t) > 0.4)))
+        && t.chars().count() <= src.chars().count() * 4 + 40
 }
 pub fn atomic_write(p: &Path, b: &[u8]) -> Result<()> {
     let t = p.with_extension("tmp");

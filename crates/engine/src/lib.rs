@@ -931,7 +931,7 @@ impl Engine {
                 subgen::atomic_write(&p, b["body"].as_str().unwrap_or("").as_bytes())?;
                 Ok(json!({"path": p}))
             }
-            "ai.status" => Ok(self.ai_status()),
+            "ai.status" => Ok(self.ai_status().await),
             "ai.install" => {
                 let a: Id = arg(v)?;
                 self.install_model(&a.id)?;
@@ -939,7 +939,7 @@ impl Engine {
             }
             "ai.remove" => {
                 let a: Id = arg(v)?;
-                self.remove_model(&a.id)?;
+                self.remove_model(&a.id).await?;
                 ok()
             }
 

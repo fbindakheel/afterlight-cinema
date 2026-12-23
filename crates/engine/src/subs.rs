@@ -43,10 +43,10 @@ pub fn decode(b: &[u8]) -> String {
         return String::from_utf8_lossy(r).into();
     }
     if b.starts_with(&[0xFF, 0xFE]) {
-        return String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>());
+        return String::from_utf16_lossy(&b[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>());
     }
     if b.starts_with(&[0xFE, 0xFF]) {
-        return String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>());
+        return String::from_utf16_lossy(&b[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect::<Vec<_>>());
     }
     if let Ok(s) = std::str::from_utf8(b) {
         return s.into();

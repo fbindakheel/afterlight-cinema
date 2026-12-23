@@ -1,6 +1,8 @@
 name: Windows build
 on:
   workflow_dispatch:
+    inputs:
+      from_run: { description: "Reuse the files built by this run id, and only repeat the check", required: false }
   push:
     tags: ["v*"]
     branches: [main]
@@ -12,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
+    if: ${{ !inputs.from_run }}
     runs-on: windows-latest
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
@@ -27,6 +30,22 @@ jobs:
         run: npm ci && npx tauri build --bundles nsis
       - name: Collect files
         run: bash scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: release, path: release, retention-days: 3 }
+  check:
+    if: always() && (needs.build.result == 'success' || inputs.from_run)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions: { contents: read, actions: read }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: release, path: release, run-id: "${{ inputs.from_run || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: npm install --no-save --ignore-scripts --prefix apps/desktop playwright-core
       - name: Install it and watch a film on the real screen
         run: |
           powershell -NoProfile -Command "Set-DisplayResolution -Width 1920 -Height 1080 -Force" || true
@@ -35,11 +54,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: windows-check, path: shots, retention-days: 7, if-no-files-found: ignore }
-      - uses: actions/upload-artifact@v4
-        with: { name: release, path: release, retention-days: 3 }
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, check]
     runs-on: ubuntu-latest
     permissions:
       contents: write

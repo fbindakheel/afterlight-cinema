@@ -44,4 +44,7 @@ try {
   await page.mouse.move(420, 320); await page.getByRole("button", { name: "Subtitles", exact: true }).click(); await page.getByRole("button", { name: "Arabic and English" }).click(); await page.keyboard.press("Escape"); await wait(4500); look("dual-subtitles");
   await page.mouse.move(430, 330); await page.getByRole("button", { name: "Back to the room" }).click(); await wait(1000); look("room-playing"); step("back to the room");
   delete report.hwdec; writeFileSync(join(out, "report.json"), JSON.stringify(report, null, 2)); console.log("PASS", JSON.stringify(report));
-} catch (e) { console.error("FAIL", e.message); try { look("failure"); } catch {} process.exitCode = 1; } finally { await browser?.close().catch(() => {}); app.kill(); behind.kill(); setTimeout(() => process.exit(), 1500); }
+} catch (e) { console.error("FAIL", e.message);
+  // Screenshots aren't always at hand, so describe the state in words too.
+  console.error("app exit code:", app.exitCode, app.signalCode); try { console.error(ps("Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe' or Name='afterlight-cinema.exe'\" | % { $_.Name + ' ' + $_.CommandLine.Substring(0,[Math]::Min(700,$_.CommandLine.Length)) }; Get-Process | ? MainWindowTitle | % { $_.ProcessName + ' | ' + $_.MainWindowTitle }")); } catch {}
+  try { console.error(ps(`Get-ChildItem -Recurse '${profile}' -Filter *.log* | % { Get-Content $_.FullName -Tail 40 }`)); } catch {} try { look("failure"); } catch {} process.exitCode = 1; } finally { await browser?.close().catch(() => {}); app.kill(); behind.kill(); setTimeout(() => process.exit(), 1500); }

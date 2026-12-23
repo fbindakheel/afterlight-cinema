@@ -465,6 +465,112 @@ async fn careless_translator(calls: Arc<std::sync::atomic::AtomicU32>) -> String
     a
 }
 
+/// A chosen translator is downloaded through Ollama, asked in the way it was trained for, and never replaced silently.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn specialist_translator_downloads_and_translates() {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    // With AFTERLIGHT_TEST_OLLAMA=<url> and AFTERLIGHT_TEST_TRANSLATOR=<id>, uses the real thing.
+    let real = std::env::var("AFTERLIGHT_TEST_OLLAMA").ok();
+    let id = std::env::var("AFTERLIGHT_TEST_TRANSLATOR").unwrap_or_else(|_| "hy-mt2".into());
+    let url = match &real {
+        Some(u) => u.clone(),
+        None => {
+            let have = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (h, h2) = (have.clone(), have);
+            let app = Router::new()
+                .route("/api/tags", get(move || async move { Json(json!({"models": if h.load(SeqCst) { vec![json!({"name": "hf.co/tencent/Hy-MT2-7B-GGUF:Q6_K"})] } else { vec![] }})) }))
+                .route("/api/pull", post(move || async move {
+                    h2.store(true, SeqCst);
+                    "{\"status\":\"pulling\",\"digest\":\"a\",\"total\":100,\"completed\":40}\n{\"status\":\"pulling\",\"digest\":\"a\",\"total\":100,\"completed\":100}\n{\"status\":\"success\"}\n"
+                }))
+                .route("/api/generate", post(|| async { Json(json!({})) }))
+                .route("/api/chat", post(|Json(v): Json<Value>| async move {
+                    let q = v["messages"][0]["content"].as_str().unwrap().to_string();
+                    assert!(v["format"].is_null() && v["messages"].as_array().unwrap().len() == 1);
+                    // Echoes one line whenever it is given background, as a confused model would.
+                    let t = if q.ends_with("The lamp went out.") && q.contains("[Background") { "The lamp went out.".to_string() } else { format!("ترجمة السطر رقم {}", q.rsplit("\n\n").next().unwrap().len()) };
+                    Json(json!({"message": {"content": t}}))
+                }));
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let a = format!("http://{}", l.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+            a
+        }
+    };
+    let d = tempfile::tempdir().unwrap();
+    // SAFETY: the only other test that sets this runs in its own process or is skipped.
+    unsafe { std::env::set_var("AFTERLIGHT_OLLAMA", url) };
+    let e = person(d.path(), "a").await;
+    go(&e, "settings.set", json!({"translator": id})).await;
+    let room = host(&e).await;
+    let film = d.path().join("Talk (2020).mp4");
+    assert!(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=10:d=20",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast"
+            ])
+            .arg(&film)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let said = [
+        "Where were you last night, Omar?",
+        "I was at the harbor, waiting for you.",
+        "The lamp went out.",
+        "Don't pull my leg, I know you were asleep!",
+        "Fine. You got me.",
+    ];
+    let srt: String = said
+        .iter()
+        .enumerate()
+        .map(|(i, t)| format!("{}\n00:00:{:02},000 --> 00:00:{:02},500\n{t}\n\n", i + 1, i * 3 + 1, i * 3 + 3))
+        .collect();
+    std::fs::write(d.path().join("Talk (2020).en.srt"), srt).unwrap();
+    if real.is_none() {
+        go(&e, "share.add", json!({"room": room, "paths": [film]})).await;
+        until("a plain explanation that it isn't downloaded", 30, || async {
+            go(&e, "subs.jobs", json!({})).await.to_string().contains("isn't downloaded yet").then_some(())
+        })
+        .await;
+    }
+    go(&e, "ai.install", json!({"id": id})).await;
+    until("the model is installed", 1500, || async {
+        let s = go(&e, "ai.status", json!({})).await;
+        assert!(s["installs"][&id]["error"].is_null(), "{s}");
+        s["models"].as_array().unwrap().iter().any(|m| m["id"] == id && m["installed"] == true).then_some(())
+    })
+    .await;
+    if real.is_some() {
+        go(&e, "share.add", json!({"room": room, "paths": [film]})).await;
+    } else {
+        let m = shared(&e, &room).await;
+        go(&e, "subs.start", json!({"id": m.id})).await;
+    }
+    let ar = until("Arabic", 1200, || async { shared(&e, &room).await.subs.iter().find(|s| s.lang == "ar").cloned() }).await;
+    let c: Vec<afterlight_engine::subs::Cue> =
+        serde_json::from_value(go(&e, "subs.cues", json!({"id": ar.id})).await["cues"].clone()).unwrap();
+    for (a, b) in said.iter().zip(&c) {
+        println!("TRANSLATED {a}  =>  {}", b.text);
+    }
+    assert_eq!(c.len(), said.len());
+    assert!(c.iter().all(|c| c.flag.is_none() && c.text.chars().any(|x| ('\u{600}'..='\u{6ff}').contains(&x))), "{c:?}");
+    e.shutdown().await;
+}
+
 /// Share of the spoken words found in order (longest common subsequence). The recording says this twice.
 fn word_recall(got: &str) -> f64 {
     const SAID: &str = "after early nightfall the yellow lamps would light up here and there the squalid quarter of the brothels god as a direct consequence of the sin which man thus punished had given her a lovely child whose place was on that same dishonored bosom to connect her parent forever with the race and descent of mortals and to be finally a blessed soul in heaven yet these thoughts affected hester prynne less with hope than apprehension";
