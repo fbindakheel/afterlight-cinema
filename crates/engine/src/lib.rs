@@ -322,6 +322,9 @@ impl Engine {
         let r = afterlight_server::start(Some(&self.dirs.data.join("server")), ([0, 0, 0, 0], port).into())
             .await
             .with_context(|| format!("Port {port} is already in use. Choose another in Settings, under Hosting."))?;
+        if let Some(t) = self.store.secret("tmdb") {
+            r.app.catalog.set_token(Some(t));
+        }
         *self.host_view.lock() = Some(json!({"fp": r.fingerprint, "port": r.addr.port(), "setup": r.setup_code}));
         *g = Some(r);
         self.emit(json!({"t":"host"}));
@@ -518,7 +521,7 @@ impl Engine {
         self.share_say(id, json!({"stage": "publishing", "progress": 1.0}));
         let info = info.filter(|_| kind == "video" || kind == "audio").unwrap_or_default();
         let thumb = if kind == "video" || kind == "image" {
-            media::thumbnail(&self.tool("ffmpeg"), path, info.duration, kind == "image").await
+            media::thumbnail(&self.tool("ffmpeg"), path, info.duration, kind == "image", 640).await
         } else {
             None
         };
@@ -812,6 +815,48 @@ impl Engine {
                 Ok(json!(
                     self.store.files().into_iter().filter(|f| f.intact() && seen.insert(f.hash.clone())).collect::<Vec<_>>()
                 ))
+            }
+
+            // A wide still for banners, made once from the film itself on a PC that has it.
+            "media.frame" => {
+                let a: Id = arg(v)?;
+                let l = self.link()?;
+                let have = l.call("media.frame", json!({"id": a.id})).await?;
+                if !have.is_null() {
+                    return Ok(have);
+                }
+                let m: Media = serde_json::from_value(l.call("media.get", json!({"id": a.id})).await?)?;
+                let Some(f) = self.store.file(&m.hash).filter(|_| m.kind == "video") else { return Ok(Value::Null) };
+                let Some(j) = media::thumbnail(&self.tool("ffmpeg"), &f.path, m.info.duration, false, 1600).await else {
+                    return Ok(Value::Null);
+                };
+                let b = B64.encode(&j);
+                if l.host.lock().user == m.uploader {
+                    let _ = l.call("media.frame.set", json!({"id": a.id, "jpeg": b})).await;
+                }
+                Ok(json!(format!("data:image/jpeg;base64,{b}")))
+            }
+            // The key is kept by Windows, handed only to the server running on this PC, and never read back out.
+            "tmdb.status" => Ok(json!({"hosting": self.host.lock().await.is_some(), "set": self.store.secret("tmdb").is_some()})),
+            "tmdb.set" => {
+                #[derive(Deserialize)]
+                struct A {
+                    token: Option<String>,
+                }
+                let a: A = arg(v)?;
+                let t = a.token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+                let g = self.host.lock().await;
+                let Some(h) = g.as_ref() else { bail!("Only the PC that hosts can add a key. Turn hosting on first.") };
+                if let Some(t) = &t {
+                    if t.len() > 1000 || !t.bytes().all(|b| b.is_ascii_graphic()) {
+                        bail!("That doesn't look like a TMDB key.");
+                    }
+                    h.app.catalog.check_token(t).await?;
+                }
+                self.store.set_secret("tmdb", t.as_deref())?;
+                h.app.catalog.set_token(t);
+                self.emit(json!({"t":"changed","part":"catalog"}));
+                ok()
             }
 
             "watch.open" => {

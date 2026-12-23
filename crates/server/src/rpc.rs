@@ -11,25 +11,25 @@ use serde_json::{Value, json};
 const LEAD: i64 = 450;
 const COUNTDOWN: i64 = 8000;
 
-fn de<T: DeserializeOwned>(v: Value) -> R<T> {
+pub(crate) fn de<T: DeserializeOwned>(v: Value) -> R<T> {
     serde_json::from_value(v).map_err(|e| ApiError::bad(format!("Invalid request: {e}")))
 }
-fn js<T: serde::Serialize>(v: T) -> R<Value> {
+pub(crate) fn js<T: serde::Serialize>(v: T) -> R<Value> {
     Ok(serde_json::to_value(v).unwrap())
 }
-fn text(s: &str, max: usize, what: &str) -> R<String> {
+pub(crate) fn text(s: &str, max: usize, what: &str) -> R<String> {
     let s: String = s.trim().chars().filter(|c| !c.is_control() || *c == '\n').collect();
     if s.chars().count() > max {
         return Err(ApiError::bad(format!("{what} can be at most {max} characters.")));
     }
     Ok(s)
 }
-fn need(s: &str, max: usize, what: &str) -> R<String> {
+pub(crate) fn need(s: &str, max: usize, what: &str) -> R<String> {
     let s = text(s, max, what)?;
     if s.is_empty() { Err(ApiError::bad(format!("{what} can't be empty."))) } else { Ok(s) }
 }
 /// Pictures travel as small data URLs. Only raster types: SVG could carry script.
-fn picture(s: Option<String>, max: usize) -> R<Option<String>> {
+pub(crate) fn picture(s: Option<String>, max: usize) -> R<Option<String>> {
     let Some(s) = s.filter(|s| !s.is_empty()) else { return Ok(None) };
     if !["data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,"].iter().any(|p| s.starts_with(p)) {
         return Err(ApiError::bad("Pictures must be JPEG, PNG or WebP."));
@@ -129,11 +129,11 @@ pub fn allow(c: &Connection, room: &str, user: &str, f: impl Fn(&Perms) -> Role,
     }
     Ok(r)
 }
-fn media_room(c: &Connection, media: &str) -> R<String> {
+pub(crate) fn media_room(c: &Connection, media: &str) -> R<String> {
     c.query_row("SELECT room FROM media WHERE id=?", [media], |r| r.get(0)).optional()?.ok_or_else(ApiError::hidden)
 }
 
-fn user(app: &App, c: &Connection, id: &str) -> R<User> {
+pub(crate) fn user(app: &App, c: &Connection, id: &str) -> R<User> {
     let mut u = c.query_row("SELECT id,username,display_name,avatar,status FROM users WHERE id=?", [id], |r| {
         Ok(User {
             id: r.get(0)?,
@@ -899,6 +899,33 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let t: Option<Vec<u8>> = c.query_row("SELECT thumb FROM media WHERE id=?", [&a.id], |r| r.get(0))?;
             js(t.map(|t| format!("data:image/jpeg;base64,{}", B64S.encode(t))))
         }
+        // A larger still for wide banners. Made by whoever shared the file, since only they surely have it.
+        "media.frame" => {
+            let a: IdArg = de(v)?;
+            let c = app.db.lock();
+            role(&c, &media_room(&c, &a.id)?, me)?;
+            let t: Option<Vec<u8>> =
+                c.query_row("SELECT jpeg FROM media_frames WHERE media=?", [&a.id], |r| r.get(0)).optional()?;
+            js(t.map(|t| format!("data:image/jpeg;base64,{}", B64S.encode(t))))
+        }
+        "media.frame.set" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                jpeg: String,
+            }
+            let a: A = de(v)?;
+            let b = B64S.decode(&a.jpeg).ok().filter(|b| b.starts_with(&[0xff, 0xd8]) && b.len() < 900_000);
+            let b = b.ok_or_else(|| ApiError::bad("Damaged picture."))?;
+            let c = app.db.lock();
+            role(&c, &media_room(&c, &a.id)?, me)?;
+            let by: String = c.query_row("SELECT uploader FROM media WHERE id=?", [&a.id], |r| r.get(0))?;
+            if by != me {
+                return Err(ApiError::denied("change that picture"));
+            }
+            c.execute("INSERT OR REPLACE INTO media_frames VALUES(?,?)", params![a.id, b])?;
+            ok()
+        }
         "media.manifest" => {
             let a: IdArg = de(v)?;
             let c = app.db.lock();
@@ -1527,7 +1554,17 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             role(&c, &room, me)?;
             let s = a.seconds.clamp(0.0, 120.0);
             let tog = if in_room(app, &room, me).is_empty() { 0.0 } else { s };
+            let before: bool = c
+                .query_row("SELECT completed FROM history WHERE user=? AND room=? AND media=?", [me, &room, &a.media], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .unwrap_or(false);
             c.execute("INSERT INTO history VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8) ON CONFLICT(user,room,media) DO UPDATE SET seconds=seconds+?4,together=together+?5,position=?6,completed=max(completed,?7),last=?8", params![me, room, a.media, s, tog, a.position, a.completed, now_ms()])?;
+            drop(c);
+            if a.completed && !before {
+                app.send(me, &json!({"t":"finished","media":a.media,"room":room}));
+            }
             ok()
         }
         "history.list" => {
@@ -1540,6 +1577,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             app.db.lock().execute("DELETE FROM history WHERE user=?", [me])?;
             ok()
         }
+        m if m.starts_with("lib.") => crate::library::call(app, me, m, v),
         _ => Err(ApiError(StatusCode::NOT_FOUND, format!("Unknown method {method}."))),
     }
 }
@@ -1571,6 +1609,7 @@ mod tests {
             limiter: Default::default(),
             key: auth::signing_key(),
             setup_code: "SETUP".into(),
+            catalog: Default::default(),
         })
     }
     fn reg(a: &App, n: &str, code: &str) -> R<String> {

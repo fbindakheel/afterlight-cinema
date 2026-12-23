@@ -147,7 +147,8 @@ pub fn kind(p: &Path, i: &Option<MediaInfo>) -> &'static str {
 }
 
 /// Picks a representative, non-black frame about a fifth of the way in.
-pub async fn thumbnail(ffmpeg: &Path, p: &Path, dur: f64, image: bool) -> Option<Vec<u8>> {
+pub async fn thumbnail(ffmpeg: &Path, p: &Path, dur: f64, image: bool, width: u32) -> Option<Vec<u8>> {
+    let scale = format!("scale='min({width},iw)':-2");
     let mut c = command(ffmpeg);
     c.args(["-v", "error"]);
     if !image {
@@ -155,7 +156,7 @@ pub async fn thumbnail(ffmpeg: &Path, p: &Path, dur: f64, image: bool) -> Option
     }
     c.arg("-i").arg(p).args([
         "-vf",
-        if image { "scale=640:-2" } else { "thumbnail=24,scale=640:-2" },
+        &if image { scale } else { format!("thumbnail=24,{scale}") },
         "-frames:v",
         "1",
         "-an",

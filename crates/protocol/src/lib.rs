@@ -136,6 +136,49 @@ wire! {
         pub votes: Vec<String>, pub watched: bool,
     }
     pub struct Party { pub id: String, pub room: String, pub room_name: String, pub title: String, #[ts(type = "number")] pub at: i64 }
+    /// A film, series or anime in a list. `key` names it at its source, such as `tmdb-movie:438631`.
+    #[derive(Default)]
+    #[serde(default)]
+    pub struct Card {
+        pub key: String,
+        /// movie | tv | anime
+        pub kind: String,
+        /// False for a single film, including an anime film.
+        pub series: bool,
+        pub title: String, pub original: String, pub year: Option<u32>,
+        pub poster: Option<String>, pub backdrop: Option<String>, pub overview: String, pub genres: Vec<String>,
+        /// The source's own community score, out of 10.
+        pub score: Option<f64>,
+        pub mine: Option<Mine>,
+        /// Average and number of friends' ratings the reader may see.
+        pub friends: Option<(f64, u32)>,
+    }
+    /// One person's own record of a title.
+    #[derive(Default)]
+    #[serde(default)]
+    pub struct Mine {
+        pub watched: bool, pub rating: Option<u32>, pub favorite: bool, pub wanted: bool, pub review: String,
+        /// private | friends | public
+        pub visibility: String,
+        pub last: Option<String>, pub times: u32,
+        #[ts(type = "number | null")] pub rated_at: Option<i64>,
+    }
+    #[derive(Default)]
+    #[serde(default)]
+    pub struct Person { pub name: String, pub role: String, pub photo: Option<String> }
+    pub struct Watch { pub id: String, pub day: Option<String> }
+    pub struct FriendRating {
+        pub user: User, pub rating: Option<u32>, pub review: String, pub favorite: bool, pub last: Option<String>,
+    }
+    #[derive(Default)]
+    #[serde(default)]
+    pub struct TitleInfo {
+        pub card: Card, pub released: Option<String>, pub runtime: Option<u32>,
+        pub seasons: Option<u32>, pub episodes: Option<u32>, pub language: String, pub status: String,
+        pub cast: Vec<Person>, pub makers: Vec<Person>, pub link: Option<String>,
+        pub related: Vec<Card>, pub recommended: Vec<Card>,
+        pub watches: Vec<Watch>, pub friends: Vec<FriendRating>,
+    }
     /// How to reach a member's media server directly.
     pub struct Endpoint { pub addrs: Vec<String>, pub fp: String }
     pub struct Source { pub user: String, pub endpoint: Option<Endpoint> }

@@ -1,7 +1,9 @@
 //! Afterlight coordination server: accounts, rooms, chat, presence, playback authority, signalling.
 //! It never stores media. It can relay bytes between two members when they cannot reach each other.
 pub mod auth;
+pub mod catalog;
 pub mod db;
+pub mod library;
 pub mod rpc;
 mod ws;
 
@@ -82,6 +84,7 @@ pub struct Inner {
     pub(crate) limiter: Mutex<auth::Limiter>,
     pub(crate) key: SigningKey,
     pub(crate) setup_code: String,
+    pub catalog: catalog::Catalog,
 }
 pub type App = Arc<Inner>;
 
@@ -155,6 +158,10 @@ async fn api(
     let user = app.user_of(&h)?;
     if !app.limiter.lock().allow(&user, 120.0, 40.0) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Slow down a little.".into()));
+    }
+    // Anything that may ask a film database first is asynchronous; the rest is quick local work.
+    if method.starts_with("cat.") || method == "lib.save" {
+        return catalog::call(&app, &user, &method, v).await.map(Json);
     }
     tokio::task::spawn_blocking(move || rpc::call(&app, &user, &method, v)).await.unwrap().map(Json)
 }
@@ -305,6 +312,7 @@ pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
         limiter: Default::default(),
         key,
         setup_code: auth::invite_code(),
+        catalog: Default::default(),
     });
     let router = Router::new()
         .route("/api/{method}", post(api))
@@ -330,6 +338,7 @@ pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
         loop {
             tokio::time::sleep(Duration::from_secs(600)).await;
             rpc::cleanup(&a);
+            catalog::cleanup(&a);
         }
     });
     Ok(Running { addr, fingerprint, setup_code: app.setup_code.clone(), app, handle, tasks: vec![t1, t2] })
