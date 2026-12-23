@@ -171,14 +171,23 @@ impl Store {
         self.set_secret(fp, None)
     }
 
+    /// Everyone's normal profile keeps the plain name. Any other data folder gets its own, so two profiles in
+    /// one Windows account can't overwrite each other's sign-in.
+    #[cfg(any(windows, test))]
+    fn vault(dir: &Path) -> String {
+        if dir.parent().and_then(Path::file_name).is_some_and(|n| n == "app.afterlight.cinema") {
+            return "Afterlight Cinema".into();
+        }
+        format!("Afterlight Cinema {}", &blake3::hash(dir.to_string_lossy().as_bytes()).to_hex()[..12])
+    }
     /// Session tokens live in Windows Credential Manager; elsewhere (development) in a 0600 file.
     #[cfg(windows)]
     pub fn secret(&self, k: &str) -> Option<String> {
-        keyring::Entry::new("Afterlight Cinema", k).ok()?.get_password().ok()
+        keyring::Entry::new(&Self::vault(&self.dir), k).ok()?.get_password().ok()
     }
     #[cfg(windows)]
     pub fn set_secret(&self, k: &str, v: Option<&str>) -> Result<()> {
-        let e = keyring::Entry::new("Afterlight Cinema", k)?;
+        let e = keyring::Entry::new(&Self::vault(&self.dir), k)?;
         match v {
             Some(v) => e.set_password(v)?,
             None => {
@@ -312,5 +321,17 @@ impl Store {
     pub fn drop_transfer(&self, hash: &str) -> Result<()> {
         self.db.lock().execute("DELETE FROM transfers WHERE hash=?", [hash])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profiles_keep_separate_sign_ins() {
+        let normal = Path::new("home").join("app.afterlight.cinema").join("data");
+        assert_eq!(Store::vault(&normal), "Afterlight Cinema", "existing sign-ins keep working");
+        let (a, b) = (Store::vault(Path::new("one/data")), Store::vault(Path::new("two/data")));
+        assert!(a != b && a != Store::vault(&normal));
     }
 }
