@@ -68,4 +68,12 @@ jobs:
         with: { name: release, path: release }
       - run: cd release && sha256sum -c SHA256SUMS.txt
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "Afterlight Cinema $GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
+        run: |
+          # The release may already exist, when its tag was made on the Releases page.
+          pre=$([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease || true)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "Afterlight Cinema $GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md $pre
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "Afterlight Cinema $GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md $pre
+          fi

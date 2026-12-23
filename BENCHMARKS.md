@@ -34,7 +34,7 @@ Most of the memory is WebView2. The working set counts pages that the processes 
 Median 10 ms, worst 39 ms, no long tasks, memory level at about 7 MB. Before the fix the whole interface disappeared during the first visit to a page.
 
 ## Subtitle matching
-Real recorded sentences placed at known times in films of 45 and 100 minutes. Eighteen damaged files (5, 10 and 61 s early or late, 25 against 23.976 fps, slow drift, a 20 s recap, an 8 s cut): in each, 95 % of lines came within 20 ms. Sixteen files for other films: all refused. Listening took 8 and 16 s, matching under half a second, on 2 cores.
+Real recorded sentences placed at known times in films of 45 and 100 minutes. Eighteen damaged files (5, 10 and 61 s early or late, 25 against 23.976 fps, slow drift, a 20 s recap, an 8 s cut): in each, 95 % of lines came within 20 ms, or 50 ms with a second, synthetic voice. Sixteen files for other films: all refused. Listening took 8 and 16 s, matching under half a second, on 2 cores.
 
 ## Not measured
 | Target | Why |
