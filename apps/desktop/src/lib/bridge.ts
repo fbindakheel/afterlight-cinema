@@ -16,6 +16,7 @@ export type EngineEvent =
   | { t: "subjob"; job: SubJob }
   | ({ t: "player" } & PlayerTick)
   | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" }
+  | { t: "subs.local" } | { t: "subsync"; job?: { id: string; stage: string; moved?: number; error?: string } | null }
   | { t: "finished"; media: string; room: string }
   | { t: "link"; up: boolean } | { t: "host"; error?: string };
 export interface PlayerTick {

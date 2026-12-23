@@ -7,6 +7,8 @@ pub mod session;
 pub mod store;
 pub mod subgen;
 pub mod subs;
+pub mod subshare;
+pub mod timing;
 pub mod tls;
 pub mod transfer;
 
@@ -61,6 +63,9 @@ pub struct Engine {
     pub(crate) subjobs: Mutex<HashMap<String, Value>>,
     pub(crate) sub_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub(crate) ai_slot: Semaphore,
+    pub(crate) syncs: Mutex<HashMap<String, subshare::Sync>>,
+    pub(crate) sync_slot: Semaphore,
+    pub(crate) sub_bodies: Mutex<Vec<(String, String, String)>>,
     pub(crate) runtime_lock: tokio::sync::Mutex<()>,
     pub(crate) installs: Mutex<HashMap<String, Value>>,
 }
@@ -138,6 +143,9 @@ impl Engine {
             shares: Default::default(),
             share_cancel: Default::default(),
             share_slot: Semaphore::new(1),
+            syncs: Default::default(),
+            sync_slot: Semaphore::new(1),
+            sub_bodies: Default::default(),
             subjobs: Default::default(),
             sub_cancel: Default::default(),
             ai_slot: Semaphore::new(1),
@@ -912,7 +920,14 @@ impl Engine {
             "subs.cues" => {
                 let a: Id = arg(v)?;
                 let b = self.link()?.call("sub.get", json!({"id": a.id})).await?;
-                let mut c = subs::parse(b["body"].as_str().unwrap_or(""));
+                let m: Media = serde_json::from_value(self.link()?.call("media.get", json!({"id": b["media"]})).await?)?;
+                let raw = b["body"].as_str().unwrap_or("");
+                // Edited where people see the lines, not where the file first had them.
+                let body = match m.subs.iter().find(|s| s.id == a.id) {
+                    Some(t) => timing::apply(&t.format, raw, &t.pieces, t.shift),
+                    None => raw.into(),
+                };
+                let mut c = subs::parse(&body);
                 for f in self
                     .store
                     .kv(&format!("flags:{}", a.id))
@@ -942,20 +957,11 @@ impl Engine {
                 }
                 self.link()?.call("sub.put", json!({"media": a.media, "lang": a.lang, "format": "srt", "origin": "edited", "detail": a.detail, "flagged": 0, "cues": c.len(), "body": subs::to_srt(&c)})).await
             }
-            "subs.sync" => {
-                let a: Id = arg(v)?;
-                self.sub_sync(&a.id).await
-            }
-            "subs.import" => {
-                #[derive(Deserialize)]
-                struct A {
-                    media: String,
-                    path: PathBuf,
-                }
-                let a: A = arg(v)?;
-                let (f, b, c) = self.read_sub_file(&a.path).await?;
-                let l = subs::guess_lang(&c);
-                self.link()?.call("sub.put", json!({"media": a.media, "lang": if l.is_empty() { "und" } else { l }, "format": f, "origin": "imported", "detail": a.path.file_name().unwrap_or_default().to_string_lossy(), "flagged": 0, "cues": c.len(), "body": b})).await
+            m if m.starts_with("subs.local")
+                || m.starts_with("subs.sync")
+                || matches!(m, "subs.import" | "subs.time" | "subs.share" | "subs.peek") =>
+            {
+                self.share_subs(m, v).await
             }
             "subs.export" => {
                 #[derive(Deserialize)]
@@ -964,7 +970,14 @@ impl Engine {
                     name: String,
                 }
                 let a: A = arg(v)?;
-                let b = self.link()?.call("sub.get", json!({"id": a.id})).await?;
+                let l = self.link()?;
+                let b = l.call("sub.get", json!({"id": a.id})).await?;
+                let m: Media = serde_json::from_value(l.call("media.get", json!({"id": b["media"]})).await?)?;
+                // Saved with the timing people see, in a new file.
+                let body = match m.subs.iter().find(|s| s.id == a.id) {
+                    Some(t) => timing::apply(&t.format, b["body"].as_str().unwrap_or(""), &t.pieces, t.shift),
+                    None => b["body"].as_str().unwrap_or("").into(),
+                };
                 let d = self.download_dir();
                 std::fs::create_dir_all(&d)?;
                 let p = d.join(transfer::safe_name(&format!(
@@ -973,7 +986,7 @@ impl Engine {
                     b["lang"].as_str().unwrap_or(""),
                     b["format"].as_str().unwrap_or("srt")
                 )));
-                subgen::atomic_write(&p, b["body"].as_str().unwrap_or("").as_bytes())?;
+                subgen::atomic_write(&p, body.as_bytes())?;
                 Ok(json!({"path": p}))
             }
             "ai.status" => Ok(self.ai_status().await),
@@ -1012,9 +1025,19 @@ impl Engine {
     /// Loads the chosen track(s) into the player: one, or two merged with separate styling.
     async fn load_subs(self: &Arc<Self>, v: Value) -> Result<Value> {
         #[derive(Deserialize)]
+        struct T {
+            id: String,
+            #[serde(default)]
+            rev: u32,
+            #[serde(default)]
+            pieces: Vec<Piece>,
+            #[serde(default)]
+            shift: f64,
+        }
+        #[derive(Deserialize)]
         struct A {
-            primary: Option<String>,
-            secondary: Option<String>,
+            primary: Option<T>,
+            secondary: Option<T>,
             #[serde(default)]
             style: subs::Style,
             #[serde(default)]
@@ -1023,40 +1046,41 @@ impl Engine {
             margin: u32,
         }
         let a: A = arg(v)?;
-        let (p, l) = (self.player()?, self.link()?);
-        let _ = p.cmd(&["sub-remove"]);
-        while p.get("current-tracks/sub/external").as_deref() == Some("yes") {
-            if p.cmd(&["sub-remove"]).is_err() {
-                break;
-            }
-        }
+        let p = self.player()?;
+        let ours = || -> Vec<String> {
+            let n = p.num("track-list/count").unwrap_or(0.0) as usize;
+            let g = |i: usize, k: &str| p.get(&format!("track-list/{i}/{k}"));
+            let mine = |i: &usize| g(*i, "type").as_deref() == Some("sub") && g(*i, "external").as_deref() == Some("yes");
+            (0..n).filter(mine).filter_map(|i| g(i, "id")).collect()
+        };
         let Some(first) = a.primary else {
             p.set("sid", "no")?;
+            for id in ours() {
+                let _ = p.cmd(&["sub-remove", &id]);
+            }
             return Ok(json!({}));
         };
         let dir = self.dirs.cache.join("active-subs");
         std::fs::create_dir_all(&dir)?;
-        let one = l.call("sub.get", json!({"id": first})).await?;
-        let (fmt, body) = (one["format"].as_str().unwrap_or("srt"), one["body"].as_str().unwrap_or(""));
+        let (fmt, body) = self.sub_body(&first.id, first.rev).await?;
+        let body = timing::apply(&fmt, &body, &first.pieces, first.shift);
         let (ext, text) = match a.secondary {
             Some(s) => {
-                let two = l.call("sub.get", json!({"id": s})).await?;
-                (
-                    "ass",
-                    subs::dual(
-                        &subs::parse(body),
-                        &subs::parse(two["body"].as_str().unwrap_or("")),
-                        &a.style,
-                        &a.second_style,
-                        a.margin.max(20),
-                    ),
-                )
+                let (f2, two) = self.sub_body(&s.id, s.rev).await?;
+                let two = timing::apply(&f2, &two, &s.pieces, s.shift);
+                let both = subs::dual(&subs::parse(&body), &subs::parse(&two), &a.style, &a.second_style, a.margin.max(20));
+                ("ass".to_string(), both)
             }
-            None => (fmt, subs::for_player(fmt, body)),
+            None => (fmt.clone(), subs::for_player(&fmt, &body)),
         };
         let f = dir.join(format!("{}.{ext}", &blake3::hash(text.as_bytes()).to_hex()[..16]));
         subgen::atomic_write(&f, text.as_bytes())?;
+        // The new track goes up before the old one comes down, so a small correction doesn't blink.
+        let old = ours();
         p.cmd(&["sub-add", &f.to_string_lossy(), "select"])?;
+        for id in old {
+            let _ = p.cmd(&["sub-remove", &id]);
+        }
         Ok(json!({}))
     }
     pub async fn shutdown(&self) {

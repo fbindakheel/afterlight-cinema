@@ -9,7 +9,9 @@ import { RatingWindows } from "./components/rating";
 import { Home, Rooms } from "./features/home";
 import { Mark, Onboarding } from "./features/onboarding";
 import { onDrop, rpc, type SubJob } from "./lib/bridge";
-import { act, defaults, qc, startEvents, useApp, useConn, useMedia, useRoom, type Prefs } from "./lib/state";
+import { subFile, useImport } from "./features/subtitles";
+import type { Media } from "./lib/types";
+import { act, defaults, qc, startEvents, toast, useApp, useConn, useMedia, useRoom, type Prefs } from "./lib/state";
 import "./styles.css";
 
 const RoomPage = lazy(() => import("./features/room").then((x) => ({ default: x.RoomPage })));
@@ -29,6 +31,15 @@ function Scroller({ children }: { children: ReactNode }) {
   useLayoutEffect(() => { const e = ref.current; if (!e) return; e.scrollTop = restore; if (!restore) return; let n = 0; const t = setInterval(() => { if (++n > 20 || Math.abs(e.scrollTop - restore) < 4) clearInterval(t); else e.scrollTop = restore; }, 50); const stop = () => clearInterval(t); e.addEventListener("wheel", stop, { once: true, passive: true }); return () => { stop(); e.removeEventListener("wheel", stop); }; }, [page, restore]);
   return <div ref={ref} data-scroller className="h-full overflow-y-auto">{children}</div>;
 }
+/** Films and folders are shared; a subtitle file on its own is meant for the film on screen, or the one it's named after. */
+function dropped(paths: string[]) {
+  const p = useApp.getState().page; if (p.p !== "room") return;
+  if (!paths.length || !paths.every((x) => subFile.test(x))) { void act(() => rpc("share.add", { room: p.id, paths })); return; }
+  const list = (qc.getQueryData<Media[]>(["media", p.id]) ?? []).filter((x) => x.kind === "video" || x.kind === "audio"), flat = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ""), name = flat(paths[0]!.split(/[\\/]/).pop()!.replace(subFile, ""));
+  const film = list.find((x) => useApp.getState().watching && x.id === useApp.getState().player.media) ?? list.find((x) => name.startsWith(flat(x.name.replace(/\.[^.]+$/, "")))) ?? list.find((x) => name.includes(flat(x.title))) ?? list.find((x) => x.id === useApp.getState().player.media) ?? list[0];
+  if (!film) { toast("Share the film first, then drop its subtitles.", true); return; }
+  useImport.setState({ room: p.id, media: film.id, path: paths[0]! }, true); if (paths.length > 1) toast("Add subtitle files one at a time.");
+}
 /** Page code is split so the window opens fast, then fetched while nobody is waiting for it. */
 const preload = () => { for (const f of [() => import("./features/room"), () => import("./features/player"), () => import("./features/library"), () => import("./features/settings"), () => import("./features/ratings"), () => import("./features/title"), () => import("./features/editor")]) void f(); };
 const PageLoading = () => <div className="px-10 pt-8" aria-busy><div className="skeleton h-8 w-48" /><div className="mt-8 grid grid-cols-4 gap-5">{[0, 1, 2, 3].map((i) => <div key={i} className="skeleton aspect-video" />)}</div></div>;
@@ -38,7 +49,7 @@ export function App() {
   const boot = useQuery({ queryKey: ["boot"], staleTime: Infinity, queryFn: async () => { const [s, jobs] = await Promise.all([rpc<{ settings: { ui: Partial<Prefs> } }>("settings.get"), rpc<SubJob[]>("subs.jobs")]); useApp.setState({ prefs: { ...defaults, ...s.settings.ui, keys: { ...defaults.keys, ...s.settings.ui.keys } }, jobs: Object.fromEntries(jobs.map((j) => [j.media, j])) }); return true; } });
   useEffect(() => { const d = document.documentElement.dataset; d.theme = prefs.theme; d.accent = prefs.accent; if (prefs.reduced) d.reduced = ""; else delete d.reduced; }, [prefs.theme, prefs.accent, prefs.reduced]);
   useEffect(() => { if (conn?.current?.up) useApp.setState({ up: true }); }, [conn?.current?.up]);
-  useEffect(() => { let off = () => {}; void onDrop((dropping) => useApp.setState({ dropping: dropping && useApp.getState().page.p === "room" }), (paths) => { const p = useApp.getState().page; if (p.p === "room") void act(() => rpc("share.add", { room: p.id, paths })); }).then((f) => { off = f; }); return () => off(); }, []);
+  useEffect(() => { let off = () => {}; void onDrop((dropping) => useApp.setState({ dropping: dropping && useApp.getState().page.p === "room" }), dropped).then((f) => { off = f; }); return () => off(); }, []);
   // The mouse's back button and Alt+Left behave as in a browser.
   useEffect(() => { const mouse = (e: MouseEvent) => { if (e.button === 3) { e.preventDefault(); useApp.getState().back(); } }, key = (e: KeyboardEvent) => { if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); useApp.getState().back(); } }; window.addEventListener("mouseup", mouse); window.addEventListener("keydown", key); return () => { window.removeEventListener("mouseup", mouse); window.removeEventListener("keydown", key); }; }, []);
   useEffect(() => { const t = setTimeout(preload, 400); return () => clearTimeout(t); }, []);

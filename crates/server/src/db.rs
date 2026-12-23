@@ -63,6 +63,15 @@ CREATE TABLE media_frames(media TEXT PRIMARY KEY REFERENCES media(id) ON DELETE 
 CREATE TABLE rating_asked(user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, media TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE, PRIMARY KEY(user,media));
 CREATE TABLE catalog_cache(url TEXT PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL);
 "#,
+    r#"
+-- 0.3: shared subtitle timing. The body stays as it was added; how to move it is kept beside it.
+ALTER TABLE subs ADD COLUMN by_user TEXT NOT NULL DEFAULT '';
+ALTER TABLE subs ADD COLUMN hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE subs ADD COLUMN rev INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE subs ADD COLUMN pieces TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE subs ADD COLUMN shift REAL NOT NULL DEFAULT 0;
+ALTER TABLE subs ADD COLUMN confidence INTEGER;
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {
@@ -101,7 +110,7 @@ mod tests {
         c.execute_batch(
             "INSERT INTO users VALUES('u','n','N',NULL,'','x',1); INSERT INTO rooms(id,name,perms,playback,created) VALUES('r','R','{}','{}',1);
              INSERT INTO members VALUES('r','u','owner',1,0); INSERT INTO media(id,room,hash,size,name,kind,title,info,uploader,created,manifest) VALUES('m','r','h',1,'f','video','T','{}','u',1,x'00');
-             INSERT INTO ratings VALUES('m','u',4); INSERT INTO history VALUES('u','r','m',60,0,60,1,1,2); INSERT INTO watchlist VALUES('w','r','T','movie','',NULL,NULL,'','u',0,1);",
+             INSERT INTO ratings VALUES('m','u',4); INSERT INTO subs VALUES('s','m','ar','srt','imported','a.srt',0,1,'x',1); INSERT INTO history VALUES('u','r','m',60,0,60,1,1,2); INSERT INTO watchlist VALUES('w','r','T','movie','',NULL,NULL,'','u',0,1);",
         )
         .unwrap();
         migrate(&mut c, MIGRATIONS).unwrap();
@@ -111,6 +120,7 @@ mod tests {
             ("members", 1),
             ("media", 1),
             ("ratings", 1),
+            ("subs", 1),
             ("history", 1),
             ("watchlist", 1),
             ("library", 0),

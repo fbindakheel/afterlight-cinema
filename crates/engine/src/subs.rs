@@ -16,7 +16,7 @@ impl Cue {
     }
 }
 
-fn time(s: &str) -> Option<f64> {
+pub(crate) fn time(s: &str) -> Option<f64> {
     let s = s.trim().replace(',', ".");
     let mut t = 0.0;
     for p in s.split(':') {
@@ -37,7 +37,7 @@ fn strip_tags(s: &str, open: char, close: char) -> String {
     }
     o
 }
-/// Decodes common legacy encodings: Arabic SRT files are very often Windows-1256.
+/// Decodes UTF-8, UTF-16 and older encodings: downloaded Arabic files are very often Windows-1256.
 pub fn decode(b: &[u8]) -> String {
     if let Some(r) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(r).into();
@@ -51,9 +51,10 @@ pub fn decode(b: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(b) {
         return s.into();
     }
-    const HI: &str = "€پ‚ƒ„…†‡ˆ‰ٹ‹Œچژڈگ‘’“”•–—ک™ڑ›œ\u{200c}\u{200d}ں\u{a0}،¢£¤¥¦§¨©ھ«¬\u{ad}®¯°±²³´µ¶·¸¹؛»¼½¾؟ہءآأؤإئابةتثجحخدذرزسشصض×طظعغـفقكàلâمنهوçèéêëىيîï\u{64b}\u{64c}\u{64d}\u{64e}ô\u{64f}\u{650}÷\u{651}ù\u{652}ûü\u{200e}\u{200f}ے";
-    let t: Vec<char> = HI.chars().collect();
-    b.iter().map(|c| if *c < 128 { *c as char } else { t[*c as usize - 128] }).collect()
+    // Windows-1256, Shift-JIS, EUC-KR, 1251, 1252 and the rest, told apart by how the letters occur.
+    let mut d = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
+    d.feed(b, true);
+    d.guess(None, chardetng::Utf8Detection::Deny).decode_without_bom_handling(b).0.into_owned()
 }
 
 pub fn parse(s: &str) -> Vec<Cue> {
@@ -138,9 +139,31 @@ pub fn guess_lang(c: &[Cue]) -> &'static str {
     if s.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c)) {
         return "ja";
     }
+    if s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c)) {
+        return "ko";
+    }
+    if s.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count() > 5 {
+        return "zh";
+    }
+    if s.chars().filter(|c| ('\u{400}'..='\u{4ff}').contains(c)).count() > 10 {
+        return "ru";
+    }
     let w: Vec<&str> = s.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).collect();
     let hits = w.iter().filter(|w| ["the", "you", "and", "is", "to", "it", "what", "that", "this", "i"].contains(w)).count();
-    if w.len() > 5 && hits as f64 / w.len() as f64 > 0.12 { "en" } else { "" }
+    if w.len() > 5 && hits as f64 / w.len() as f64 > 0.12 {
+        return "en";
+    }
+    // The commonest small words tell the larger European languages apart well enough for a label.
+    let small: [(&'static str, &[&str]); 6] = [
+        ("fr", &["je", "est", "les", "vous", "pas", "que", "une", "des", "c", "qu"]),
+        ("es", &["que", "no", "los", "una", "por", "está", "qué", "para", "pero", "el"]),
+        ("de", &["ich", "nicht", "und", "der", "das", "ist", "sie", "wir", "ein", "du"]),
+        ("it", &["che", "non", "sono", "una", "per", "il", "ma", "di", "è", "mi"]),
+        ("pt", &["não", "que", "você", "uma", "para", "eu", "está", "isso", "o", "é"]),
+        ("tr", &["bir", "ve", "bu", "ne", "için", "değil", "ben", "sen", "çok", "var"]),
+    ];
+    let n = |l: &[&str]| w.iter().filter(|x| l.contains(x)).count();
+    small.iter().max_by_key(|(_, l)| n(l)).filter(|(_, l)| w.len() > 5 && n(l) * 7 > w.len()).map_or("", |x| x.0)
 }
 
 /// Explicit embedding makes each Arabic line right-to-left even when it starts with a Latin name,
@@ -378,63 +401,6 @@ pub fn validate(mut cues: Vec<Cue>, lang: &str, duration: f64) -> (Vec<Cue>, Rep
     (cues, r)
 }
 
-/// Finds the shift (and frame-rate mismatch) that best lines cues up with detected speech.
-/// Returns (offset, scale, coverage before, coverage after).
-pub fn align(cues: &[Cue], speech: &[(f64, f64)]) -> Option<(f64, f64, f64, f64)> {
-    const STEP: f64 = 0.05;
-    let end = speech.last()?.1 + 120.0;
-    if cues.len() < 5 || end > 40_000.0 {
-        return None;
-    }
-    let mut on = vec![0u32; (end / STEP) as usize + 2];
-    for (a, b) in speech {
-        for x in on.iter_mut().take((b / STEP) as usize + 1).skip((a / STEP) as usize) {
-            *x = 1;
-        }
-    }
-    let mut sum = vec![0u32; on.len() + 1];
-    for (i, x) in on.iter().enumerate() {
-        sum[i + 1] = sum[i] + x;
-    }
-    let at = |t: f64| sum[((t / STEP).max(0.0) as usize).min(on.len())] as f64 * STEP;
-    let total: f64 = cues.iter().map(|c| c.end - c.start).sum();
-    // Edges carry the timing: reward speech right after a cue starts, penalize speech just before.
-    let score = |o: f64, s: f64| {
-        cues.iter()
-            .map(|c| {
-                let (a, b) = (c.start * s + o, c.end * s + o);
-                at(b) - at(a) + (at(a + 0.3) - at(a)) - (at(a) - at(a - 0.3))
-            })
-            .sum::<f64>()
-    };
-    let cover = |o: f64, s: f64| cues.iter().map(|c| at(c.end * s + o) - at(c.start * s + o)).sum::<f64>() / total;
-    let mut best = (score(0.0, 1.0), 0.0, 1.0);
-    for s in [1.0, 25.0 / 23.976, 23.976 / 25.0, 25.0 / 24.0, 24.0 / 25.0, 24.0 / 23.976, 23.976 / 24.0] {
-        let (mut top, mut o) = ((f64::MIN, 0.0), -90.0);
-        while o <= 90.0 {
-            let v = score(o, s);
-            if v > top.0 {
-                top = (v, o);
-            }
-            o += 0.25;
-        }
-        let c = top.1;
-        let mut o = c - 0.3;
-        while o <= c + 0.3 {
-            let v = score(o, s);
-            if v > top.0 {
-                top = (v, o);
-            }
-            o += 0.02;
-        }
-        // A different frame rate must win clearly, not by noise.
-        if top.0 > best.0 + if s == 1.0 { 0.0 } else { total * 0.04 } {
-            best = (top.0, top.1, s);
-        }
-    }
-    Some((best.1, best.2, cover(0.0, 1.0), cover(best.1, best.2)))
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Style {
@@ -455,7 +421,7 @@ fn ass_color(hex: &str, alpha: f64) -> String {
     let h = if ok { h } else { "FFFFFF" };
     format!("&H{:02X}{}{}{}", ((1.0 - alpha) * 255.0) as u8, &h[4..6], &h[2..4], &h[0..2]).to_uppercase()
 }
-fn ass_time(t: f64) -> String {
+pub(crate) fn ass_time(t: f64) -> String {
     let c = (t.max(0.0) * 100.0).round() as u64;
     format!("{}:{:02}:{:02}.{:02}", c / 360_000, c / 6000 % 60, c / 100 % 60, c % 100)
 }
@@ -515,6 +481,19 @@ mod tests {
     fn arabic_encodings() {
         assert_eq!(decode(&[0xE3, 0xD1, 0xCD, 0xC8, 0xC7]), "مرحبا", "Windows-1256");
         assert_eq!(decode("مرحبا".as_bytes()), "مرحبا");
+        let srt = |t: &str| (1..20).map(|i| format!("{i}\n00:00:{i:02},000 --> 00:00:{i:02},900\n{t}\n\n")).collect::<String>();
+        for (e, t) in [
+            (encoding_rs::WINDOWS_1256, "أين كنت الليلة الماضية؟ كنت أنتظرك هنا."),
+            (encoding_rs::SHIFT_JIS, "昨日の夜はどこにいたの？港で待っていたよ。寝ていたのは知っている。"),
+            (encoding_rs::EUC_KR, "어젯밤에 어디 있었어요? 항구에서 기다렸어요."),
+            (encoding_rs::WINDOWS_1251, "Где ты был прошлой ночью?"),
+            (encoding_rs::WINDOWS_1252, "Où étais-tu la nuit dernière ? Ça m'a inquiétée."),
+            (encoding_rs::GBK, "你昨天晚上在哪里？我一直在等你。"),
+        ] {
+            let whole = srt(t);
+            let b = e.encode(&whole).0;
+            assert!(parse(&decode(&b)).iter().all(|c| c.text == t), "{} {:?}", e.name(), parse(&decode(&b)).first());
+        }
     }
     #[test]
     fn repairs_machine_output() {
@@ -558,31 +537,6 @@ mod tests {
         assert!((c.last().unwrap().end - 10.0).abs() < 0.01);
         let (c, _) = validate(vec![Cue::new(0.0, 3.0, "This was never translated")], "ar", 0.0);
         assert_eq!(c[0].flag.as_deref(), Some("Wrong language"));
-    }
-    #[test]
-    fn recovers_offset_and_frame_rate() {
-        // Irregular speech, as in real dialogue.
-        let (mut t, mut speech, mut x) = (5.0, vec![], 7u64);
-        for _ in 0..300 {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let d = 0.8 + (x >> 40) as f64 % 300.0 / 100.0;
-            speech.push((t, t + d));
-            t += d + 0.4 + (x >> 50) as f64 % 60.0 / 10.0;
-        }
-        let truth: Vec<Cue> = speech.iter().map(|s| Cue::new(s.0, s.1, "x")).collect();
-        let mut late = truth.clone();
-        retime(&mut late, 3.4, 1.0);
-        let (o, s, before, after) = align(&late, &speech).unwrap();
-        assert!((o + 3.4).abs() < 0.1 && s == 1.0 && after > before, "{o} {s}");
-        let mut pal = truth.clone();
-        retime(&mut pal, 0.0, 23.976 / 25.0);
-        let (o, s, ..) = align(&pal, &speech).unwrap();
-        assert!((s - 25.0 / 23.976).abs() < 1e-6 && o.abs() < 0.15, "{o} {s}");
-        assert_eq!(
-            align(&truth, &speech).map(|x| ((x.0 * 10.0f64).round(), x.1)).unwrap(),
-            (0.0, 1.0),
-            "leaves good timing alone"
-        );
     }
     #[test]
     fn dual_is_well_formed() {

@@ -35,7 +35,7 @@ jobs:
       - name: Page switching in a real browser
         run: cargo build --locked -p afterlight-devbridge && node tests/ui/navigation.mjs shots
       - name: Ratings, by three people in a real browser
-        run: python3 tests/make_media.py /tmp/media && node tests/ui/ratings.mjs /tmp/media shots
+        run: pip install --quiet pillow && python3 tests/make_media.py /tmp/media && node tests/ui/ratings.mjs /tmp/media shots
       - name: The real Kitsu service still answers as expected
         continue-on-error: true
         run: cargo test --locked -p afterlight-server live_kitsu -- --nocapture

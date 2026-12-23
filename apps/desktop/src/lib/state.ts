@@ -8,14 +8,16 @@ export interface SubStyle { font: string; size: number; color: string; outline: 
 export interface Prefs {
   /** Whether the first-launch setup has been finished on this PC. */
   setup: boolean;
+  /** Chosen track per video, personal delay in ms per track, what "on" returns to, and whether imports are matched. */
+  subPicks: Record<string, string>; subNudge: Record<string, number>; subsLast: "ar" | "en" | "ar+en" | "original"; syncImports: boolean;
   theme: "oled" | "charcoal"; accent: "violet" | "indigo" | "blue" | "ember"; reduced: boolean; sidebar: boolean; compact: boolean;
   subs: "ar" | "en" | "ar+en" | "off" | "original"; audioLang: string; subStyle: SubStyle; subStyle2: SubStyle; subMargin: number; subLine: number; reactions: boolean; volume: number;
   mic: string; speaker: string; ptt: boolean; pttKey: string; noise: boolean; echo: boolean; gain: boolean; vad: number; stun: string; turn: string; turnUser: string; turnPass: string;
   duck: boolean; duckTo: number; duckAttack: number; duckRelease: number; duckMin: number; keys: Record<string, string>;
 }
-export const defaultKeys: Record<string, string> = { "Play or pause": "Space", "Back 10 seconds": "ArrowLeft", "Forward 10 seconds": "ArrowRight", "Volume up": "ArrowUp", "Volume down": "ArrowDown", "Fullscreen": "KeyF", "Mute": "KeyM", "Next in queue": "KeyN", "Side panel": "KeyC", "Subtitles on or off": "KeyS", "Cinema mode": "KeyH", "Previous frame": "Comma", "Next frame": "Period", "Screenshot": "KeyP" };
+export const defaultKeys: Record<string, string> = { "Play or pause": "Space", "Back 10 seconds": "ArrowLeft", "Forward 10 seconds": "ArrowRight", "Volume up": "ArrowUp", "Volume down": "ArrowDown", "Fullscreen": "KeyF", "Mute": "KeyM", "Next in queue": "KeyN", "Side panel": "KeyC", "Subtitles on or off": "KeyS", "Subtitles earlier": "KeyZ", "Subtitles later": "KeyX", "Cinema mode": "KeyH", "Previous frame": "Comma", "Next frame": "Period", "Screenshot": "KeyP" };
 export const defaults: Prefs = {
-  setup: false,
+  setup: false, subPicks: {}, subNudge: {}, subsLast: "ar", syncImports: true,
   theme: "oled", accent: "violet", reduced: false, sidebar: true, compact: false, subs: "ar", audioLang: "", subMargin: 48, subLine: 0, reactions: true, volume: 100,
   subStyle: { font: "Segoe UI", size: 48, color: "#FFFFFF", outline: 2.4, background: 0 }, subStyle2: { font: "Segoe UI", size: 38, color: "#F3D58A", outline: 2, background: 0 },
   mic: "", speaker: "", ptt: false, pttKey: "KeyV", noise: true, echo: true, gain: true, vad: 12, stun: "stun:stun.cloudflare.com:3478", turn: "", turnUser: "", turnPass: "", duck: true, duckTo: 45, duckAttack: 120, duckRelease: 700, duckMin: 150, keys: defaultKeys,
@@ -104,6 +106,14 @@ export function startEvents() {
       case "typing": set((s) => ({ typing: { ...s.typing, [`${e.room}:${e.user}`]: Date.now() } })); break;
       case "react": if (useApp.getState().prefs.reactions) { const id = ++n; set((s) => ({ floats: [...s.floats.slice(-12), { id, kind: e.kind, x: 70 + Math.random() * 24 }] })); setTimeout(() => set((s) => ({ floats: s.floats.filter((f) => f.id !== id) })), 3300); } break;
       case "finished": useFinished.setState((s) => s.queue.some((q) => q.media === e.media) ? s : { queue: [...s.queue, { media: e.media, room: e.room }] }); break;
+      case "subs.local": inv("subs.local"); break;
+      case "subsync": {
+        inv("subsync"); const j = e.job; if (!j) break;
+        if (j.stage === "done") { inv("cues"); toast((j.moved ?? 0) < 0.12 ? "Those subtitles were already in time with the film." : `Subtitles matched to the film. Lines moved by up to ${j.moved! < 10 ? j.moved!.toFixed(1) : Math.round(j.moved!)} s.`); }
+        if (j.stage === "unsure") toast("Those subtitles don't clearly fit this film, so nothing was changed.", true);
+        if (j.stage === "failed") toast(j.error ?? "The subtitles couldn't be matched.", true);
+        break;
+      }
       case "roulette": toast(`Tonight's pick: ${e.title}`); break;
       case "subjob": set((s) => ({ jobs: { ...s.jobs, [e.job.media]: e.job } })); break;
       case "player": set({ player: e }); if (!e.media) inv("tracks"); break;

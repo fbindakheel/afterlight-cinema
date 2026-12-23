@@ -331,7 +331,7 @@ fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limi
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut sq = c.prepare_cached("SELECT s.user FROM sources s JOIN members m ON m.user=s.user AND m.room=? WHERE s.hash=?")?;
-    let mut bq = c.prepare_cached("SELECT id,lang,format,origin,detail,flagged,cues FROM subs WHERE media=? ORDER BY created")?;
+    let mut bq = c.prepare_cached("SELECT id,lang,format,origin,detail,flagged,cues,by_user,rev,pieces,shift,confidence FROM subs WHERE media=? ORDER BY created")?;
     rows.into_iter()
         .map(|mut m| {
             m.all_sources = sq.query_map([&m.room, &m.hash], |r| r.get(0))?.collect::<Result<_, _>>()?;
@@ -346,6 +346,11 @@ fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limi
                         detail: r.get(4)?,
                         flagged: r.get(5)?,
                         cues: r.get(6)?,
+                        by: r.get(7)?,
+                        rev: r.get(8)?,
+                        pieces: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
+                        shift: r.get(10)?,
+                        confidence: r.get(11)?,
                     })
                 })?
                 .collect::<Result<_, _>>()?;
@@ -1077,42 +1082,106 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 cues: u32,
                 body: String,
                 replace: Option<String>,
+                #[serde(default)]
+                pieces: Vec<Piece>,
+                #[serde(default)]
+                shift: f64,
+                confidence: Option<u32>,
             }
             let a: A = de(v)?;
             if a.body.len() > 4_000_000
+                || a.body.trim().is_empty()
                 || !["srt", "ass"].contains(&a.format.as_str())
                 || !["embedded", "sidecar", "asr", "translated", "edited", "imported"].contains(&a.origin.as_str())
             {
                 return Err(ApiError::bad("Unsupported subtitle file."));
             }
+            good_timing(&a.pieces, a.shift)?;
+            if !app.limiter.lock().allow(&format!("subs:{me}"), 60.0, 0.5) {
+                return Err(ApiError(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "That's a lot of subtitles at once. Try again in a minute.".into(),
+                ));
+            }
+            let hash = crate::sha256_hex(a.body.as_bytes());
+            let (lang, detail) = (need(&a.lang, 12, "Language")?, text(&a.detail, 120, "Detail")?);
+            let (pieces, shift, sure) = (serde_json::to_string(&a.pieces).unwrap(), a.shift, a.confidence.map(|c| c.min(100)));
             let id = auth::random_id();
-            let room = {
+            let (room, id) = {
                 let c = app.db.lock();
                 let room = media_room(&c, &a.media)?;
-                allow(&c, &room, me, |p| p.upload, "add subtitles")?;
-                // Regenerating a track replaces the previous automatic one; people's own edits are kept.
-                if let Some(r) = a.replace {
-                    c.execute("DELETE FROM subs WHERE id=? AND media=? AND origin IN ('asr','translated')", [&r, &a.media])?;
+                let r = allow(&c, &room, me, |p| p.upload, "add subtitles")?;
+                // The same file twice is one track.
+                let twin: Option<String> = c
+                    .query_row("SELECT id FROM subs WHERE media=? AND hash=? AND lang=?", [&a.media, &hash, &lang], |r| r.get(0))
+                    .optional()?;
+                if let Some(t) = twin {
+                    return js(json!({"id": t, "same": true}));
                 }
-                c.execute(
-                    "INSERT INTO subs VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    params![
-                        id,
-                        a.media,
-                        need(&a.lang, 12, "Language")?,
-                        a.format,
-                        a.origin,
-                        text(&a.detail, 120, "Detail")?,
-                        a.flagged,
-                        a.cues,
-                        a.body,
-                        now_ms()
-                    ],
-                )?;
-                room
+                let old: Option<(String, String)> = match &a.replace {
+                    Some(x) => c
+                        .query_row("SELECT by_user,origin FROM subs WHERE id=? AND media=?", [x, &a.media], |r| {
+                            Ok((r.get(0)?, r.get(1)?))
+                        })
+                        .optional()?,
+                    None => None,
+                };
+                match (old, a.replace) {
+                    // Keeps its id, so everyone who chose this track simply sees the new text.
+                    (Some((by, was)), Some(x)) => {
+                        let made = |o: &str| matches!(o, "asr" | "translated");
+                        // Making a track again never overwrites one that a person added or corrected.
+                        if made(&a.origin) != made(&was) || !(made(&was) || by == me || r >= Role::Moderator) {
+                            return Err(ApiError::denied("replace subtitles that someone else added"));
+                        }
+                        c.execute("UPDATE subs SET lang=?,format=?,origin=?,detail=?,flagged=?,cues=?,body=?,hash=?,by_user=?,pieces=?,shift=?,confidence=?,rev=rev+1 WHERE id=?",
+                            params![lang, a.format, a.origin, detail, a.flagged, a.cues, a.body, hash, me, pieces, shift, sure, x])?;
+                        (room, x)
+                    }
+                    _ => {
+                        let n: u32 = c.query_row("SELECT count(*) FROM subs WHERE media=?", [&a.media], |r| r.get(0))?;
+                        if n >= 40 {
+                            return Err(ApiError::bad("This video already has 40 subtitle tracks. Remove one first."));
+                        }
+                        c.execute("INSERT INTO subs(id,media,lang,format,origin,detail,flagged,cues,body,created,hash,by_user,pieces,shift,confidence) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            params![id, a.media, lang, a.format, a.origin, detail, a.flagged, a.cues, a.body, now_ms(), hash, me, pieces, shift, sure])?;
+                        (room, id)
+                    }
+                }
             };
             app.changed(&room, "media");
             js(json!({"id": id}))
+        }
+        // Timing for the whole room. Only what is sent changes; an empty list of pieces is the original timing.
+        "sub.time" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                pieces: Option<Vec<Piece>>,
+                shift: Option<f64>,
+                confidence: Option<u32>,
+            }
+            let a: A = de(v)?;
+            good_timing(a.pieces.as_deref().unwrap_or(&[]), a.shift.unwrap_or(0.0))?;
+            let room = {
+                let c = app.db.lock();
+                let m: String = c.query_row("SELECT media FROM subs WHERE id=?", [&a.id], |r| r.get(0))?;
+                let room = media_room(&c, &m)?;
+                allow(&c, &room, me, |p| p.upload, "change subtitle timing for everyone")?;
+                if let Some(p) = &a.pieces {
+                    let sure = a.confidence.map(|c| c.min(100));
+                    c.execute(
+                        "UPDATE subs SET pieces=?,confidence=? WHERE id=?",
+                        params![serde_json::to_string(p).unwrap(), sure, a.id],
+                    )?;
+                }
+                if let Some(s) = a.shift {
+                    c.execute("UPDATE subs SET shift=? WHERE id=?", params![s, a.id])?;
+                }
+                room
+            };
+            app.changed(&room, "media");
+            ok()
         }
         "sub.get" => {
             let a: IdArg = de(v)?;
@@ -1582,6 +1651,12 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
     }
 }
 
+fn good_timing(p: &[Piece], shift: f64) -> R<()> {
+    let ok = p.len() <= 300
+        && p.iter().all(|p| p.from.is_finite() && (0.5..=2.0).contains(&p.scale) && p.offset.abs() <= 36_000.0)
+        && shift.abs() <= 3600.0;
+    if ok { Ok(()) } else { Err(ApiError::bad("That timing isn't valid.")) }
+}
 fn remove_member(app: &App, room: &str, user: &str) -> R<()> {
     app.db.lock().execute("DELETE FROM members WHERE room=? AND user=?", [room, user])?;
     // Tell the removed person too, and evict their open windows from the room.
@@ -1675,6 +1750,65 @@ mod tests {
         call(&a, &own, "member.role", json!({"room": room, "user": m, "role": "owner"})).unwrap();
         assert!(call(&a, &own, "room.delete", json!({"room": room})).is_err(), "ownership moved");
         call(&a, &m, "room.delete", json!({"room": room})).unwrap();
+    }
+    #[test]
+    fn shared_subtitles() {
+        let (a, own, m, room) = setup();
+        let id = media(&a, &own, &room, 'a', 60.0);
+        let put = |who: &str, body: &str, extra: Value| {
+            let mut v = json!({"media": id, "lang": "ar", "format": "srt", "origin": "imported", "detail": "a.srt", "flagged": 0, "cues": 1, "body": body});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            call(&a, who, "sub.put", v)
+        };
+        let subs = |who: &str| -> Vec<SubMeta> {
+            serde_json::from_value(call(&a, who, "media.get", json!({"id": id})).unwrap()["subs"].clone()).unwrap()
+        };
+        let s = put(&m, "one", json!({})).unwrap()["id"].as_str().unwrap().to_string();
+        assert_eq!(put(&own, "one", json!({})).unwrap()["id"], json!(s), "the same file is one track");
+        assert!(
+            put(&m, "", json!({})).is_err()
+                && put(&m, &"x".repeat(4_000_001), json!({})).is_err()
+                && put(&m, "z", json!({"format": "exe"})).is_err()
+        );
+        // Timing travels beside the untouched text.
+        let p = json!([{"from": 0.0, "scale": 1.0, "offset": -5.0}]);
+        call(&a, &m, "sub.time", json!({"id": s, "pieces": p, "confidence": 92})).unwrap();
+        call(&a, &own, "sub.time", json!({"id": s, "shift": 0.3})).unwrap();
+        let t = subs(&own).remove(0);
+        assert_eq!((t.pieces.len(), t.shift, t.confidence, t.rev, t.by.as_str()), (1, 0.3, Some(92), 1, m.as_str()));
+        assert_eq!(call(&a, &own, "sub.get", json!({"id": s})).unwrap()["body"], "one");
+        call(&a, &m, "sub.time", json!({"id": s, "pieces": [], "shift": 0.0})).unwrap();
+        assert!(subs(&m)[0].pieces.is_empty() && subs(&m)[0].confidence.is_none(), "back to the original");
+        for bad in [json!({"id": s, "shift": 1e9}), json!({"id": s, "pieces": [{"from": 0.0, "scale": 90.0, "offset": 0.0}]})] {
+            assert!(call(&a, &m, "sub.time", bad).is_err());
+        }
+        // Replacing keeps the track's place, and other people's tracks are theirs.
+        assert_eq!(put(&m, "two", json!({"replace": s})).unwrap()["id"], json!(s));
+        assert_eq!(subs(&own)[0].rev, 2);
+        let o = put(&own, "owner's", json!({})).unwrap()["id"].as_str().unwrap().to_string();
+        assert_eq!(put(&m, "mine now", json!({"replace": o})).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert!(
+            put(&own, "machine", json!({"replace": o, "origin": "asr"})).is_err(),
+            "automatic work never replaces a person's"
+        );
+        // Outside the room nothing is visible, and members without permission can't change it.
+        let r2 = call(&a, &own, "room.create", json!({"name": "S"})).unwrap()["id"].as_str().unwrap().to_string();
+        let code = call(&a, &own, "invite.create", json!({"room": r2})).unwrap()["code"].as_str().unwrap().to_string();
+        let out = reg(&a, "outsider", &code).unwrap();
+        for (k, v) in
+            [("sub.get", json!({"id": s})), ("sub.time", json!({"id": s, "shift": 1.0})), ("sub.remove", json!({"id": s}))]
+        {
+            assert_eq!(call(&a, &out, k, v).unwrap_err().0, StatusCode::NOT_FOUND, "{k}");
+        }
+        a.db.lock().execute("UPDATE rooms SET perms=json_set(perms,'$.upload','moderator') WHERE id=?", [&room]).unwrap();
+        assert_eq!(call(&a, &m, "sub.time", json!({"id": s, "shift": 1.0})).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert!(call(&a, &m, "sub.get", json!({"id": s})).is_ok(), "reading stays open to members");
+        for i in 0..80 {
+            let _ = put(&own, &format!("n{i}"), json!({}));
+        }
+        assert_eq!(put(&own, "more", json!({})).unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
     }
     #[test]
     fn playback_authority() {

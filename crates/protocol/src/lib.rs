@@ -55,6 +55,15 @@ pub enum Ready {
     Ready,
 }
 
+/// From `from` on (in the file's own time), a line at `t` belongs at `t * scale + offset`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../packages/shared-types/")]
+pub struct Piece {
+    pub from: f64,
+    pub scale: f64,
+    pub offset: f64,
+}
+
 wire! {
     pub struct User {
         pub id: String, pub username: String, pub display_name: String,
@@ -108,10 +117,20 @@ wire! {
         pub index: u32, pub lang: String, pub title: String, pub codec: String,
         pub forced: bool, pub sdh: bool, pub signs: bool, pub default: bool, pub channels: u32,
     }
+    #[derive(Default)]
+    #[serde(default)]
     pub struct SubMeta {
         pub id: String, pub lang: String, pub format: String,
         /// embedded | sidecar | asr | translated | edited | imported
         pub origin: String, pub detail: String, pub flagged: u32, pub cues: u32,
+        /// Who added it.
+        pub by: String,
+        /// Grows when the text is replaced, so nobody fetches an unchanged file twice.
+        pub rev: u32,
+        /// Timing for everyone in the room, kept beside the original file: a match, then a shift in seconds.
+        pub pieces: Vec<Piece>, pub shift: f64,
+        /// How certain an automatic match was, out of 100. Absent when nobody matched it.
+        pub confidence: Option<u32>,
     }
     /// The authoritative playback anchor: at server time `at`, the position was `position`.
     pub struct Playback {

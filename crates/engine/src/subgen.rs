@@ -849,52 +849,6 @@ impl Engine {
         }
         Ok((format.into(), body, cues))
     }
-    /// Compares subtitle timing with detected speech and proposes a correction.
-    pub async fn sub_sync(self: &Arc<Self>, sub: &str) -> Result<Value> {
-        let v = self.link()?.call("sub.get", json!({"id": sub})).await?;
-        let m: Media = serde_json::from_value(self.link()?.call("media.get", json!({"id": v["media"]})).await?)?;
-        let path = self
-            .store
-            .file(&m.hash)
-            .ok_or_else(|| anyhow!("Download this file first; timing is checked against its audio."))?
-            .path;
-        let dir = self.dirs.cache.join("subs").join(&m.hash);
-        std::fs::create_dir_all(&dir)?;
-        let cached = dir.join("speech.json");
-        let spans: Vec<(f64, f64)> = match std::fs::read(&cached).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
-            Some(s) => s,
-            None => {
-                let wav = dir.join("sync.wav");
-                let o = command(&self.tool("ffmpeg"))
-                    .args(["-v", "error", "-y", "-i"])
-                    .arg(&path)
-                    .args(["-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
-                    .arg(&wav)
-                    .output()
-                    .await?;
-                if !o.status.success() {
-                    bail!("This file has no audio to compare with.");
-                }
-                let mut s = vec![];
-                let r = self
-                    .worker(json!({"cmd": "vad", "audio": wav}), &AtomicBool::new(false), |v| {
-                        if v["e"] == "speech" {
-                            s = serde_json::from_value(v["spans"].clone()).unwrap_or_default();
-                        }
-                    })
-                    .await;
-                let _ = std::fs::remove_file(&wav);
-                r?;
-                atomic_write(&cached, &serde_json::to_vec(&s)?)?;
-                s
-            }
-        };
-        let cues = subs::parse(v["body"].as_str().unwrap_or(""));
-        let (offset, scale, before, after) = tokio::task::spawn_blocking(move || subs::align(&cues, &spans))
-            .await?
-            .ok_or_else(|| anyhow!("There isn't enough dialogue to compare."))?;
-        Ok(json!({"offset": offset, "scale": scale, "before": before, "after": after}))
-    }
 }
 fn folder_size(p: &Path) -> u64 {
     std::fs::read_dir(p)

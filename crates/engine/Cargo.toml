@@ -29,6 +29,9 @@ tokio-util.workspace = true
 tracing.workspace = true
 unicode-normalization = "0.1"
 sysinfo = { version = "0.33", default-features = false, features = ["disk"] }
+webrtc-vad = "0.4"
+chardetng = "1.0.0"
+encoding_rs = "0.8.44"
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
