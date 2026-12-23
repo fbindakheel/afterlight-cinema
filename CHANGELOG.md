@@ -16,6 +16,8 @@
 **Interface**
 - Banners use sharp pictures at their own proportions instead of an enlarged thumbnail.
 - Wide screens show more, and film titles no longer disappear in small windows.
+- The installer carries the app's own artwork. The app links to new versions and to the issue page.
+- Full license texts, and the source code of FFmpeg and libmpv beside every release.
 - Database upgrades run by themselves and keep existing data.
 
 ## 0.2.0-beta, 23 December 2026

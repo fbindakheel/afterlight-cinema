@@ -1,7 +1,7 @@
 # Contributing
 The project has **no license yet**, so by default nobody but its owner may copy or redistribute it. Ask the owner before starting work.
 
-**Set up.** Follow *Build it* in the README. On Linux, the tests need `ffmpeg` and `libmpv2`. **Layout and reasons:** `ARCHITECTURE.md`, `DECISIONS.md`.
+**Set up.** Follow *Build it* in the README. On Linux, the tests need `ffmpeg` and `libmpv2`. **Layout and reasons:** `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`.
 
 **Before a pull request**, run what CI runs:
 ```
@@ -25,4 +25,4 @@ python3 tests/make_speech_film.py <speech.wav> /tmp/sf && node tests/ui/subtitle
 - After changing dependencies, run `python3 scripts/notices.py` and check that no license conflicts.
 - Credit people for what they did. Alhariri-1 suggested Ratings; keep that in the README, the app and future release notes.
 
-**Release.** Set the version in `Cargo.toml` and `apps/desktop/package.json`, update `CHANGELOG.md` and `docs/RELEASE_NOTES.md`, commit, then push a tag such as `v0.3.0-beta`. GitHub builds on Windows, installs the result, plays a film, and publishes only if that passes. Tags with a hyphen become pre-releases.
+**Release.** Set the version in `Cargo.toml` and `apps/desktop/package.json`, update `CHANGELOG.md` and `docs/RELEASE_NOTES.md`, commit, then push a tag such as `v0.3.0-beta`. GitHub builds on Windows, installs the result, upgrades the previous release, holds a watch party, uninstalls it, and publishes only if all of that passes. It then downloads the files as a stranger would. The download links in the README name a version: change them too (the build stops if you forget). Tags with a hyphen become pre-releases.

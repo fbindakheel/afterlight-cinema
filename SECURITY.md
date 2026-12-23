@@ -1,4 +1,9 @@
-# Security review (self-review, 23 December 2026; no outside audit)
+# Security
+
+## Reporting a problem
+Please **don't open a public issue**. Use [Report a vulnerability](https://github.com/fbindakheel/afterlight-cinema/security/advisories/new), which only the owner can see. Say which version you have, what happens and how to repeat it, without real invitation links or passwords. This is a hobby project: expect an answer in days, not hours. Only the newest release gets fixes.
+
+## Self-review, 24 December 2026 (no outside audit)
 **Data that leaves your PC:** files you share, to members of that room; your messages, profile and history, to the host's PC. The host can read everything in rooms they host. **This is not end-to-end encrypted**; it is encrypted in transit (TLS 1.2/1.3; voice DTLS-SRTP).
 
 | Threat | Measure | Tested |

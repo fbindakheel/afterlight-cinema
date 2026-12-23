@@ -1,10 +1,43 @@
-name: Something is broken
-description: Report a problem
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
 body:
   - type: markdown
-    attributes: { value: "**Please don't paste** invitation links, addresses, passwords, room names or film titles." }
-  - { type: input, attributes: { label: Afterlight version and Windows version }, validations: { required: true } }
-  - { type: textarea, attributes: { label: What did you do, and what happened? }, validations: { required: true } }
-  - { type: textarea, attributes: { label: What did you expect? } }
-  - { type: dropdown, attributes: { label: Were you hosting or joined to a friend?, options: [Hosting, Joined to a friend, Not sure] }, validations: { required: true } }
-  - { type: input, attributes: { label: "If it's about playback: container, codecs, graphics card", placeholder: "MKV, HEVC 10-bit, EAC3, RTX 4080" } }
+    attributes:
+      value: "Thanks for testing. **Please leave out** invitation links, addresses, passwords, room names and film titles."
+  - type: input
+    id: version
+    attributes: { label: Afterlight version, description: "Settings, About", placeholder: 0.3.0-beta }
+    validations: { required: true }
+  - type: dropdown
+    id: windows
+    attributes: { label: Windows, options: [Windows 11, Windows 10] }
+    validations: { required: true }
+  - type: dropdown
+    id: area
+    attributes: { label: What is it about?, options: [Installing or updating, Hosting or joining, Playing films, Staying in sync, Subtitles, Voice or chat, Downloads, Ratings, How it looks, Something else] }
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes: { label: What happened?, description: "Include any message the app showed. Screenshots help." }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: How can we make it happen?, placeholder: "1. Open a room\n2. Press play\n3. ..." }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: What did you expect? }
+  - type: dropdown
+    id: role
+    attributes: { label: Were you hosting?, options: [I was hosting, I joined a friend, It doesn't matter here] }
+    validations: { required: true }
+  - type: input
+    id: hardware
+    attributes: { label: "For playback problems: the film's format and your graphics card", placeholder: "MKV, HEVC 10-bit, RTX 4080" }
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send it
+      options:
+        - { label: "I removed invitation links, passwords, addresses and other private details, also from screenshots.", required: true }

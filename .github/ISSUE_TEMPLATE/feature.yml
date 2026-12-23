@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest something new or better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: What are you trying to do?, description: "The situation, more than the solution." }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: What would help? }
+    validations: { required: true }
+  - type: textarea
+    id: now
+    attributes: { label: How do you manage today? }
+  - type: checkboxes
+    id: credit
+    attributes:
+      label: Credit
+      options:
+        - { label: "If this gets built, you may thank me by my GitHub name in the app and the release notes." }

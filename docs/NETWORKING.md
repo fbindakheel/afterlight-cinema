@@ -16,6 +16,8 @@ Voice uses UDP chosen by WebRTC.
 | `stun.cloudflare.com` | You join voice. Can be cleared in Settings | Your public address, no audio |
 | `api.themoviedb.org`, `kitsu.app` | Someone uses Ratings. Only the host's PC asks | Titles looked up, the host's address |
 | `image.tmdb.org`, `media.kitsu.app` | Posters appear on your screen | Your address and which picture |
+| `www.themoviedb.org` | You open *Settings*, *Ratings* or *About*, which show their logo | Your address |
+| `go.microsoft.com` | The installer, if WebView2 is missing | Your address |
 | `huggingface.co`, `pypi.org`, GitHub, `registry.ollama.ai` | You install a subtitle model | Your address |
 
 Nothing else. Subtitle matching, speech recognition and translation happen on your PC.

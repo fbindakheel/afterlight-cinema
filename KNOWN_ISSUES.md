@@ -8,17 +8,16 @@
 - **Gemma 4 without a graphics card.** The owner confirmed it works on their PC. On a test machine without a GPU it ran out of time; use Hy-MT2 or MADLAD there.
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
 
-## Missing from the brief
-- §18 media compression.
-- §9 OpenSubtitles or other online providers (needs the owner's API key and account).
+## Planned, not there yet
+- Media compression.
+- OpenSubtitles or other online providers (needs the owner's API key and account).
 - Progressive subtitles while recognition is still running; subtitles appear when a track is complete.
 - GPU memory limits for models. Low-resource mode stops them entirely instead.
-- §15 automatic intro detection. Manual markers and a Skip button exist.
-- §16 favorite genres, group ratings history and a designed yearly recap.
-- §11 picture-in-picture. A bar keeps controls while you browse; the picture is hidden meanwhile.
+- Automatic intro detection. Manual markers and a Skip button exist.
+- Group ratings history and a designed yearly recap.
+- Picture-in-picture. A bar keeps controls while you browse; the picture is hidden meanwhile.
 - MSI installer. Not validated, so not offered.
 - Automatic updates.
-- TMDB's approved logo beside its text notice, which its terms ask for. Add it from their *Logos & Attribution* page before sharing the app widely.
 - `afterlight://` links must be pasted; clicking one does nothing yet.
 - Push-to-talk works only while Afterlight is the active window.
 - The interface is in English. Arabic content is laid out correctly throughout.
