@@ -36,7 +36,7 @@ pub struct Settings {
     pub download_dir: Option<PathBuf>, pub down_limit_kbps: u32, pub up_limit_kbps: u32, pub parallel_downloads: u32,
     /// Off by default: serving copies you downloaded uses your upload bandwidth.
     pub serve_downloads: bool, pub cache_gb: u32, pub host_enabled: bool, pub host_port: u16, pub peer_port: u16, pub public_addr: String,
-    pub auto_subtitles: bool, pub asr_model: String, pub translator: String, pub ollama_model: String, pub ai_device: String, pub ai_vram_fraction: f64,
+    pub auto_subtitles: bool, pub asr_model: String, pub translator: String, pub ollama_model: String, pub ai_device: String,
     pub low_resource: bool, pub detached_window: bool,
     /// Free-form interface preferences (appearance, subtitle style, shortcuts), owned by the UI.
     pub ui: serde_json::Value,
@@ -44,7 +44,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings { download_dir: None, down_limit_kbps: 0, up_limit_kbps: 0, parallel_downloads: 2, serve_downloads: false, cache_gb: 30, host_enabled: false, host_port: 47800, peer_port: 47801, public_addr: String::new(),
-            auto_subtitles: true, asr_model: "large-v3-turbo".into(), translator: "auto".into(), ollama_model: String::new(), ai_device: "auto".into(), ai_vram_fraction: 0.8, low_resource: false, detached_window: false, ui: serde_json::json!({}) }
+            auto_subtitles: true, asr_model: "large-v3-turbo".into(), translator: "auto".into(), ollama_model: String::new(), ai_device: "auto".into(), low_resource: false, detached_window: false, ui: serde_json::json!({}) }
     }
 }
 

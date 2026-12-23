@@ -659,7 +659,7 @@ mod tests {
     use super::*;
     use crate::{auth, db, Inner};
     use std::sync::Arc;
-    fn app() -> App { Arc::new(Inner { db: parking_lot::Mutex::new(db::open(None).unwrap()), live: Default::default(), limiter: Default::default(), key: ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng), setup_code: "SETUP".into() }) }
+    fn app() -> App { Arc::new(Inner { db: parking_lot::Mutex::new(db::open(None).unwrap()), live: Default::default(), limiter: Default::default(), key: auth::signing_key(), setup_code: "SETUP".into() }) }
     fn reg(a: &App, n: &str, code: &str) -> R<String> { register(a, json!({"username": n, "display_name": n, "password": "long enough", "code": code})).map(|v| v["user"].as_str().unwrap().into()) }
     fn setup() -> (App, String, String, String) {
         let a = app();

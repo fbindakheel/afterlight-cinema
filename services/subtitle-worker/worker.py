@@ -88,6 +88,12 @@ def uncovered(speech, cues, least=1.5):
     return out
 
 
+def is_noise(cue):
+    """Words the model itself does not believe, or more text than anyone could say in the time."""
+    rushed = cue["end"] - cue["start"] < len(cue["text"]) / 60
+    return cue["confidence"] < 0.1 or (rushed and cue["confidence"] < 0.5)
+
+
 def cues_from(s):
     """Cuts one recognized segment at sentence ends and pauses, so cues follow speech."""
     out, cur = [], []
@@ -131,6 +137,8 @@ def transcribe(r):
 
         def send(s, offset=0.0):
             for cue in cues_from(s):
+                if is_noise(cue):
+                    continue  # left uncovered, so real speech underneath gets a second look
                 covered.append((cue["start"] + offset, cue["end"] + offset))
                 emit("segment", **{**cue, "start": cue["start"] + offset, "end": cue["end"] + offset})
         for s in segs:

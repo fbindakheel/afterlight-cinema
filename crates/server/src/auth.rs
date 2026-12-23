@@ -12,6 +12,7 @@ pub fn hash_password(p: &str) -> String {
 pub fn check_password(p: &str, stored: &str) -> bool {
     PasswordHash::new(stored).map(|h| Argon2::default().verify_password(p.as_bytes(), &h).is_ok()).unwrap_or(false)
 }
+pub fn signing_key() -> SigningKey { let mut b = [0u8; 32]; OsRng.fill_bytes(&mut b); SigningKey::from_bytes(&b) }
 pub fn random_token() -> String { let mut b = [0u8; 32]; OsRng.fill_bytes(&mut b); B64.encode(b) }
 pub fn random_id() -> String { let mut b = [0u8; 12]; OsRng.fill_bytes(&mut b); B64.encode(b) }
 pub fn token_hash(t: &str) -> Vec<u8> { Sha256::digest(t.as_bytes()).to_vec() }
@@ -61,11 +62,11 @@ mod tests {
     use super::*;
     #[test]
     fn tickets() {
-        let k = SigningKey::generate(&mut OsRng);
+        let k = signing_key();
         let t = sign_ticket(&k, &Ticket { hash: "h".into(), user: "u".into(), exp: 100 });
         assert!(verify_ticket(&public_key(&k), &t, 50).is_some());
         assert!(verify_ticket(&public_key(&k), &t, 101).is_none(), "expired");
-        assert!(verify_ticket(&public_key(&SigningKey::generate(&mut OsRng)), &t, 50).is_none(), "wrong key");
+        assert!(verify_ticket(&public_key(&signing_key()), &t, 50).is_none(), "wrong key");
         let forged = format!("{}.{}", B64.encode(br#"{"hash":"x","user":"u","exp":100}"#), t.split_once('.').unwrap().1);
         assert!(verify_ticket(&public_key(&k), &forged, 50).is_none(), "tampered");
     }

@@ -236,6 +236,16 @@ async fn careless_translator(calls: Arc<std::sync::atomic::AtomicU32>) -> String
     a
 }
 
+/// Share of the spoken words found in order (longest common subsequence). The recording says this twice.
+fn word_recall(got: &str) -> f64 {
+    const SAID: &str = "after early nightfall the yellow lamps would light up here and there the squalid quarter of the brothels god as a direct consequence of the sin which man thus punished had given her a lovely child whose place was on that same dishonored bosom to connect her parent forever with the race and descent of mortals and to be finally a blessed soul in heaven yet these thoughts affected hester prynne less with hope than apprehension";
+    let w = |s: &str| s.split(|c: char| !c.is_alphabetic()).filter(|x| !x.is_empty()).map(|x| x.replace("honoured", "honored")).collect::<Vec<_>>();
+    let (a, b) = (w(&format!("{SAID} {SAID}")), w(got));
+    let mut row = vec![0u32; b.len() + 1];
+    for x in &a { let mut diag = 0; for j in 0..b.len() { let up = row[j + 1]; row[j + 1] = if *x == b[j] { diag + 1 } else { up.max(row[j]) }; diag = up; } }
+    row[b.len()] as f64 / a.len() as f64
+}
+
 /// Speech → recognition → validation → Arabic. Needs a real CTranslate2 Whisper model and recorded
 /// speech: AFTERLIGHT_TEST_WHISPER=<model dir> AFTERLIGHT_TEST_SPEECH=<wav>. Skipped without them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -263,7 +273,9 @@ async fn speech_becomes_english_and_arabic_subtitles() {
     let cues = |id: String| { let e = e.clone(); async move { serde_json::from_value::<Vec<afterlight_engine::subs::Cue>>(go(&e, "subs.cues", json!({"id": id})).await["cues"].clone()).unwrap() } };
     let (ec, ac) = (cues(en.id.clone()).await, cues(ar.id).await);
     let text = ec.iter().map(|c| c.text.to_lowercase()).collect::<Vec<_>>().join(" ").replace('\n', " ");
-    assert!(text.contains("yellow lamps") && text.contains("sin which man thus punished"), "{text}");
+    let recall = word_recall(&text);
+    println!("BENCH word recall with the tiny model: {:.0}%", recall * 100.0);
+    assert!(recall > 0.7, "{recall:.2}: {text}");
     assert_eq!(ec.len(), ac.len(), "every line was translated despite omissions");
     assert!(ac.iter().all(|c| c.text.ends_with('؟') && c.text.contains('،')), "{ac:?}");
     assert!(ec.iter().zip(&ac).all(|(a, b)| (a.start - b.start).abs() < 0.01), "timing is preserved");

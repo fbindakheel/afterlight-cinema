@@ -167,7 +167,7 @@ pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
     let (tls, fingerprint) = identity(dir, "server")?;
     let key = match dir.map(|d| d.join("ticket.key")) {
         Some(p) if p.exists() => SigningKey::from_bytes(&std::fs::read(&p)?.try_into().map_err(|_| anyhow::anyhow!("ticket.key is damaged"))?),
-        p => { let k = SigningKey::generate(&mut rand::rngs::OsRng); if let Some(p) = p { write_private(&p, &k.to_bytes())?; } k }
+        p => { let k = auth::signing_key(); if let Some(p) = p { write_private(&p, &k.to_bytes())?; } k }
     };
     let app: App = Arc::new(Inner { db: Mutex::new(db::open(dir.map(|d| d.join("server.db")).as_deref())?), live: Default::default(), limiter: Default::default(), key, setup_code: auth::invite_code() });
     let router = Router::new()
