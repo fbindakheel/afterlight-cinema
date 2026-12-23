@@ -62,9 +62,9 @@ export function PlayerView({ room, media }: { room: Room; media: Media[] }) {
   // The page goes transparent only once the film's window is behind it, and that window leaves only once
   // the page is solid again, so neither the desktop nor the film is ever seen where it shouldn't be.
   useEffect(() => {
-    let on = true; const root = document.documentElement; void setFullscreen(full);
-    void playerView(true).then(() => { if (on) root.dataset.watching = ""; });
-    return () => { on = false; delete root.dataset.watching; requestAnimationFrame(() => requestAnimationFrame(() => { if (!useApp.getState().watching) void playerView(false); })); };
+    let on = true; const html = document.documentElement; void setFullscreen(full);
+    void playerView(true).then(() => { if (on) html.dataset.watching = ""; });
+    return () => { on = false; delete html.dataset.watching; requestAnimationFrame(() => requestAnimationFrame(() => { if (!useApp.getState().watching) void playerView(false); })); };
   }, []); // eslint-disable-line
   const toggleFull = () => { void setFullscreen(!full); setFull(!full); };
   const exit = () => { if (full) { void setFullscreen(false); setFull(false); } useApp.setState({ watching: false }); };
