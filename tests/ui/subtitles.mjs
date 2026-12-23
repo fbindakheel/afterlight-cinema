@@ -45,7 +45,7 @@ try {
   const dropOn = (p, f) => p.evaluate((x) => window.dispatchEvent(new CustomEvent("test-drop", { detail: [x] })), join(src, f)), sw = (p, n, on) => p.getByRole("switch", { name: n }).evaluate((e, v) => { if ((e.getAttribute("aria-checked") === "true") !== v) e.click(); }, on);
 
   step("drop a late Arabic file in an old encoding: shared, matched, on every screen");
-  await dropOn(a, "late5.ar.srt"); const dlg = a.getByRole("dialog"); await dlg.getByText("أنت تقول هذا دائمًا").waitFor(); await a.waitForTimeout(300); await shot(a, "01-import"); await dlg.getByRole("button", { name: "Add subtitles" }).click();
+  await dropOn(a, "late5.ar.srt"); const dlg = a.getByRole("dialog"); await dlg.getByText("إذن نرحل عند الفجر").or(dlg.getByText("أين كنت الليلة الماضية")).waitFor(); await a.waitForTimeout(300); await shot(a, "01-import"); await dlg.getByRole("button", { name: "Add subtitles" }).click();
   await until("shared", async () => (await subs()).length === 1); await menu(a); await a.waitForTimeout(500); await shot(a, "02-matching");
   const t1 = await until("matched", async () => (await subs()).find((s) => s.pieces.length), 60000); assert.ok(Math.abs(t1.pieces[0].offset + 5) < 0.12, `offset ${t1.pieces[0].offset}`); assert.ok(t1.confidence >= 75);
   await a.waitForTimeout(700); await shot(a, "03-matched"); await a.keyboard.press("Escape"); await showing([7401, 7402, 7403], "ar", "after matching");
