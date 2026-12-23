@@ -6,3 +6,26 @@ apps/desktop/src-tauri/lib/
 apps/desktop/src-tauri/gen/schemas/
 release/
 __pycache__/
+# Never commit: secrets, databases, private media, subtitles, logs, models
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.db
+*.db-*
+*.sqlite*
+*.mkv
+*.mp4
+*.webm
+*.avi
+*.srt
+*.ass
+*.vtt
+!tests/fixtures/**
+*.gguf
+*.safetensors
+model.bin
+shots/
+.DS_Store

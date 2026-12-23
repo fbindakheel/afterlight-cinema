@@ -1,0 +1,52 @@
+name: Windows build
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths: ["apps/**", "crates/**", "Cargo.*", "tests/windows_app.mjs", "scripts/**", ".github/workflows/windows.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: apps/desktop/package-lock.json }
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch bundled runtime (checksums verified)
+        run: bash scripts/fetch-runtime.sh
+      - name: Build installer
+        working-directory: apps/desktop
+        run: npm ci && npx tauri build --bundles nsis
+      - name: Collect files
+        run: bash scripts/package.sh
+      - name: Install it and watch a film on the real screen
+        run: |
+          powershell -NoProfile -Command "Set-DisplayResolution -Width 1920 -Height 1080 -Force" || true
+          powershell -NoProfile -Command "Start-Process -Wait -FilePath (Get-ChildItem release/*-setup.exe).FullName -ArgumentList '/S'"
+          node tests/windows_app.mjs "$(cygpath -m "$LOCALAPPDATA")/Afterlight Cinema/afterlight-cinema.exe" shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-check, path: shots, retention-days: 7, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v4
+        with: { name: release, path: release, retention-days: 3 }
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: release, path: release }
+      - run: cd release && sha256sum -c SHA256SUMS.txt
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "Afterlight Cinema $GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
