@@ -5,7 +5,7 @@
 - **The film showing behind the app.** Fixed from a user's recording, and an automated test on Windows proves the film's window is hidden outside the player. The fault never appeared on that test machine, so the user's PC has to confirm it.
 - **GPU overlays** such as NVIDIA's, 4K films, HDR, hardware decoding, long sessions, real microphones and CUDA.
 - **TMDB's live service.** Tested against a stand-in with the same answers. Kitsu is checked live.
-- **Gemma 4.** Its automated translation ran out of time on a machine without a GPU. Hy-MT2 finished.
+- **Gemma 4 without a graphics card.** The owner confirmed it works on their PC. On a test machine without a GPU it ran out of time; use Hy-MT2 or MADLAD there.
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
 
 ## Missing from the brief

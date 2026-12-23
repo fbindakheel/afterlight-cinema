@@ -20,6 +20,6 @@ One person picks *Host from this PC*, creates a room and sends the invitation li
 ## Known limits
 - Tested with several copies of the app on one machine and on a real Windows screen, **not** yet between PCs in different homes.
 - The film showing behind the app was fixed from a user's recording. It never appeared on the test machine, so confirmation from that PC is still needed.
-- TMDB was tested against a stand-in, not the live service. Gemma 4 has not finished a translation in our tests; Hy-MT2 has.
+- TMDB was tested against a stand-in, not the live service. Gemma 4 works on the owner's PC but is too slow without a graphics card.
 - Subtitle matching was measured on films assembled from recorded speech, not on commercial films.
 - No automatic updates. HDR, hardware decoding and real microphones have not been checked by us.

@@ -11,7 +11,7 @@
 | 4 | Friends join from separate Windows computers | Verified between isolated instances on one machine, incl. added delay. **Not yet** on separate PCs |
 | 5 | Drag a video in | Sharing files and folders verified. **Not yet**: the native drag gesture |
 | 6 | Identify media properties | Verified |
-| 7 | Find, extract or generate Arabic and English | Extraction, import, matching and sharing verified. Generation verified with Whisper *Tiny*; Hy-MT2 with sample lines. **Not yet**: Large V3 Turbo, Gemma 4, CUDA |
+| 7 | Find, extract or generate Arabic and English | Extraction, import, matching and sharing verified. Generation verified with Whisper *Tiny*; Hy-MT2 with sample lines; Gemma 4 by the owner on their PC. **Not yet**: Large V3 Turbo, CUDA |
 | 8 | Download the original | Verified, byte-identical |
 | 9 | Stream | Verified, direct and relayed |
 | 10 | Ready check | Verified |

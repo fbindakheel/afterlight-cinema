@@ -52,7 +52,7 @@ The host's PC has to be on while you use the rooms. Friends outside your home ne
 
 | Model | Suits | State |
 |---|---|---|
-| Gemma 4 12B | 12 GB of GPU memory or more | Selectable. Not yet confirmed to finish in our tests |
+| Gemma 4 12B | 12 GB of GPU memory or more | Confirmed working by the owner on Windows 11. Too slow without a graphics card |
 | Hy-MT2 7B | 8 GB | Translated sample lines in an automated test |
 | MADLAD-400 3B | No strong GPU | Plainer, line by line |
 
