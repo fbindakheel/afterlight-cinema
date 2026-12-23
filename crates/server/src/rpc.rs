@@ -234,7 +234,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
     match method {
         "logout" => { #[derive(Deserialize)] struct A { token: String } let a: A = de(v)?; app.db.lock().execute("DELETE FROM sessions WHERE hash=? AND user=?", params![auth::token_hash(&a.token), me])?; ok() }
         "me" => js(user(app, &app.db.lock(), me)?),
-        "server.info" => js(json!({"ticket_key": auth::public_key(&app.key), "version": env!("CARGO_PKG_VERSION")})),
+        "server.info" => js(json!({"name": app.db.lock().query_row("SELECT display_name FROM users ORDER BY created LIMIT 1", [], |r| r.get::<_, String>(0))?, "ticket_key": auth::public_key(&app.key), "version": env!("CARGO_PKG_VERSION")})),
         "profile.update" => {
             #[derive(Deserialize)] struct A { display_name: String, status: String, avatar: Option<String> }
             let a: A = de(v)?;

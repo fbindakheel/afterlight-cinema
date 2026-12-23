@@ -1,0 +1,20 @@
+export type { Media } from "../../../../packages/shared-types/Media";
+export type { MediaInfo } from "../../../../packages/shared-types/MediaInfo";
+export type { Member } from "../../../../packages/shared-types/Member";
+export type { Message } from "../../../../packages/shared-types/Message";
+export type { Party } from "../../../../packages/shared-types/Party";
+export type { Perms } from "../../../../packages/shared-types/Perms";
+export type { Playback } from "../../../../packages/shared-types/Playback";
+export type { Ready } from "../../../../packages/shared-types/Ready";
+export type { Role } from "../../../../packages/shared-types/Role";
+export type { Room } from "../../../../packages/shared-types/Room";
+export type { RoomSummary } from "../../../../packages/shared-types/RoomSummary";
+export type { SubMeta } from "../../../../packages/shared-types/SubMeta";
+export type { User } from "../../../../packages/shared-types/User";
+export type { WatchItem } from "../../../../packages/shared-types/WatchItem";
+export interface HistoryItem { media: string; room: string; room_name: string; title: string; season: number | null; episode: number | null; duration: number; seconds: number; together: number; position: number; completed: boolean; last: number; first: number }
+export interface Transfer { hash: string; media: string; title: string; name: string; size: number; done: number; speed: number; eta: number | null; status: "queued" | "active" | "waiting" | "paused" | "verifying" | "done" | "failed"; error: string | null; route: string; rejected: number; kind: "stream" | "download"; dest: string }
+export interface Share { id: string; room: string; name: string; stage: string; progress: number; error?: string }
+export interface Conn { current: { fp: string; name: string; user: string; username: string; own: boolean; up: boolean; rtt: number | null } | null; hosts: { fp: string; name: string; username: string; own: boolean }[] }
+export interface Track { id: number; type: "video" | "audio" | "sub"; lang: string | null; title: string | null; codec: string | null; channels: string | null; selected: boolean; external: boolean }
+export interface Cue { start: number; end: number; text: string; flag: string | null }

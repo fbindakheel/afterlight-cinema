@@ -1,0 +1,72 @@
+import type { Message, Playback, Ready } from "./types";
+/** Talks to the Rust engine: over Tauri IPC in the app, over the loopback test bridge in a browser. */
+export const native = "__TAURI_INTERNALS__" in window;
+
+export type EngineEvent =
+  | { t: "changed"; room?: string; part: string }
+  | { t: "message"; room: string; message: Message }
+  | { t: "unsend"; room: string; id: string }
+  | { t: "playback"; room: string; playback: Playback }
+  | { t: "ready"; room: string; user: string; state: Ready; progress: number }
+  | { t: "typing"; room: string; user: string }
+  | { t: "voice"; room: string; user: string; on: boolean; muted: boolean; deafened: boolean }
+  | { t: "signal"; room: string; from: string; data: { sdp?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit } }
+  | { t: "react"; room: string; user: string; kind: string }
+  | { t: "roulette"; room: string; by: string; id: string; title: string }
+  | { t: "subjob"; job: SubJob }
+  | ({ t: "player" } & PlayerTick)
+  | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" }
+  | { t: "link"; up: boolean } | { t: "host"; error?: string };
+export interface PlayerTick {
+  media: string | null; position?: number | null; duration?: number | null; paused?: boolean; ready?: boolean; buffering?: boolean; cached?: number | null; drift?: number;
+  detached?: boolean; error?: string | null; volume?: number; muted?: boolean; speed?: number; hwdec?: string | null; stream?: number | null; at?: number;
+}
+export interface SubJob { media: string; title: string; stage: string; progress: number | null; eta: number | null; model?: string; language?: string; device?: string | null; error?: string | null; note?: string; tracks: { lang: string; origin: string }[]; report?: { issues: string[]; flagged: number } }
+
+export async function rpc<T = unknown>(method: string, params: unknown = {}): Promise<T> {
+  if (native) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    try { return await invoke<T>("rpc", { method, params }); } catch (e) { throw new Error(String(e)); }
+  }
+  const r = await fetch(`/rpc/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(params) });
+  const v = await r.json();
+  if (!r.ok) throw new Error(v.error);
+  return v as T;
+}
+/** Calls the room host. */
+export const api = <T = unknown>(method: string, params: unknown = {}) => rpc<T>("api", { method, params });
+
+const subs = new Set<(e: EngineEvent) => void>();
+let started = false;
+export function onEvent(f: (e: EngineEvent) => void): () => void {
+  subs.add(f);
+  if (!started) {
+    started = true;
+    const fan = (e: EngineEvent) => subs.forEach((s) => s(e));
+    if (native) void import("@tauri-apps/api/event").then(({ listen }) => listen<EngineEvent>("ev", (e) => fan(e.payload)));
+    else if ("EventSource" in window) new EventSource("/events").onmessage = (m) => fan(JSON.parse(m.data as string) as EngineEvent);
+  }
+  return () => { subs.delete(f); };
+}
+export async function pickFiles(opts: { folder?: boolean; subtitles?: boolean } = {}): Promise<string[]> {
+  if (!native) { const p = window.prompt("File path (test bridge)"); return p ? [p] : []; }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const r = await open({ multiple: !opts.subtitles, directory: opts.folder, filters: opts.subtitles ? [{ name: "Subtitles", extensions: ["srt", "ass", "ssa", "vtt", "sub"] }] : undefined });
+  return r === null ? [] : Array.isArray(r) ? r : [r];
+}
+export async function onDrop(over: (on: boolean) => void, drop: (paths: string[]) => void): Promise<() => void> {
+  if (!native) return () => {};
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  return getCurrentWebview().onDragDropEvent((e) => {
+    if (e.payload.type === "enter") over(true);
+    else if (e.payload.type === "leave") over(false);
+    else if (e.payload.type === "drop") { over(false); drop(e.payload.paths); }
+  });
+}
+export async function setFullscreen(on: boolean) {
+  if (!native) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().setFullscreen(on);
+}
+/** Shows a file in Explorer. It never opens or runs the file. */
+export async function reveal(path: string) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("reveal", { path }); } }

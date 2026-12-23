@@ -116,6 +116,7 @@ impl Engine {
         let s = net::post(&http, &addr, None, method, &body).await?;
         let token = s["token"].as_str().unwrap_or_default().to_string();
         let info = net::post(&http, &addr, Some(&token), "server.info", &json!({})).await?;
+        let name = if own { name } else { info["name"].as_str().map_or(name, |n| format!("{n}'s cinema")) };
         let h = Host { fp, name, addrs, username: body["username"].as_str().unwrap_or("").into(), user: s["user"].as_str().unwrap_or("").into(), ticket_key: info["ticket_key"].as_str().unwrap_or("").into(), own };
         self.store.set_secret(&h.fp, Some(&token)).context("Couldn't save your sign-in securely.")?;
         self.store.save_host(&h)?;

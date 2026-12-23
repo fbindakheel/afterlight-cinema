@@ -1,0 +1,110 @@
+import { create } from "zustand";
+import { QueryClient, useQuery } from "@tanstack/react-query";
+import { api, onEvent, rpc, type PlayerTick, type SubJob } from "./bridge";
+import type { Conn, HistoryItem, Media, Message, Party, Room, RoomSummary, Share, Track, Transfer, User, WatchItem } from "./types";
+
+export type Page = { p: "home" } | { p: "rooms" } | { p: "room"; id: string } | { p: "downloads" } | { p: "history" } | { p: "watchlist" } | { p: "friends" } | { p: "settings"; tab?: string };
+export interface SubStyle { font: string; size: number; color: string; outline: number; background: number }
+export interface Prefs {
+  theme: "oled" | "charcoal"; accent: "violet" | "indigo" | "blue" | "ember"; reduced: boolean; sidebar: boolean; compact: boolean;
+  subs: "ar" | "en" | "ar+en" | "off" | "original"; audioLang: string; subStyle: SubStyle; subStyle2: SubStyle; subMargin: number; subLine: number; reactions: boolean; volume: number;
+  mic: string; speaker: string; ptt: boolean; pttKey: string; noise: boolean; echo: boolean; gain: boolean; vad: number; stun: string; turn: string; turnUser: string; turnPass: string;
+  duck: boolean; duckTo: number; duckAttack: number; duckRelease: number; duckMin: number; keys: Record<string, string>;
+}
+export const defaultKeys: Record<string, string> = { "Play or pause": "Space", "Back 10 seconds": "ArrowLeft", "Forward 10 seconds": "ArrowRight", "Volume up": "ArrowUp", "Volume down": "ArrowDown", "Fullscreen": "KeyF", "Mute": "KeyM", "Next in queue": "KeyN", "Side panel": "KeyC", "Subtitles on or off": "KeyS", "Cinema mode": "KeyH", "Previous frame": "Comma", "Next frame": "Period", "Screenshot": "KeyP" };
+export const defaults: Prefs = {
+  theme: "oled", accent: "violet", reduced: false, sidebar: true, compact: false, subs: "ar", audioLang: "", subMargin: 48, subLine: 0, reactions: true, volume: 100,
+  subStyle: { font: "Segoe UI", size: 48, color: "#FFFFFF", outline: 2.4, background: 0 }, subStyle2: { font: "Segoe UI", size: 38, color: "#F3D58A", outline: 2, background: 0 },
+  mic: "", speaker: "", ptt: false, pttKey: "KeyV", noise: true, echo: true, gain: true, vad: 12, stun: "stun:stun.cloudflare.com:3478", turn: "", turnUser: "", turnPass: "", duck: true, duckTo: 45, duckAttack: 120, duckRelease: 700, duckMin: 150, keys: defaultKeys,
+};
+interface Toast { id: number; text: string; bad: boolean }
+interface S {
+  page: Page; prefs: Prefs; up: boolean; player: PlayerTick; watching: boolean; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
+  go: (page: Page) => void; setPrefs: (p: Partial<Prefs>) => void; toast: (text: string, bad?: boolean) => void;
+}
+let n = 0, saver: ReturnType<typeof setTimeout> | undefined;
+export const useApp = create<S>((set, get) => ({
+  page: { p: "home" }, prefs: defaults, up: false, player: { media: null }, watching: false, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
+  go: (page) => set({ page, watching: false }),
+  setPrefs: (p) => { const prefs = { ...get().prefs, ...p }; set({ prefs }); clearTimeout(saver); saver = setTimeout(() => void rpc("settings.set", { ui: prefs }), 300); },
+  toast: (text, bad = false) => { const id = ++n; set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, bad }] })); setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), bad ? 7000 : 3500); },
+}));
+export const toast = (t: string, bad?: boolean) => useApp.getState().toast(t, bad);
+/** Runs an action and reports failure in the engine's own plain words. */
+export async function act<T>(f: () => Promise<T>, done?: string): Promise<T | undefined> { try { const r = await f(); if (done) toast(done); return r; } catch (e) { toast((e as Error).message, true); return undefined; } }
+
+export const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000, retry: false, refetchOnWindowFocus: false } } });
+const on = () => useApp.getState().up;
+export const useConn = () => useQuery({ queryKey: ["conn"], queryFn: () => rpc<Conn>("conn.status") });
+export const useMe = () => { const { data } = useConn(); return data?.current?.user ?? ""; };
+const useApi = <T,>(key: unknown[], method: string, params: unknown = {}, enabled = true) => { useApp((s) => s.up); return useQuery({ queryKey: key, queryFn: () => api<T>(method, params), enabled: enabled && on() }); };
+export const useRooms = () => useApi<RoomSummary[]>(["rooms"], "room.list");
+export const useRoom = (id: string) => useApi<Room>(["room", id], "room.get", { room: id }, !!id);
+export const useMedia = (room: string) => useApi<Media[]>(["media", room], "media.list", { room }, !!room);
+export const useOne = (id: string | null | undefined) => useApi<Media>(["one", id], "media.get", { id }, !!id);
+export const useRecent = () => useApi<Media[]>(["recent"], "media.recent");
+export const useHistory = () => useApi<HistoryItem[]>(["history"], "history.list");
+export const useParties = () => useApi<Party[]>(["parties"], "party.list");
+export const useWatchlist = (room: string) => useApi<WatchItem[]>(["watchlist", room], "watch.list", { room }, !!room);
+export const useFriends = () => useApi<{ user: User; rooms: { id: string; name: string }[]; room: string | null; watching: string | null }[]>(["friends"], "friends");
+export const useThumb = (id: string | null | undefined) => useQuery({ queryKey: ["thumb", id], queryFn: () => api<string | null>("media.thumb", { id }), enabled: !!id && on(), staleTime: Infinity, gcTime: 10 * 60_000 });
+export const useDownloads = () => useQuery({ queryKey: ["dl"], queryFn: () => rpc<{ items: Transfer[]; dir: string; free: number | null }>("dl.list") });
+export const useLocal = () => useQuery({ queryKey: ["local"], queryFn: async () => new Map((await rpc<{ hash: string; path: string; origin: string; serve: boolean }[]>("local.files")).map((f) => [f.hash, f])) });
+export const useShares = () => useQuery({ queryKey: ["shares"], queryFn: () => rpc<Share[]>("share.list") });
+export const useTracks = () => useQuery({ queryKey: ["tracks"], queryFn: () => rpc<{ tracks: Track[]; chapters: { title: string | null; time: number }[] }>("player.tracks") });
+export const messagesKey = (room: string) => ["chat", room];
+
+/** Applies a live event. A refetch already in flight may predate it and would overwrite it, so restart that. */
+function patch<T>(key: unknown[], f: (v: T) => T) {
+  qc.setQueryData<T>(key, (v) => (v === undefined ? v : f(v)));
+  if (qc.isFetching({ queryKey: key, exact: true })) void qc.invalidateQueries({ queryKey: key, exact: true });
+}
+let dlTimer = 0;
+export function startEvents() {
+  const inv = (...k: unknown[]) => void qc.invalidateQueries({ queryKey: k });
+  return onEvent((e) => {
+    const set = useApp.setState;
+    switch (e.t) {
+      case "link": set({ up: e.up }); inv("conn"); if (e.up) void qc.invalidateQueries(); break;
+      case "conn": qc.removeQueries({ predicate: (q) => !["conn", "settings", "dl", "local"].includes(String(q.queryKey[0])) }); inv("conn"); set({ watching: false, page: { p: "home" } }); break;
+      case "changed": {
+        if (e.part === "all") { void qc.invalidateQueries(); break; }
+        if (e.part === "deleted") { const p = useApp.getState().page; if (p.p === "room" && p.id === e.room) set({ page: { p: "rooms" }, watching: false }); inv("rooms"); break; }
+        if (e.part === "members" || e.part === "room") { inv("room", e.room); inv("rooms"); inv("friends"); }
+        if (e.part === "media") { inv("media", e.room); inv("one"); inv("recent"); }
+        if (e.part === "watchlist") inv("watchlist", e.room);
+        if (e.part === "parties") inv("parties");
+        break;
+      }
+      case "playback": {
+        patch<Room>(["room", e.room], (r) => ({ ...r, playback: e.playback })); inv("rooms");
+        const p = useApp.getState().page;
+        // The room started something new: bring everyone who is in it to the screen.
+        if (p.p === "room" && p.id === e.room) { const cur = useApp.getState().player.media; if (e.playback.media && e.playback.media !== cur) set({ watching: true }); if (!e.playback.media) set({ watching: false }); }
+        break;
+      }
+      case "ready": patch<Room>(["room", e.room], (r) => ({ ...r, members: r.members.map((m) => (m.user.id === e.user ? { ...m, ready: e.state, progress: e.progress } : m)) })); break;
+      case "voice": patch<Room>(["room", e.room], (r) => ({ ...r, members: r.members.map((m) => (m.user.id === e.user ? { ...m, in_voice: e.on, muted: e.muted, deafened: e.deafened } : m)) })); break;
+      case "message": {
+        patch<Message[]>(messagesKey(e.room), (l) => (l.some((m) => m.id === e.message.id) ? l.map((m) => (m.id === e.message.id ? e.message : m)) : [...l, e.message]));
+        set((s) => { const t = { ...s.typing }; delete t[`${e.room}:${e.message.author.id}`]; return { typing: t }; });
+        inv("rooms"); break;
+      }
+      case "unsend": patch<Message[]>(messagesKey(e.room), (l) => l.filter((m) => m.id !== e.id)); break;
+      case "typing": set((s) => ({ typing: { ...s.typing, [`${e.room}:${e.user}`]: Date.now() } })); break;
+      case "react": if (useApp.getState().prefs.reactions) { const id = ++n; set((s) => ({ floats: [...s.floats.slice(-12), { id, kind: e.kind, x: 70 + Math.random() * 24 }] })); setTimeout(() => set((s) => ({ floats: s.floats.filter((f) => f.id !== id) })), 3300); } break;
+      case "roulette": toast(`Tonight's pick: ${e.title}`); break;
+      case "subjob": set((s) => ({ jobs: { ...s.jobs, [e.job.media]: e.job } })); break;
+      case "player": set({ player: e }); if (!e.media) inv("tracks"); break;
+      case "tracks": case "player.media": inv("tracks"); break;
+      // Progress can tick several times a second; refetch at most every 400 ms.
+      case "transfers": if (!dlTimer) dlTimer = window.setTimeout(() => { dlTimer = 0; inv("dl"); inv("local"); }, 400); break;
+      case "shares": inv("shares"); inv("local"); break;
+      case "ai": inv("ai"); break;
+      case "settings": inv("settings"); break;
+      case "host": inv("host"); if (e.error) toast(e.error, true); break;
+    }
+  });
+}
+export const play = (action: string, args: Record<string, unknown> = {}) => act(() => rpc("play", { action, args }));
+export const playerSet = (key: string, value: unknown) => act(() => rpc("player.set", { key, value }));

@@ -1,0 +1,51 @@
+import { useState } from "react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
+import { rpc } from "../lib/bridge";
+import { act, qc, useApp, useConn } from "../lib/state";
+import { Button, Dialog, Field, Input, cx } from "../components/ui";
+
+export function Mark({ size = 26 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden><defs><linearGradient id="mk" x1="0" x2="1"><stop stopColor="var(--glow)" stopOpacity="0" /><stop offset=".5" stopColor="var(--glow)" /><stop offset="1" stopColor="var(--glow)" stopOpacity="0" /></linearGradient></defs><path d="M7 20.5a9 9 0 0 1 18 0" fill="none" stroke="var(--glow)" strokeWidth="2.6" strokeLinecap="round" /><path d="M12 20.5a4 4 0 0 1 8 0Z" fill="var(--glow)" /><rect x="1" y="24" width="30" height="2" fill="url(#mk)" /></svg>;
+}
+function Account({ existing, submit, busy, button }: { existing?: boolean; submit: (v: { username: string; display_name: string; password: string }) => void; busy: boolean; button: string }) {
+  const [display_name, setD] = useState(""), [username, setU] = useState(""), [password, setP] = useState("");
+  return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); submit({ username, display_name, password }); }}>
+    {!existing && <Field label="Your name"><Input autoFocus required maxLength={40} value={display_name} onChange={(e) => setD(e.target.value)} placeholder="What friends see" /></Field>}
+    <Field label="Username"><Input required autoFocus={existing} minLength={3} maxLength={24} pattern="[A-Za-z0-9_.\-]+" value={username} onChange={(e) => setU(e.target.value)} dir="ltr" /></Field>
+    <Field label="Password" hint={existing ? undefined : "At least 8 characters. It's stored only on the host's computer, as a one-way hash."}><Input required type="password" minLength={8} value={password} onChange={(e) => setP(e.target.value)} dir="ltr" /></Field>
+    <Button type="submit" tone="solid" size="lg" className="w-full" disabled={busy}>{busy ? "One moment" : button}</Button></form>;
+}
+/** Handles links for new hosts, known hosts and rooms with a password, in one place. */
+export function JoinFlow({ onDone }: { onDone: () => void }) {
+  const [link, setLink] = useState(""), [step, setStep] = useState<"link" | "account" | "password">("link"), [existing, setEx] = useState(false), [pw, setPw] = useState(""), [busy, setBusy] = useState(false);
+  const [acc, setAcc] = useState<object>({});
+  const go = async (extra: object = {}) => {
+    setBusy(true); setAcc(extra);
+    try {
+      const r = await rpc<{ needs?: string; id?: string }>("conn.join", { link, existing, room_password: pw || null, ...extra });
+      if (r.needs === "account") setStep("account"); else { await qc.invalidateQueries(); onDone(); if (r.id) useApp.getState().go({ p: "room", id: r.id }); }
+    } catch (e) { const m = (e as Error).message; if (m.includes("needs a password")) setStep("password"); else useApp.getState().toast(m, true); } finally { setBusy(false); }
+  };
+  if (step === "account") return <><p className="mb-5 text-sm text-soft">{existing ? "Sign in with the account you already have on this host." : "This is your first time on this host, so create an account there."}</p><Account key={String(existing)} existing={existing} busy={busy} button={existing ? "Sign in and join" : "Create account and join"} submit={(v) => void go(v)} /><button className="mt-4 text-sm text-soft hover:text-ink" onClick={() => setEx(!existing)}>{existing ? "I need a new account" : "I already have an account here"}</button></>;
+  if (step === "password") return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void go(acc); }}><Field label="Room password"><Input autoFocus type="password" value={pw} onChange={(e) => setPw(e.target.value)} dir="ltr" /></Field><Button type="submit" tone="solid" size="lg" className="w-full" disabled={busy || !pw}>Join room</Button></form>;
+  return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void go(); }}><Field label="Invitation link or room code" hint="Codes work once you've joined that host before."><Input autoFocus value={link} onChange={(e) => setLink(e.target.value)} placeholder="afterlight://join/…" dir="ltr" /></Field><Button type="submit" tone="solid" size="lg" className="w-full" disabled={busy || !link.trim()}>{busy ? "Finding the host" : "Continue"}</Button></form>;
+}
+export function JoinDialog({ open, onClose }: { open: boolean; onClose: () => void }) { return <Dialog open={open} onClose={onClose} title="Join a room">{open && <JoinFlow onDone={onClose} />}</Dialog>; }
+
+export function Onboarding() {
+  const [mode, setMode] = useState<"" | "host" | "join" | "back">(""), [busy, setBusy] = useState(false);
+  const { data } = useConn();
+  const [fp, setFp] = useState("");
+  const hosts = data?.hosts ?? [];
+  const choice = (id: "host" | "join", t: string, n: string) => <button key={id} onClick={() => setMode(id)} className="group flex w-full items-center gap-5 border-t border-line py-5 text-left last:border-b"><span className="flex-1"><span className="block text-lg font-medium">{t}</span><span className="mt-1 block max-w-[46ch] text-sm text-soft">{n}</span></span><ArrowRight size={20} className="text-faint transition-transform duration-150 group-hover:translate-x-1 group-hover:text-glow" /></button>;
+  return <div className="lit grid h-full place-items-center overflow-y-auto bg-ground p-8"><div className="z-10 w-full max-w-[460px]">
+    <div className="mb-9 flex items-center gap-3"><Mark size={34} /><span className="text-lg font-semibold tracking-tight">Afterlight Cinema</span></div>
+    {mode === "" && <div className="pop"><h1 className="mb-7 text-3xl leading-tight font-semibold tracking-tight text-balance">Movie night, in your own private room.</h1>
+      {choice("host", "Host from this PC", "Your computer keeps the rooms, for free. Friends can join while Afterlight is open here.")}{choice("join", "Join a friend", "Paste the invitation link they sent you.")}
+      {hosts.length > 0 && <button className="mt-6 text-sm text-soft hover:text-ink" onClick={() => { setFp(hosts[0]!.fp); setMode("back"); }}>Sign back in to a host</button>}</div>}
+    {mode !== "" && <div className="pop"><button onClick={() => setMode("")} className="mb-5 inline-flex items-center gap-1.5 text-sm text-soft hover:text-ink"><ArrowLeft size={15} />Back</button>
+      {mode === "host" && <><h1 className="mb-5 text-2xl font-semibold tracking-tight">Set up your account</h1><Account busy={busy} button="Start hosting" submit={async (v) => { setBusy(true); await act(() => rpc("conn.host", v)); setBusy(false); }} /><p className="mt-4 text-xs text-faint">Windows may ask whether to allow Afterlight on your network. Allow it on private networks so friends can connect.</p></>}
+      {mode === "join" && <><h1 className="mb-5 text-2xl font-semibold tracking-tight">Join a friend</h1><JoinFlow onDone={() => {}} /></>}
+      {mode === "back" && <><h1 className="mb-5 text-2xl font-semibold tracking-tight">Welcome back</h1><div className="mb-5 space-y-1">{hosts.map((h) => <button key={h.fp} onClick={() => setFp(h.fp)} className={cx("flex w-full justify-between rounded-md px-3 py-2.5 text-sm", fp === h.fp ? "bg-white/12" : "text-soft hover:bg-white/6")}><span dir="auto">{h.name}</span><span className="text-faint">{h.username}</span></button>)}</div><Account key={fp} existing busy={busy} button="Sign in" submit={async (v) => { setBusy(true); await act(() => rpc("conn.login", { fp, ...v })); setBusy(false); }} /></>}
+    </div>}</div></div>;
+}
