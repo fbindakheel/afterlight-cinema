@@ -47,7 +47,7 @@ impl Engine {
         let (uv, venv) = (self.tool("uv"), self.ai_dir().join("venv"));
         std::fs::create_dir_all(self.ai_dir())?;
         let py = venv.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-        let mut pk = vec!["faster-whisper==1.2.1", "sentencepiece>=0.2", "huggingface_hub>=0.30"];
+        let mut pk = vec!["faster-whisper==1.2.1", "ctranslate2==4.9.4", "av==19.1.0", "onnxruntime==1.29.0", "tokenizers==0.23.3", "sentencepiece==0.2.3", "huggingface_hub==2.8.0"];
         if cfg!(windows) && self.store.settings().ai_device != "cpu" { pk.extend(["nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"]); }
         for args in [vec!["venv".to_string(), "--python".into(), "3.12".into(), "--clear".into(), venv.to_string_lossy().into()],
             [vec!["pip".to_string(), "install".into(), "--python".into(), py.to_string_lossy().into()], pk.iter().map(|s| s.to_string()).collect()].concat()] {
@@ -140,7 +140,9 @@ impl Engine {
         let work = self.dirs.cache.join("subs").join(&j.media.hash);
         std::fs::create_dir_all(&work)?;
         let mut have: std::collections::HashMap<String, Vec<Cue>> = Default::default();
-        if !force { for s in j.media.subs.iter().filter(|s| s.lang == "ar" || s.lang == "en") { if let Ok(v) = self.link()?.call("sub.get", json!({"id": s.id})).await { have.insert(s.lang.clone(), subs::parse(v["body"].as_str().unwrap_or(""))); } } }
+        // Never translate a translation: errors would compound. Those fill a slot but are not a source.
+        let mut derived = std::collections::HashSet::new();
+        if !force { for s in j.media.subs.iter().filter(|s| s.lang == "ar" || s.lang == "en") { if let Ok(v) = self.link()?.call("sub.get", json!({"id": s.id})).await { if s.origin == "translated" { if have.contains_key(&s.lang) { continue; } derived.insert(s.lang.clone()); } else { derived.remove(&s.lang); } have.insert(s.lang.clone(), subs::parse(v["body"].as_str().unwrap_or(""))); } } }
         let dur = j.media.info.duration;
 
         // 1. Embedded tracks: full dialogue first, forced or signs-only tracks never count as subtitles.
@@ -189,7 +191,7 @@ impl Engine {
         let st = self.store.settings();
 
         // 3. Speech recognition, only when there is no text in any language to work from.
-        let (src_lang, src) = if let Some(c) = have.get("en") { ("en".to_string(), c.clone()) } else if let Some((l, c)) = other { (l, c) } else if let Some(c) = have.get("ar") { ("ar".to_string(), c.clone()) } else {
+        let (src_lang, src) = if let Some(c) = have.get("en").filter(|_| !derived.contains("en")) { ("en".to_string(), c.clone()) } else if let Some((l, c)) = other { (l, c) } else if let Some(c) = have.get("ar").filter(|_| !derived.contains("ar")) { ("ar".to_string(), c.clone()) } else {
             let m = MODELS.iter().find(|m| m.id == st.asr_model && m.kind == "asr").unwrap_or(&MODELS[0]);
             if self.python().is_none() || (!self.has_model(m.id) && std::env::var("AFTERLIGHT_FAKE_MODELS").is_err()) {
                 bail!("{}No subtitles were found in this file. To create them from speech, install {} in Settings, under Subtitles.", if bitmap > 0 { "Its built-in subtitles are pictures, which play but can't be translated. " } else { "" }, m.name);
@@ -203,11 +205,12 @@ impl Engine {
                     let wav = work.join("audio.wav");
                     let o = command(&self.tool("ffmpeg")).args(["-v", "error", "-y", "-i"]).arg(&path).args(["-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]).arg(&wav).output().await?;
                     if !o.status.success() { bail!("This file has no audio that can be transcribed."); }
-                    let (mut lang, mut cues) = (String::new(), vec![]);
+                    let (mut lang, mut cues, mut gaps) = (String::new(), vec![], 0);
                     let r = self.worker(json!({"cmd": "transcribe", "audio": wav, "model_dir": self.model_dir(m.id), "device": st.ai_device}), &j.cancel, |v| match v["e"].as_str() {
                         Some("stage") => j.say("loading", None, json!({"device": v["device"]})),
                         Some("info") => { lang = normalize_lang(v["language"].as_str().unwrap_or("")); j.say("transcribing", Some(0.0), json!({"language": lang, "device": v["device"]})); }
-                        Some("restart") => { cues.clear(); j.say("loading", None, json!({"note": v["text"]})); }
+                        Some("gap") => gaps += 1,
+                        Some("restart") => { cues.clear(); gaps = 0; j.say("loading", None, json!({"note": v["text"]})); }
                         Some("segment") => { let mut c = Cue::new(v["start"].as_f64().unwrap_or(0.0), v["end"].as_f64().unwrap_or(0.0), v["text"].as_str().unwrap_or("")); if v["confidence"].as_f64().unwrap_or(1.0) < 0.45 { c.flag = Some("Low confidence".into()); } cues.push(c); }
                         Some("progress") => j.say("transcribing", v["p"].as_f64(), json!({})),
                         _ => {}
@@ -215,7 +218,9 @@ impl Engine {
                     let _ = std::fs::remove_file(&wav);
                     r?;
                     if cues.is_empty() { return Ok("No speech was found, so there is nothing to subtitle.".into()); }
-                    let (cues, rep) = subs::validate(cues, &lang, dur);
+                    cues.sort_by(|a: &Cue, b| a.start.total_cmp(&b.start));
+                    let (cues, mut rep) = subs::validate(subs::join_fragments(cues), &lang, dur);
+                    if gaps > 0 { rep.issues.push(format!("{gaps} stretches of speech have no subtitle")); }
                     j.say("checking", None, json!({"report": rep}));
                     atomic_write(&cached, &serde_json::to_vec(&(&lang, &cues))?)?;
                     (lang, cues)

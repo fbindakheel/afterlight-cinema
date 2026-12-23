@@ -41,6 +41,14 @@ def add_cuda_dlls():
                 os.environ["PATH"] = p + os.pathsep + os.environ["PATH"]
 
 
+def read_wav(path):
+    """The app always hands over 16 kHz mono PCM, so no extra decoding library is involved."""
+    import wave
+    import numpy as np
+    with wave.open(path, "rb") as w:
+        return np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype("float32") / 32768.0
+
+
 def is_oom(e):
     s = str(e).lower()
     return "out of memory" in s or "cuda" in s or "cublas" in s or "cudnn" in s
@@ -58,34 +66,88 @@ def with_fallback(r, run):
         raise
 
 
+def speech_spans(audio):
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    t = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=300, speech_pad_ms=30))
+    return [(x["start"] / 16000, x["end"] / 16000) for x in t]
+
+
+def uncovered(speech, cues, least=1.5):
+    """Stretches of speech, at least `least` seconds long, that no cue overlaps."""
+    out = []
+    for a, b in speech:
+        t = a
+        for c, d in sorted(cues):
+            if d <= t or c >= b:
+                continue
+            if c - t >= least:
+                out.append((t, c))
+            t = max(t, d)
+        if b - t >= least:
+            out.append((t, b))
+    return out
+
+
+def cues_from(s):
+    """Cuts one recognized segment at sentence ends and pauses, so cues follow speech."""
+    out, cur = [], []
+
+    def flush():
+        if cur:
+            out.append({"start": cur[0].start, "end": cur[-1].end, "text": "".join(w.word for w in cur).strip(),
+                        "confidence": sum(w.probability for w in cur) / len(cur), "no_speech": s.no_speech_prob})
+            cur.clear()
+    for w in s.words or []:
+        if cur and w.start - cur[-1].end > 0.7:
+            flush()
+        cur.append(w)
+        n = sum(len(x.word) for x in cur)
+        if w.word.strip().endswith((".", "!", "?", "。", "！", "？", "؟")) and n > 12:
+            flush()
+        elif n > 80:
+            # Too long for one cue: break at a comma, else at the longest pause.
+            k = max(range(max(1, len(cur) // 3), len(cur)), key=lambda i: (cur[i - 1].word.strip().endswith((",", ";", ":", "،", "、")), round(cur[i].start - cur[i - 1].end, 2), i), default=len(cur))
+            rest = cur[k:]
+            del cur[k:]
+            flush()
+            cur.extend(rest)
+    flush()
+    return out
+
+
 def transcribe(r):
     from faster_whisper import WhisperModel
 
     def run(dev, compute):
         emit("stage", stage="loading", device=dev, compute=compute)
         m = WhisperModel(r["model_dir"], device=dev, compute_type=compute, cpu_threads=r.get("threads", 0))
-        segs, info = m.transcribe(
-            r["audio"], language=r.get("language") or None, task=r.get("task", "transcribe"), beam_size=5,
-            vad_filter=True, vad_parameters={"min_silence_duration_ms": 500}, word_timestamps=True,
-            condition_on_previous_text=False, hallucination_silence_threshold=2.0)
+        audio = read_wav(r["audio"])
+        total = len(audio) / 16000
+        opts = dict(task=r.get("task", "transcribe"), beam_size=5, word_timestamps=True, condition_on_previous_text=False)
+        segs, info = m.transcribe(audio, language=r.get("language") or None, vad_filter=True,
+                                  vad_parameters={"min_silence_duration_ms": 500}, **opts)
         emit("info", language=info.language, probability=info.language_probability, duration=info.duration, device=dev)
+        covered = []
+
+        def send(s, offset=0.0):
+            for cue in cues_from(s):
+                covered.append((cue["start"] + offset, cue["end"] + offset))
+                emit("segment", **{**cue, "start": cue["start"] + offset, "end": cue["end"] + offset})
         for s in segs:
-            # Cut at sentence ends and pauses, so cues follow speech instead of 30-second windows.
-            cur = []
-            def flush():
-                if cur:
-                    emit("segment", start=cur[0].start, end=cur[-1].end, text="".join(w.word for w in cur).strip(),
-                         confidence=sum(w.probability for w in cur) / len(cur), no_speech=s.no_speech_prob)
-                    cur.clear()
-            for w in s.words or []:
-                if cur and w.start - cur[-1].end > 0.7:
-                    flush()
-                cur.append(w)
-                n = sum(len(x.word) for x in cur)
-                if (w.word.strip().endswith((".", "!", "?", "。", "！", "？", "؟")) and n > 12) or n > 80:
-                    flush()
-            flush()
-            emit("progress", p=min(1.0, s.end / max(info.duration, 0.1)))
+            send(s)
+            emit("progress", p=min(0.95, s.end / max(total, 0.1)))
+        # Second look: any clear speech without a line over it is transcribed again on its own.
+        for a, b in uncovered(speech_spans(audio), covered):
+            lo = max(0.0, a - 0.3)
+            clip = audio[int(lo * 16000):int((b + 0.3) * 16000)]
+            again, _ = m.transcribe(clip, language=info.language, vad_filter=False, **opts)
+            n = len(covered)
+            for s in again:
+                if s.no_speech_prob < 0.6:
+                    send(s, lo)
+            if len(covered) == n:
+                emit("gap", start=a, end=b)
+        emit("progress", p=1.0)
     with_fallback(r, run)
 
 
@@ -110,32 +172,35 @@ def translate(r):
 
 
 def vad(r):
-    from faster_whisper.audio import decode_audio
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
-    a = decode_audio(r["audio"], sampling_rate=16000)
-    t = get_speech_timestamps(a, VadOptions(min_silence_duration_ms=300, speech_pad_ms=30))
-    emit("speech", spans=[[x["start"] / 16000, x["end"] / 16000] for x in t])
+    emit("speech", spans=speech_spans(read_wav(r["audio"])))
 
 
 def download(r):
+    import threading
     from huggingface_hub import HfApi, snapshot_download
-    from tqdm.auto import tqdm
     total = sum(f.size or 0 for f in HfApi().model_info(r["repo"], files_metadata=True).siblings) or 1
-    seen = {"n": 0}
+    stop = threading.Event()
 
-    class Bar(tqdm):
-        def __init__(self, *a, **k):
-            k["file"] = open(os.devnull, "w")
-            self._bytes = k.get("unit") == "B"
-            super().__init__(*a, **k)
-
-        def update(self, n=1):
-            super().update(n)
-            if self._bytes and n:
-                seen["n"] += n
-                emit("progress", p=min(1.0, seen["n"] / total))
-    snapshot_download(r["repo"], local_dir=r["dir"], tqdm_class=Bar)
-    # The hub client checks sizes; the finished marker is only written after every file is in place.
+    def watch():
+        # Measured on disk, so it does not depend on the hub library's progress hooks.
+        while not stop.wait(1.0):
+            n = 0
+            for base, _, files in os.walk(r["dir"]):
+                for f in files:
+                    try:
+                        n += os.path.getsize(os.path.join(base, f))
+                    except OSError:
+                        pass
+            emit("progress", p=min(0.99, n / total))
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        snapshot_download(r["repo"], local_dir=r["dir"])
+    finally:
+        stop.set()
+    # Verify sizes ourselves; the finished marker is only written once every file is right.
+    for f in HfApi().model_info(r["repo"], files_metadata=True).siblings:
+        if f.size is not None and os.path.getsize(os.path.join(r["dir"], f.rfilename)) != f.size:
+            raise RuntimeError(f"{f.rfilename} is incomplete. Try again.")
     with open(os.path.join(r["dir"], ".complete"), "w") as f:
         f.write(str(total))
 

@@ -653,3 +653,100 @@ fn remove_member(app: &App, room: &str, user: &str) -> R<()> {
     left_room(app, user, room, false);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{auth, db, Inner};
+    use std::sync::Arc;
+    fn app() -> App { Arc::new(Inner { db: parking_lot::Mutex::new(db::open(None).unwrap()), live: Default::default(), limiter: Default::default(), key: ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng), setup_code: "SETUP".into() }) }
+    fn reg(a: &App, n: &str, code: &str) -> R<String> { register(a, json!({"username": n, "display_name": n, "password": "long enough", "code": code})).map(|v| v["user"].as_str().unwrap().into()) }
+    fn setup() -> (App, String, String, String) {
+        let a = app();
+        let own = reg(&a, "owner", "SETUP").unwrap();
+        let room = call(&a, &own, "room.create", json!({"name": "R"})).unwrap()["id"].as_str().unwrap().to_string();
+        let code = call(&a, &own, "invite.create", json!({"room": room})).unwrap()["code"].as_str().unwrap().to_string();
+        let m = reg(&a, "member", &code).unwrap();
+        call(&a, &m, "room.join", json!({"code": code})).unwrap();
+        (a, own, m, room)
+    }
+    fn media(a: &App, who: &str, room: &str, h: char, dur: f64) -> String {
+        call(a, who, "media.add", json!({"room": room, "hash": h.to_string().repeat(64), "size": 10, "name": "a.mkv", "kind": "video", "title": "A", "info": {"duration": dur}, "manifest": B64S.encode([0u8; 32])})).unwrap()["id"].as_str().unwrap().into()
+    }
+
+    #[test]
+    fn registration_needs_an_invitation() {
+        let (a, own, _, room) = setup();
+        assert!(reg(&a, "again", "SETUP").is_err(), "the setup code works once");
+        assert!(reg(&a, "nobody", "AAAA-AAAA").is_err());
+        let c = call(&a, &own, "invite.create", json!({"room": room, "hours": 1, "uses": 1})).unwrap()["code"].as_str().unwrap().to_string();
+        a.db.lock().execute("UPDATE invites SET expires=? WHERE code=?", params![now_ms() - 1, c]).unwrap();
+        assert!(reg(&a, "tardy", &c).is_err(), "expired");
+        assert!(reg(&a, "bad name!", "x").is_err());
+        assert!(login(&a, json!({"username": "member", "password": "wrong password"})).is_err());
+        assert!(login(&a, json!({"username": "MEMBER", "password": "long enough"})).is_ok(), "usernames ignore case");
+    }
+    #[test]
+    fn roles_are_enforced() {
+        let (a, own, m, room) = setup();
+        let id = media(&a, &own, &room, 'a', 60.0);
+        let r: Value = call(&a, &own, "room.get", json!({"room": room})).unwrap();
+        let mut set = json!({"room": room, "name": "R", "description": "", "artwork": null, "member_limit": 20, "autoplay": true, "smart_pause": true, "pause_on_leave": false, "temporary": false, "perms": r["perms"], "password": null});
+        assert_eq!(call(&a, &m, "room.update", set.clone()).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&a, &m, "media.remove", json!({"id": id})).unwrap_err().0, StatusCode::FORBIDDEN);
+        for k in ["upload", "download", "play", "pause", "seek", "queue", "invite"] { set["perms"][k] = json!("moderator"); }
+        call(&a, &own, "room.update", set.clone()).unwrap();
+        for (k, v) in [("play", json!({"room": room, "action": "load", "media": id})), ("play", json!({"room": room, "action": "pause"})), ("play", json!({"room": room, "action": "seek", "position": 1.0})), ("queue.set", json!({"room": room, "media": [id]})), ("invite.create", json!({"room": room})), ("source.list", json!({"id": id})), ("media.manifest", json!({"id": id}))] {
+            assert_eq!(call(&a, &m, k, v.clone()).unwrap_err().0, StatusCode::FORBIDDEN, "{k} {v}");
+        }
+        // Moderators manage the room but can't grant themselves more.
+        call(&a, &own, "member.role", json!({"room": room, "user": m, "role": "moderator"})).unwrap();
+        set["perms"]["manage"] = json!("member");
+        assert!(call(&a, &m, "room.update", set).is_err());
+        assert!(call(&a, &m, "member.remove", json!({"room": room, "user": own})).is_err());
+        call(&a, &own, "member.role", json!({"room": room, "user": m, "role": "owner"})).unwrap();
+        assert!(call(&a, &own, "room.delete", json!({"room": room})).is_err(), "ownership moved");
+        call(&a, &m, "room.delete", json!({"room": room})).unwrap();
+    }
+    #[test]
+    fn playback_authority() {
+        let (a, own, m, room) = setup();
+        let (x, y) = (media(&a, &own, &room, 'a', 60.0), media(&a, &own, &room, 'b', 60.0));
+        let p = |v: Value| -> Playback { let mut q = json!({"room": room}); for (k, x) in v.as_object().unwrap() { q[k] = x.clone(); } serde_json::from_value(call(&a, &m, "play", q).unwrap()).unwrap() };
+        call(&a, &own, "queue.set", json!({"room": room, "media": [x, y]})).unwrap();
+        let l = p(json!({"action": "load", "media": x}));
+        assert_eq!((l.media.as_ref(), l.paused), (Some(&x), false));
+        assert_eq!(queue(&a.db.lock(), &room).unwrap(), vec![y.clone()], "what's playing leaves the queue");
+        // A false "ended" report far from the end changes nothing.
+        assert_eq!(p(json!({"action": "ended", "expect_rev": l.rev})).media, Some(x.clone()));
+        let s = p(json!({"action": "seek", "position": 59.0}));
+        let e = p(json!({"action": "ended", "expect_rev": s.rev}));
+        assert_eq!(e.media, Some(y.clone()));
+        assert!(e.at > now_ms() + 6000, "autoplay counts down");
+        // Several players report the same ending; the room advances once.
+        assert_eq!(p(json!({"action": "ended", "expect_rev": s.rev})).rev, e.rev);
+        assert!(call(&a, &m, "play", json!({"room": room, "action": "seek", "position": f64::NAN})).is_err());
+        assert_eq!(p(json!({"action": "speed", "speed": 99.0})).speed, 3.0);
+        // Smart pause: held while someone buffers, released when they recover.
+        a.db.lock().execute("UPDATE rooms SET playback=json_set(playback,'$.at',?) WHERE id=?", params![now_ms() - 5000, room]).unwrap();
+        hold(&a, &room, &m, true);
+        let h = playback(&a.db.lock(), &room).unwrap();
+        assert!(h.holding == vec![m.clone()] && !h.paused && h.position > 10.0);
+        hold(&a, &room, &m, false);
+        let r = playback(&a.db.lock(), &room).unwrap();
+        assert!(r.holding.is_empty() && r.at > now_ms() && (r.position - h.position).abs() < 1e-9);
+        call(&a, &own, "media.remove", json!({"id": y})).unwrap();
+        assert_eq!(playback(&a.db.lock(), &room).unwrap().media, None, "removing the playing file stops it");
+    }
+    #[test]
+    fn hostile_input() {
+        let (a, own, m, room) = setup();
+        for t in ["'; DROP TABLE users;--", "%", "\\", "_"] { call(&a, &m, "chat.send", json!({"room": room, "text": t})).unwrap(); }
+        assert_eq!(call(&a, &own, "chat.list", json!({"room": room, "search": "%"})).unwrap().as_array().unwrap().len(), 1, "wildcards are literal");
+        assert!(call(&a, &m, "chat.send", json!({"room": room, "text": "", "image": "data:image/svg+xml;base64,AAAA"})).is_err(), "no scriptable images");
+        assert!(call(&a, &m, "media.add", json!({"room": room, "hash": "../../etc", "size": 10, "name": "x", "kind": "video", "title": "x", "info": {}, "manifest": ""})).is_err());
+        let id = call(&a, &own, "chat.send", json!({"room": room, "text": "mine"})).unwrap()["id"].clone();
+        assert!(call(&a, &m, "chat.edit", json!({"id": id, "text": "forged"})).is_err());
+        assert!(call(&a, &m, "chat.remove", json!({"id": id})).is_err());
+    }
+}

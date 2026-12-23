@@ -79,7 +79,9 @@ impl Inner {
 
 async fn api(State(app): State<App>, ConnectInfo(ip): ConnectInfo<SocketAddr>, P(method): P<String>, h: HeaderMap, Json(v): Json<Value>) -> R<Json<Value>> {
     if matches!(method.as_str(), "register" | "login") {
-        if !app.limiter.lock().allow(&format!("auth:{}", ip.ip()), 12.0, 0.1) { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into())); }
+        // Per account when signing in, so guessing one password is slow without locking out a household.
+        let (key, burst) = if method == "login" { (format!("login:{}:{}", ip.ip(), v["username"].as_str().unwrap_or("").to_lowercase()), 8.0) } else { (format!("register:{}", ip.ip()), 30.0) };
+        if !app.limiter.lock().allow(&key, burst, 0.1) { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into())); }
         return tokio::task::spawn_blocking(move || if method == "register" { rpc::register(&app, v) } else { rpc::login(&app, v) }).await.unwrap().map(Json);
     }
     let user = app.user_of(&h)?;

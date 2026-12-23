@@ -100,6 +100,25 @@ fn wrap(t: &str) -> Vec<String> {
     out
 }
 
+/// Speech models sometimes leave a word or two stranded in their own split-second cue. Those join
+/// the neighbour they run into, so nothing flashes past unread.
+pub fn join_fragments(cues: Vec<Cue>) -> Vec<Cue> {
+    let mut out: Vec<Cue> = vec![];
+    for c in cues {
+        let brief = |c: &Cue| c.end - c.start < 0.8;
+        if let Some(p) = out.last_mut() {
+            if (brief(p) || brief(&c)) && c.start - p.end < 0.2 && p.text.chars().count() + c.text.chars().count() < 2 * WIDTH {
+                p.end = c.end;
+                p.text = format!("{} {}", p.text, c.text);
+                p.flag = p.flag.take().or(c.flag);
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Report { pub issues: Vec<String>, pub flagged: u32, pub dropped: u32 }
 
@@ -260,6 +279,11 @@ mod tests {
         assert_eq!(c.iter().filter(|c| c.text == "موسيقى").count(), 1);
         assert_eq!(c.len(), 4);
         assert!(r.flagged >= 1 && r.issues.len() >= 4, "{r:?}");
+    }
+    #[test]
+    fn joins_stranded_words() {
+        let c = join_fragments(vec![Cue::new(1.0, 3.0, "I told you"), Cue::new(3.0, 3.2, "twice."), Cue::new(6.0, 6.3, "No."), Cue::new(9.0, 11.0, "Fine")]);
+        assert_eq!(c.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["I told you twice.", "No.", "Fine"], "an isolated short reply stays its own line");
     }
     #[test]
     fn splits_long_and_flags_language() {

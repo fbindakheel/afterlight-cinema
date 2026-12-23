@@ -212,3 +212,134 @@ async fn interrupted_download_resumes_and_strangers_get_nothing() {
     assert!(a.store.servable(&m.hash, &a.link().unwrap().fp()).is_none());
     for e in [&a, &b, &x] { e.shutdown().await; }
 }
+
+/// A stand-in for Ollama that misbehaves the way real models do: on its first answer to every
+/// group it skips one line and echoes another untranslated.
+async fn careless_translator(calls: Arc<std::sync::atomic::AtomicU32>) -> String {
+    use axum::{routing::{get, post}, Json, Router};
+    let c = calls.clone();
+    let app = Router::new()
+        .route("/api/tags", get(|| async { Json(json!({"models": [{"name": "nomic-embed-text:latest"}, {"name": "gemma3:12b"}]})) }))
+        .route("/api/generate", post(|| async { Json(json!({})) }))
+        .route("/api/chat", post(move |Json(v): Json<Value>| { let c = c.clone(); async move {
+            c.fetch_add(1, SeqCst);
+            assert_eq!(v["model"], "gemma3:12b", "never picks an embedding model");
+            let q: Value = serde_json::from_str(v["messages"][1]["content"].as_str().unwrap()).unwrap();
+            let l = q["lines"].as_array().unwrap();
+            let first = l.len() > 2;
+            let out: Vec<Value> = l.iter().enumerate().filter(|(k, _)| !(first && *k == 1)).map(|(k, x)| if first && k == 0 { x.clone() } else { json!({"id": x["id"], "text": format!("ترجمة السطر رقم {}، حسنا?", x["id"])}) }).collect();
+            Json(json!({"message": {"content": json!({"lines": out}).to_string()}}))
+        } }));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    a
+}
+
+/// Speech → recognition → validation → Arabic. Needs a real CTranslate2 Whisper model and recorded
+/// speech: AFTERLIGHT_TEST_WHISPER=<model dir> AFTERLIGHT_TEST_SPEECH=<wav>. Skipped without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn speech_becomes_english_and_arabic_subtitles() {
+    let (Ok(model), Ok(wav)) = (std::env::var("AFTERLIGHT_TEST_WHISPER"), std::env::var("AFTERLIGHT_TEST_SPEECH")) else { eprintln!("skipped: no speech model"); return };
+    let d = tempfile::tempdir().unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    // SAFETY: set before any engine or worker thread in this test reads the environment.
+    unsafe { std::env::set_var("AFTERLIGHT_OLLAMA", careless_translator(calls.clone()).await); std::env::set_var("AFTERLIGHT_PYTHON", "python3"); }
+    let e = person(d.path(), "a").await;
+    let m = d.path().join("a/data/ai/models/small");
+    std::fs::create_dir_all(m.parent().unwrap()).unwrap();
+    assert!(Command::new("cp").arg("-r").arg(model).arg(&m).status().unwrap().success());
+    go(&e, "settings.set", json!({"asr_model": "small"})).await;
+    let room = host(&e).await;
+    let file = d.path().join("Spoken (2020).mp4");
+    assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10", "-i", &wav, "-shortest", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"]).arg(&file).status().unwrap().success());
+    let t = Instant::now();
+    go(&e, "share.add", json!({"room": room, "paths": [file]})).await;
+    let m = until("both languages", 120, || async { let m = shared(&e, &room).await; (m.subs.len() >= 2).then_some(m) }).await;
+    println!("BENCH subtitles for {:.0} s of speech (tiny model, 2 CPU cores): {:.1} s", m.info.duration, t.elapsed().as_secs_f64());
+    let get = |l: &str| m.subs.iter().find(|s| s.lang == l).cloned().unwrap();
+    let (en, ar) = (get("en"), get("ar"));
+    assert_eq!((en.origin.as_str(), ar.origin.as_str()), ("asr", "translated"));
+    let cues = |id: String| { let e = e.clone(); async move { serde_json::from_value::<Vec<afterlight_engine::subs::Cue>>(go(&e, "subs.cues", json!({"id": id})).await["cues"].clone()).unwrap() } };
+    let (ec, ac) = (cues(en.id.clone()).await, cues(ar.id).await);
+    let text = ec.iter().map(|c| c.text.to_lowercase()).collect::<Vec<_>>().join(" ").replace('\n', " ");
+    assert!(text.contains("yellow lamps") && text.contains("sin which man thus punished"), "{text}");
+    assert_eq!(ec.len(), ac.len(), "every line was translated despite omissions");
+    assert!(ac.iter().all(|c| c.text.ends_with('؟') && c.text.contains('،')), "{ac:?}");
+    assert!(ec.iter().zip(&ac).all(|(a, b)| (a.start - b.start).abs() < 0.01), "timing is preserved");
+    assert!(calls.load(SeqCst) >= 2, "omitted lines were asked for again");
+
+    // Re-running reuses the cache instead of the models.
+    let n = calls.load(SeqCst);
+    go(&e, "api", json!({"method": "sub.remove", "params": {"id": en.id}})).await;
+    go(&e, "subs.start", json!({"id": m.id})).await;
+    until("restored from cache", 10, || async { (shared(&e, &room).await.subs.len() >= 2).then_some(()) }).await;
+    assert_eq!(calls.load(SeqCst), n);
+
+    // Shifted subtitles are pulled back onto the speech.
+    let late: Vec<Value> = ec.iter().map(|c| json!({"start": c.start + 2.5, "end": c.end + 2.5, "text": c.text})).collect();
+    let id = go(&e, "subs.save", json!({"media": m.id, "lang": "en", "cues": late, "detail": ""})).await["id"].as_str().unwrap().to_string();
+    let r = go(&e, "subs.sync", json!({"id": id})).await;
+    println!("subs.sync proposes {r}");
+    assert!((r["offset"].as_f64().unwrap() + 2.5).abs() < 0.5, "{r}");
+    e.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn twenty_people_and_peer_assisted_downloads() {
+    let d = tempfile::tempdir().unwrap();
+    let a = person(d.path(), "a").await;
+    let room = host(&a).await;
+    let inv = go(&a, "invite.link", json!({"room": room})).await["link"].as_str().unwrap().to_string();
+    let mut all = vec![];
+    for i in 0..19 { let p = person(d.path(), &format!("p{i}")).await; join(&p, &inv, &format!("friend{i}")).await; go(&p, "watch.open", json!({"room": room})).await; all.push(p); }
+    assert_eq!(serde_json::from_value::<Room>(api(&a, "room.get", json!({"room": room})).await).unwrap().members.len(), 20);
+    let x = person(d.path(), "x").await;
+    let e = x.dispatch("conn.join", json!({"link": inv, "username": "late", "password": "a good password"})).await.unwrap_err().to_string();
+    assert!(e.contains("full"), "{e}");
+
+    // One message reaches all twenty.
+    let rx: Vec<_> = all.iter().map(|e| e.subscribe()).collect();
+    let t = Instant::now();
+    api(&a, "chat.send", json!({"room": room, "text": "مساء الخير"})).await;
+    for mut r in rx { tokio::time::timeout(Duration::from_secs(3), async { while r.recv().await.unwrap()["t"] != "message" {} }).await.unwrap(); }
+    println!("BENCH chat fan-out to 19 others: {} ms", t.elapsed().as_millis());
+
+    let file = d.path().join("shared.bin");
+    let data: Vec<u8> = (0..40_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 11) as u8).collect();
+    std::fs::write(&file, &data).unwrap();
+    go(&a, "share.add", json!({"room": room, "paths": [file]})).await;
+    let m = shared(&a, &room).await;
+    // Five at once; two of them agree to pass their copy on.
+    for e in &all[..2] { go(e, "settings.set", json!({"serve_downloads": true})).await; }
+    let t = Instant::now();
+    for e in &all[..5] { go(e, "dl.start", json!({"id": m.id})).await; }
+    let done = |e: Arc<Engine>| async move { go(&e, "dl.list", json!({})).await["items"].as_array().unwrap().iter().find(|t| t["status"] == "done").cloned() };
+    for e in &all[..5] { until("five downloads", 90, || done(e.clone())).await; }
+    println!("BENCH five simultaneous 40 MB downloads (debug build): {:.0} MB/s total", 200.0 / t.elapsed().as_secs_f64());
+    until("only consenting members serve", 5, || async { (shared(&a, &room).await.online_sources.len() == 3).then_some(()) }).await;
+
+    // The original goes away and one remaining copy is silently corrupted, keeping size and date.
+    go(&a, "share.stop", json!({"hash": m.hash})).await;
+    let bad = all[0].store.file(&m.hash).unwrap().path;
+    let when = std::fs::metadata(&bad).unwrap().modified().unwrap();
+    let mut b = std::fs::read(&bad).unwrap();
+    b.iter_mut().step_by(1000).for_each(|x| *x ^= 0xff);
+    std::fs::write(&bad, b).unwrap();
+    std::fs::File::options().write(true).open(&bad).unwrap().set_modified(when).unwrap();
+    go(&all[6], "dl.start", json!({"id": m.id})).await;
+    let r = until("download from a friend's copy", 60, || done(all[6].clone())).await;
+    assert!(r["rejected"].as_u64().unwrap() > 0, "damaged chunks were noticed");
+    assert_eq!(std::fs::read(r["dest"].as_str().unwrap()).unwrap(), data, "and never reached the file");
+
+    // Nobody left to serve: the interface can say so, and the download waits instead of failing.
+    for e in &all[..2] { go(e, "share.stop", json!({"hash": m.hash})).await; }
+    assert!(shared(&a, &room).await.online_sources.is_empty());
+    go(&all[7], "dl.start", json!({"id": m.id})).await;
+    until("waiting", 15, || async { go(&all[7], "dl.list", json!({})).await["items"][0]["error"].as_str().filter(|e| e.contains("online")).map(|_| ()) }).await;
+    go(&all[0], "watch.close", json!({})).await;
+    a.store.add_file(&m.hash, &a.link().unwrap().fp(), &file, "shared", true).unwrap();
+    go(&a, "api", json!({"method": "source.set", "params": {"hash": m.hash, "on": true}})).await;
+    until("continues by itself", 30, || done(all[7].clone())).await;
+    for e in all.iter().chain([&a, &x]) { e.shutdown().await; }
+}
