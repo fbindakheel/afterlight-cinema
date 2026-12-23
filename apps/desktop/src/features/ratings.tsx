@@ -19,7 +19,7 @@ export function Shelf({ id, title, kind }: { id: string; title: string; kind: Ki
   const [ref, near] = useNear<HTMLDivElement>(), { data, isPending, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } = useShelf(id, kind, near);
   const seen = new Set<string>(), cards = data?.pages.flatMap((p) => p.items).filter((c) => !seen.has(c.key) && seen.add(c.key)) ?? [];
   if (near && !isPending && !error && !cards.length) return null;
-  return <div ref={ref}><Section title={title}>{error ? <p className="text-sm text-soft">{(error as Error).message} <button className="ml-1 underline hover:text-ink" onClick={() => void refetch()}>Try again</button></p> : isPending ? <div className="strip flex gap-4 overflow-hidden">{Array.from({ length: 16 }, (_, i) => <PosterSkeleton key={i} />)}</div> : <Strip onEnd={() => { if (hasNextPage && !isFetchingNextPage && (data?.pages.length ?? 0) < 6) void fetchNextPage(); }}>{cards.map((c) => <PosterCard key={c.key} card={c} />)}</Strip>}</Section></div>;
+  return <div ref={ref}><Section title={title}>{error ? <p className="text-sm text-soft">{(error as Error).message} <button className="ml-1 underline hover:text-ink" onClick={() => void refetch()}>Try again</button></p> : isPending || !near ? <div className="strip flex gap-4 overflow-hidden">{Array.from({ length: 16 }, (_, i) => <PosterSkeleton key={i} />)}</div> : <Strip onEnd={() => { if (hasNextPage && !isFetchingNextPage && (data?.pages.length ?? 0) < 6) void fetchNextPage(); }}>{cards.map((c) => <PosterCard key={c.key} card={c} />)}</Strip>}</Section></div>;
 }
 function NeedsKey() {
   const { data } = useCatalog(), { data: conn } = useConn(), go = useApp((s) => s.go), own = conn?.current?.own; if (!data || data.tmdb) return null;

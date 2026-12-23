@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Children, memo, startTransition, type ReactNode, useEffect, useRef, useState } from "react";
 import { BadgeCheck, Bookmark, BookmarkCheck, Check, ChevronLeft, ChevronRight, Heart, Star } from "lucide-react";
 import { pic, rate, openTitle, sourceName, toggleWanted, toggleWatched, useFrame, useMediaTitle } from "../lib/ratings";
 import { useThumb } from "../lib/state";
@@ -9,11 +9,17 @@ import { IconButton, cx, hue } from "./ui";
  * A wide picture that is never stretched. It keeps its own shape against the right edge and melts into
  * the page; a soft, dim copy of itself fills whatever width is left, on any screen.
  */
+/** The picture's colours as a soft wash. Blurred once at 32 pixels wide, then stretched, because blurring it at full size on every frame is slow without a graphics card. */
+function Glow({ src }: { src: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => { let on = true; const i = new Image(); i.onload = () => { const c = on && ref.current?.getContext("2d"); if (!c) return; c.filter = "blur(2px) saturate(1.25)"; c.drawImage(i, -3, -2, 38, 22); }; i.src = src; return () => { on = false; }; }, [src]);
+  return <canvas ref={ref} width={32} height={18} className="absolute inset-0 size-full opacity-35" />;
+}
 export function Backdrop({ src, srcSet, low, className, children }: { src?: string | null; srcSet?: string; low?: string | null; className?: string; children?: ReactNode }) {
   const [ok, setOk] = useState<string | null>(null), [bad, setBad] = useState<string | null>(null), show = src && bad !== src ? src : low;
   return <div className={cx("relative isolate overflow-hidden bg-ground", className)}>
     {show && <div aria-hidden className="absolute inset-0 -z-10">
-      {low && <img src={low} alt="" draggable={false} className="absolute inset-0 size-full scale-125 object-cover opacity-35 blur-3xl saturate-125" />}
+      {low && <Glow src={low} />}
       <img key={show} src={show} srcSet={show === src ? srcSet : undefined} sizes="(min-width: 1600px) 70vw, 100vw" alt="" draggable={false} decoding="async" onLoad={() => setOk(show)} onError={() => setBad(show)} className={cx("backdrop transition-opacity duration-500", ok === show ? "opacity-100" : "opacity-0")} />
       <div className="absolute inset-0 bg-ground/45 min-[1200px]:hidden" /><div className="absolute inset-x-0 top-0 h-28 bg-linear-to-b from-black/80 to-transparent" /><div className="absolute inset-0 bg-[linear-gradient(90deg,var(--ground)_0%,color-mix(in_srgb,var(--ground)_72%,transparent)_30%,transparent_66%),linear-gradient(0deg,var(--ground)_0%,color-mix(in_srgb,var(--ground)_55%,transparent)_22%,transparent_52%)]" /></div>}
     {children}</div>;
@@ -38,18 +44,19 @@ export function Poster({ card, size = "w342", className }: { card: Pick<Card, "p
 export function MyScore({ n, className }: { n: number; className?: string }) { return <span aria-label={`Your rating: ${n} of 10`} className={cx("num inline-grid h-6 min-w-6 place-items-center rounded-sm bg-glow px-1.5 text-sm leading-none font-bold text-glow-ink", className)}>{n}</span>; }
 export function SourceScore({ card, className }: { card: Card; className?: string }) { return card.score == null ? null : <span title={`${sourceName(card.key)} community score, out of 10`} className={cx("num inline-flex items-center gap-1 whitespace-nowrap", className)}><Star size={12} aria-hidden />{card.score.toFixed(1)}<span className="text-faint">{sourceName(card.key)}</span></span>; }
 
-export function PosterCard({ card, sub, score = "source", className }: { card: Card; sub?: ReactNode; score?: "source" | "none"; className?: string }) {
-  const m = card.mine;
-  return <div className={cx("group/p relative min-w-0", className)}>
+export const PosterCard = memo(function PosterCard({ card, sub, score = "source", className }: { card: Card; sub?: ReactNode; score?: "source" | "none"; className?: string }) {
+  const m = card.mine, [hot, setHot] = useState(false), wake = () => setHot(true);
+  // The buttons exist only once the card is pointed at or focused: a page can hold hundreds of cards.
+  return <div className={cx("group/p relative min-w-0", className)} onPointerEnter={wake} onFocus={wake}>
     <button onClick={() => openTitle(card)} className="block w-full rounded-md text-left" aria-label={[card.title, card.year, m?.rating ? `you rated it ${m.rating}` : m?.watched ? "watched" : ""].filter(Boolean).join(", ")}>
       <span className="relative block overflow-hidden rounded-md ring-1 ring-white/8 transition-[transform,box-shadow] duration-200 ease-out group-hover/p:-translate-y-1 group-hover/p:shadow-[0_14px_30px_-12px_#000] group-hover/p:ring-white/20"><Poster card={card} className="w-full" /><span className={cx("absolute inset-x-0 bottom-0 h-1/2 bg-linear-to-t from-black/85 to-transparent transition-opacity duration-150", "opacity-0 group-focus-within/p:opacity-100 group-hover/p:opacity-100")} />{m?.rating === 10 && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-linear-to-r from-transparent via-glow to-transparent" />}</span>
       <span dir="auto" className="mt-2.5 line-clamp-1 text-sm font-medium">{card.title}</span>
       <span className="mt-0.5 flex h-5 items-center gap-2 text-xs text-soft">{sub ?? <><span className="num">{card.year ?? "Year unknown"}</span>{card.kind === "anime" && <span className="text-faint">Anime</span>}{score === "source" && <SourceScore card={card} />}</>}</span></button>
     <span className="pointer-events-none absolute top-2 right-2 flex flex-col items-end gap-1.5">{m?.rating ? <MyScore n={m.rating} className="shadow-lg" /> : m?.watched ? <span title="Watched" className="grid size-6 place-items-center rounded-sm bg-black/75 text-good"><Check size={15} strokeWidth={2.6} /></span> : m?.wanted ? <span title="On your watchlist" className="grid size-6 place-items-center rounded-sm bg-black/75 text-glow"><BookmarkCheck size={14} /></span> : null}</span>
-    <span className="pointer-events-none absolute inset-x-0 top-0 aspect-[2/3]"><span className="pointer-events-none absolute inset-x-1.5 bottom-2.5 flex justify-center gap-0.5 opacity-0 transition-[opacity,transform] duration-150 group-focus-within/p:pointer-events-auto group-focus-within/p:opacity-100 group-hover/p:pointer-events-auto group-hover/p:-translate-y-1 group-hover/p:opacity-100">
-      <IconButton icon={Star} size={17} className="size-8 text-ink" label={m?.rating ? "Change your rating" : "Rate"} onClick={() => rate(card)} /><IconButton icon={m?.watched ? BadgeCheck : Check} size={17} active={m?.watched} className="size-8 text-ink" label={m?.watched ? "Watched" : "Mark as watched"} onClick={() => toggleWatched(card)} />{!m?.watched && <IconButton icon={m?.wanted ? BookmarkCheck : Bookmark} size={17} active={m?.wanted} className="size-8 text-ink" label={m?.wanted ? "Remove from your watchlist" : "Add to your watchlist"} onClick={() => toggleWanted(card)} />}</span></span>
+    {hot && <span className="pointer-events-none absolute inset-x-0 top-0 aspect-[2/3]"><span className="pointer-events-none absolute inset-x-1.5 bottom-2.5 flex justify-center gap-0.5 opacity-0 transition-[opacity,transform] duration-150 group-focus-within/p:pointer-events-auto group-focus-within/p:opacity-100 group-hover/p:pointer-events-auto group-hover/p:-translate-y-1 group-hover/p:opacity-100">
+      <IconButton icon={Star} size={17} className="size-8 text-ink" label={m?.rating ? "Change your rating" : "Rate"} onClick={() => rate(card)} /><IconButton icon={m?.watched ? BadgeCheck : Check} size={17} active={m?.watched} className="size-8 text-ink" label={m?.watched ? "Watched" : "Mark as watched"} onClick={() => toggleWatched(card)} />{!m?.watched && <IconButton icon={m?.wanted ? BookmarkCheck : Bookmark} size={17} active={m?.wanted} className="size-8 text-ink" label={m?.wanted ? "Remove from your watchlist" : "Add to your watchlist"} onClick={() => toggleWanted(card)} />}</span></span>}
     {m?.favorite && <Heart size={15} aria-label="Favorite" className="pointer-events-none absolute top-2.5 left-2.5 text-glow drop-shadow-[0_1px_3px_#000]" fill="currentColor" />}</div>;
-}
+});
 export const posters = "grid grid-cols-[repeat(auto-fill,minmax(clamp(132px,9vw,210px),1fr))] gap-x-4 gap-y-6";
 export const PosterSkeleton = () => <div><div className="skeleton aspect-[2/3]" /><div className="skeleton mt-2.5 h-3.5 w-4/5" /><div className="skeleton mt-2 h-3 w-2/5" /></div>;
 
@@ -67,10 +74,12 @@ export function More({ on, load }: { on: boolean; load: () => void }) {
 }
 /** One row of posters, scrolled sideways by wheel, keyboard focus or its arrows. */
 export function Strip({ children, onEnd }: { children: ReactNode; onEnd?: () => void }) {
-  const ref = useRef<HTMLDivElement>(null), [at, setAt] = useState({ l: false, r: false });
-  const look = () => { const e = ref.current; if (!e) return; const r = e.scrollLeft + e.clientWidth < e.scrollWidth - 8; setAt({ l: e.scrollLeft > 8, r }); if (e.scrollLeft + e.clientWidth * 2 > e.scrollWidth) onEnd?.(); };
+  const ref = useRef<HTMLDivElement>(null), [at, setAt] = useState({ l: false, r: false }), all = Children.toArray(children), [full, setFull] = useState(all.length <= 12);
+  // What fits on the screen first; the rest of the row a moment later, without holding anything up.
+  useEffect(() => { if (full) return; const t = setTimeout(() => startTransition(() => setFull(true)), 250); return () => clearTimeout(t); }, [full]);
+  const look = () => { const e = ref.current; if (!e) return; const r = e.scrollLeft + e.clientWidth < e.scrollWidth - 8; setAt((o) => o.l === e.scrollLeft > 8 && o.r === r ? o : { l: e.scrollLeft > 8, r }); if (e.scrollLeft + e.clientWidth * 2 > e.scrollWidth) onEnd?.(); };
   useEffect(look); // eslint-disable-line
   const move = (d: number) => ref.current?.scrollBy({ left: d * ref.current.clientWidth * 0.85, behavior: "smooth" });
   const arrow = (d: number, on: boolean) => <button aria-hidden={!on} tabIndex={-1} onClick={() => move(d)} className={cx("absolute top-0 bottom-14 z-10 grid w-11 place-items-center from-ground to-transparent text-ink transition-opacity duration-150", d < 0 ? "-left-1 bg-linear-to-r" : "-right-1 bg-linear-to-l", on ? "opacity-0 group-hover/s:opacity-100" : "pointer-events-none opacity-0")}>{d < 0 ? <ChevronLeft size={26} /> : <ChevronRight size={26} />}</button>;
-  return <div className="group/s relative">{arrow(-1, at.l)}<div ref={ref} onScroll={look} className="strip -my-2 flex gap-4 overflow-x-auto py-2">{children}</div>{arrow(1, at.r)}</div>;
+  return <div className="group/s relative">{arrow(-1, at.l)}<div ref={ref} onScroll={look} className="strip -my-2 flex gap-4 overflow-x-auto py-2">{full ? all : all.slice(0, 12)}</div>{arrow(1, at.r)}</div>;
 }
