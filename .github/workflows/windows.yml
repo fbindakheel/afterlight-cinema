@@ -49,6 +49,8 @@ jobs:
       - name: Install it and watch a film on the real screen
         run: |
           powershell -NoProfile -Command "Set-DisplayResolution -Width 1920 -Height 1080 -Force" || true
+          # Lets the test see inside the window. This policy exists on this build machine only, never in the app.
+          reg add 'HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments' //v afterlight-cinema.exe //t REG_SZ //d '--remote-debugging-port=9333 --autoplay-policy=no-user-gesture-required' //f
           powershell -NoProfile -Command "Start-Process -Wait -FilePath (Get-ChildItem release/*-setup.exe).FullName -ArgumentList '/S'"
           node tests/windows_app.mjs "$(cygpath -m "$LOCALAPPDATA")/Afterlight Cinema/afterlight-cinema.exe" shots
       - uses: actions/upload-artifact@v4

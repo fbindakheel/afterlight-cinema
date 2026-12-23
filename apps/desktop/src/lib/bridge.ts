@@ -68,5 +68,7 @@ export async function setFullscreen(on: boolean) {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().setFullscreen(on);
 }
+/** Puts the film's window on screen, or takes it off, on Windows. The film keeps playing either way. */
+export async function playerView(on: boolean) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("player_view", { on }).catch(() => {}); } }
 /** Shows a file in Explorer. It never opens or runs the file. */
 export async function reveal(path: string) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("reveal", { path }); } }

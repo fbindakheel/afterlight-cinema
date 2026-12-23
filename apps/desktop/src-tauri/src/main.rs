@@ -13,6 +13,13 @@ type Eng = Arc<Engine>;
 async fn rpc(engine: State<'_, Eng>, method: String, params: Value) -> Result<Value, String> {
     engine.dispatch(&method, params).await.map_err(|e| e.to_string())
 }
+/// The page calls this before it turns transparent for the film, and after it is solid again.
+#[tauri::command]
+async fn player_view(on: bool) {
+    #[cfg(windows)]
+    surface::set_in_view(on);
+    let _ = on;
+}
 /// Opens Explorer with the file selected. Files are never launched from here.
 #[tauri::command]
 fn reveal(path: String) -> Result<(), String> {
@@ -50,7 +57,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![rpc, reveal])
+        .invoke_handler(tauri::generate_handler![rpc, reveal, player_view])
         .setup(move |app| {
             let p = app.path();
             let data = std::env::var("AFTERLIGHT_PROFILE").map(PathBuf::from).unwrap_or(p.app_local_data_dir()?);
