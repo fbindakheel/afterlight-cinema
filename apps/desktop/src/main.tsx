@@ -1,10 +1,11 @@
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { AnimatePresence, LazyMotion, domAnimation, m } from "motion/react";
 import { Tooltip } from "radix-ui";
-import { lazy, StrictMode, Suspense, useEffect } from "react";
+import { lazy, StrictMode, Suspense, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Sidebar } from "./components/Sidebar";
 import { cx } from "./components/ui";
+import { RatingWindows } from "./components/rating";
 import { Home, Rooms } from "./features/home";
 import { Mark, Onboarding } from "./features/onboarding";
 import { onDrop, rpc, type SubJob } from "./lib/bridge";
@@ -16,10 +17,18 @@ const PlayerView = lazy(() => import("./features/player").then((x) => ({ default
 const MiniPlayer = lazy(() => import("./features/player").then((x) => ({ default: x.MiniPlayer })));
 const Settings = lazy(() => import("./features/settings").then((x) => ({ default: x.Settings })));
 const Setup = lazy(() => import("./features/setup").then((x) => ({ default: x.Setup })));
+const Ratings = lazy(() => import("./features/ratings").then((x) => ({ default: x.Ratings })));
+const TitlePage = lazy(() => import("./features/title").then((x) => ({ default: x.TitlePage })));
 const Editor = lazy(() => import("./features/editor").then((x) => ({ default: x.SubtitleEditor })));
 const lib = (k: "Downloads" | "History" | "Watchlist" | "Friends") => lazy(() => import("./features/library").then((x) => ({ default: x[k] })));
 const Downloads = lib("Downloads"), History = lib("History"), Watchlist = lib("Watchlist"), Friends = lib("Friends");
 
+/** Each page starts at its top; going back returns to where you were, once the page is tall enough again. */
+function Scroller({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null), page = useApp((s) => s.page), restore = useApp((s) => s.restore);
+  useLayoutEffect(() => { const e = ref.current; if (!e) return; e.scrollTop = restore; if (!restore) return; let n = 0; const t = setInterval(() => { if (++n > 20 || Math.abs(e.scrollTop - restore) < 4) clearInterval(t); else e.scrollTop = restore; }, 50); const stop = () => clearInterval(t); e.addEventListener("wheel", stop, { once: true, passive: true }); return () => { stop(); e.removeEventListener("wheel", stop); }; }, [page, restore]);
+  return <div ref={ref} data-scroller className="h-full overflow-y-auto">{children}</div>;
+}
 function Watching({ id }: { id: string }) { const { data: room } = useRoom(id), { data: media } = useMedia(id); return room && media ? <PlayerView room={room} media={media} /> : null; }
 export function App() {
   const { page, prefs, watching, toasts, player, editing } = useApp(), { data: conn } = useConn();
@@ -27,10 +36,12 @@ export function App() {
   useEffect(() => { const d = document.documentElement.dataset; d.theme = prefs.theme; d.accent = prefs.accent; if (prefs.reduced) d.reduced = ""; else delete d.reduced; }, [prefs.theme, prefs.accent, prefs.reduced]);
   useEffect(() => { if (conn?.current?.up) useApp.setState({ up: true }); }, [conn?.current?.up]);
   useEffect(() => { let off = () => {}; void onDrop((dropping) => useApp.setState({ dropping: dropping && useApp.getState().page.p === "room" }), (paths) => { const p = useApp.getState().page; if (p.p === "room") void act(() => rpc("share.add", { room: p.id, paths })); }).then((f) => { off = f; }); return () => off(); }, []);
+  // The mouse's back button and Alt+Left behave as in a browser.
+  useEffect(() => { const m = (e: MouseEvent) => { if (e.button === 3) { e.preventDefault(); useApp.getState().back(); } }, k = (e: KeyboardEvent) => { if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); useApp.getState().back(); } }; window.addEventListener("mouseup", m); window.addEventListener("keydown", k); return () => { window.removeEventListener("mouseup", m); window.removeEventListener("keydown", k); }; }, []);
   const room = page.p === "room" ? page.id : null, last = useApp((s) => s.page.p === "room" ? s.page.id : null); useEffect(() => { if (last) lastRoom = last; }, [last]);
   if (!conn || !boot.data) return <div className="grid h-full place-items-center bg-ground"><Mark size={44} /></div>;
-  const view = !conn.current ? <Onboarding /> : !prefs.setup ? <Setup /> : <div className={cx("flex h-full flex-col bg-ground", watching && room && "invisible")} inert={!!(watching && room)}><div className="flex min-h-0 flex-1"><Sidebar /><main className="min-w-0 flex-1">{room ? <RoomPage key={room} id={room} /> : <div className="h-full overflow-y-auto px-8 pb-12"><div className="mx-auto max-w-[1500px]">{page.p === "home" ? <Home /> : page.p === "rooms" ? <Rooms /> : page.p === "downloads" ? <Downloads /> : page.p === "history" ? <History /> : page.p === "watchlist" ? <Watchlist /> : page.p === "friends" ? <Friends /> : page.p === "settings" ? <Settings tab={page.tab} /> : null}</div></div>}</main></div>{player.media && !watching && lastRoom && <MiniPlayer roomId={lastRoom} />}</div>;
-  return <Suspense fallback={<div className="h-full bg-ground" />}>{view}{conn.current && prefs.setup && watching && room && <Watching id={room} />}{editing && <Editor id={editing} />}
+  const view = !conn.current ? <Onboarding /> : !prefs.setup ? <Setup /> : <div className={cx("flex h-full flex-col bg-ground", watching && room && "invisible")} inert={!!(watching && room)}><div className="flex min-h-0 flex-1"><Sidebar /><main className="min-w-0 flex-1">{room ? <RoomPage key={room} id={room} /> : <Scroller>{page.p === "ratings" ? <Ratings /> : page.p === "title" ? <TitlePage key={page.key} k={page.key} /> : <div className={cx("page pb-12", page.p === "home" ? "px-10" : "mx-auto max-w-[1720px] px-10")}>{page.p === "home" ? <Home /> : page.p === "rooms" ? <Rooms /> : page.p === "downloads" ? <Downloads /> : page.p === "history" ? <History /> : page.p === "watchlist" ? <Watchlist /> : page.p === "friends" ? <Friends /> : page.p === "settings" ? <Settings tab={page.tab} /> : null}</div>}</Scroller>}</main></div>{player.media && !watching && lastRoom && <MiniPlayer roomId={lastRoom} />}</div>;
+  return <Suspense fallback={<div className="h-full bg-ground" />}>{view}{conn.current && prefs.setup && watching && room && <Watching id={room} />}{conn.current && prefs.setup && <RatingWindows />}{editing && <Editor id={editing} />}
     <div role="status" className="pointer-events-none fixed inset-x-0 bottom-20 z-[95] flex flex-col items-center gap-2"><LazyMotion features={domAnimation}><AnimatePresence>{toasts.map((t) => <m.div key={t.id} dir="auto" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: prefs.reduced ? 0 : 0.15 }} className={cx("max-w-[560px] rounded-md bg-lift px-4 py-2.5 text-sm shadow-2xl ring-1", t.bad ? "text-ink ring-bad/60" : "ring-line")}>{t.text}</m.div>)}</AnimatePresence></LazyMotion></div></Suspense>;
 }
 let lastRoom: string | null = null;

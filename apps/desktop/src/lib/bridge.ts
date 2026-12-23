@@ -16,6 +16,7 @@ export type EngineEvent =
   | { t: "subjob"; job: SubJob }
   | ({ t: "player" } & PlayerTick)
   | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" }
+  | { t: "finished"; media: string; room: string }
   | { t: "link"; up: boolean } | { t: "host"; error?: string };
 export interface PlayerTick {
   media: string | null; position?: number | null; duration?: number | null; paused?: boolean; ready?: boolean; buffering?: boolean; cached?: number | null; drift?: number;
@@ -68,5 +69,7 @@ export async function setFullscreen(on: boolean) {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().setFullscreen(on);
 }
+/** Opens one of the web pages the app links to, in the default browser. The native side refuses any other address. */
+export async function openLink(url: string) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("open_link", { url }); } else window.open(url, "_blank", "noopener"); }
 /** Shows a file in Explorer. It never opens or runs the file. */
 export async function reveal(path: string) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("reveal", { path }); } }

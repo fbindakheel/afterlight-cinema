@@ -56,7 +56,7 @@ export function Slider({ value, set, min = 0, max = 100, step = 1, label, classN
   return <input type="range" aria-label={label} min={min} max={max} step={step} value={v} style={{ "--v": `${((v - min) / (max - min || 1)) * 100}%` } as React.CSSProperties} className={className}
     onPointerDown={() => setDrag(true)} onPointerUp={(e) => { setDrag(false); if (!live) set(Number(e.currentTarget.value)); }} onKeyUp={() => !live && set(v)} onChange={(e) => { const x = Number(e.target.value); setV(x); if (live) set(x); }} />;
 }
-const hue = (s: string) => ([...s].reduce((a, c) => (Math.imul(a, 31) + c.codePointAt(0)!) >>> 0, 7) * 137.508) % 360;
+export const hue = (s: string) => ([...s].reduce((a, c) => (Math.imul(a, 31) + c.codePointAt(0)!) >>> 0, 7) * 137.508) % 360;
 export function Avatar({ user, size = 32, ring, dot }: { user: Pick<User, "id" | "display_name" | "avatar" | "online">; size?: number; ring?: boolean; dot?: boolean }) {
   return <span className="relative inline-block shrink-0" style={{ width: size, height: size }}>
     {user.avatar ? <img src={user.avatar} alt="" className="size-full rounded-full object-cover" /> : <span aria-hidden className="grid size-full place-items-center rounded-full font-semibold" style={{ background: `oklch(0.36 0.07 ${hue(user.id)})`, color: `oklch(0.93 0.04 ${hue(user.id)})`, fontSize: size * 0.42 }}>{[...user.display_name][0]?.toUpperCase()}</span>}

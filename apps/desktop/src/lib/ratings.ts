@@ -1,0 +1,73 @@
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { create } from "zustand";
+import { api, rpc } from "./bridge";
+import { act, qc, toast, useApp } from "./state";
+import type { Card, Mine, TitleInfo, User } from "./types";
+
+export const words = ["", "Terrible", "Very Bad", "Bad", "Below Average", "Average", "Decent", "Good", "Great", "Excellent", "Masterpiece"];
+export const kindName = (c: Pick<Card, "kind" | "series">) => c.kind === "tv" ? "Series" : c.kind === "anime" ? (c.series ? "Anime" : "Anime film") : "Film";
+export const sourceName = (key: string) => key.startsWith("tmdb") ? "TMDB" : key.startsWith("kitsu") ? "Kitsu" : "";
+/** TMDB pictures are stored without a size, so each place asks only for what it shows. */
+export const pic = (p: string | null | undefined, size: string) => !p ? undefined : p.startsWith("tmdb:") ? `https://image.tmdb.org/t/p/${size}${p.slice(5)}` : p;
+export const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+export const dayText = (d: string) => new Date(`${d}T12:00`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+
+export type Kind = "" | "movie" | "tv" | "anime";
+export interface Page { items: Card[]; more: boolean; notes: string[] }
+export interface Entry { card: Card; entry: Mine; yours: number | null; runtime: number | null }
+export interface Filters { q: string; genre: string; show: string; sort: string }
+export interface Stats {
+  watched: number; rated: number; movies: number; tv: number; anime: number; average: number | null; masterpieces: number; favorites: number; spread: number[];
+  genre: string | null; genres: { name: string; count: number }[]; decade: number | null; decades: { decade: number; count: number }[];
+  film_minutes: number; films_without_length: number; tracked_seconds: number; years: { year: number; count: number }[]; year: number | null; months: number[]; undated: number; best: Card[];
+}
+/** Where you were on the Ratings page, so coming back from a title returns to the same spot. */
+export const useBrowse = create<{ tab: string; kind: Kind; q: string; view: "grid" | "list"; filters: Filters; friend: string | null }>(() => ({ tab: "discover", kind: "", q: "", view: "grid", filters: { q: "", genre: "", show: "", sort: "" }, friend: null }));
+/** The one rating window. `media` links it to a file someone just watched. */
+export const useRating = create<{ card: Card | null; media: string | null; log: boolean; prefill: string }>(() => ({ card: null, media: null, log: false, prefill: "" }));
+export const rate = (card: Card, media: string | null = null) => useRating.setState({ card, media, log: false });
+
+const MIN = 60_000;
+export const useCatalog = () => useQuery({ queryKey: ["cat", "status"], queryFn: () => api<{ tmdb: boolean }>("cat.status") });
+export const useTitle = (key: string) => useQuery({ queryKey: ["cat", "title", key], queryFn: () => api<TitleInfo>("cat.title", { key }), staleTime: 10 * MIN, placeholderData: () => { const card = findCard(key); return card ? { card, released: null, runtime: null, seasons: null, episodes: null, language: "", status: "", cast: [], makers: [], link: null, related: [], recommended: [], watches: [], friends: [] } : undefined; } });
+/** A card already on screen somewhere, so a title page opens with its picture instead of a blank. */
+function findCard(key: string): Card | undefined {
+  for (const [, d] of qc.getQueriesData<{ pages?: Page[] }>({ queryKey: ["cat"] })) for (const p of d?.pages ?? []) { const c = p.items?.find((x) => x.key === key); if (c) return c; }
+  return undefined;
+}
+const pages = (key: unknown[], method: string, params: object, enabled: boolean, staleTime: number) => ({
+  queryKey: ["cat", ...key], enabled, staleTime, gcTime: 15 * MIN, initialPageParam: 1, placeholderData: keepPreviousData,
+  queryFn: ({ pageParam }: { pageParam: number }) => api<Page>(method, { ...params, page: pageParam }), getNextPageParam: (last: Page, all: Page[]) => (last.more && all.length < 25 ? all.length + 1 : undefined),
+});
+export const useShelf = (id: string, kind: Kind, enabled: boolean) => useInfiniteQuery({ ...pages(["shelf", id, kind], "cat.shelf", { id, kind }, enabled, 30 * MIN), placeholderData: undefined });
+export const useSearch = (q: string, kind: Kind) => useInfiniteQuery(pages(["search", q, kind], "cat.search", { q, kind }, q.length > 1, 30 * MIN));
+export const useLibrary = (user: string | null, kind: Kind, f: Filters) => useInfiniteQuery({
+  queryKey: ["lib", "list", user, kind, f], initialPageParam: 0, placeholderData: keepPreviousData, queryFn: ({ pageParam }) => api<{ items: Entry[]; total: number; genres: string[] }>("lib.list", { user, kind, ...f, offset: pageParam }),
+  getNextPageParam: (last, all) => { const n = all.reduce((a, p) => a + p.items.length, 0); return n < last.total && last.items.length ? n : undefined; },
+});
+export const useStats = (year: number | null) => useQuery({ queryKey: ["lib", "stats", year], queryFn: () => api<Stats>("lib.stats", { year }), placeholderData: keepPreviousData });
+export interface FriendsData { people: { user: User; watched: number; rated: number; average: number | null }[]; recent: { user: User; card: Card; entry: Mine; at: number }[] }
+export const useFriendRatings = () => useQuery({ queryKey: ["lib", "friends"], queryFn: () => api<FriendsData>("lib.friends") });
+export const useCompare = (user: string) => useQuery({ queryKey: ["lib", "compare", user], queryFn: () => api<{ user: User; both: number; gap: number | null; items: { card: Card; yours: number | null; theirs: number | null; favorite: boolean }[] }>("lib.compare", { user }) });
+export const useMediaTitle = (media: string | null | undefined) => useQuery({ queryKey: ["cat", "media", media], enabled: !!media, staleTime: 30 * MIN, queryFn: () => api<{ card: Card | null; options: Card[]; asked: boolean }>("cat.media", { media }) });
+export const useFrame = (media: string | null | undefined, enabled: boolean) => useQuery({ queryKey: ["frame", media], enabled: !!media && enabled, staleTime: Infinity, gcTime: 5 * MIN, queryFn: () => rpc<string | null>("media.frame", { id: media }) });
+
+export type Patch = Partial<{ rating: number | null; watched: boolean; again: boolean; day: string | null; favorite: boolean; wanted: boolean; review: string; visibility: string }>;
+/** Saves on the host, then updates every copy of this title on screen. Nothing is shown as saved before it is. */
+export async function save(card: Card, patch: Patch, done?: string): Promise<Mine | undefined> {
+  const mine = await act(() => api<Mine>("lib.save", { key: card.key, ...patch }), done);
+  if (mine) {
+    const fix = (c: Card) => (c.key === card.key ? { ...c, mine } : c);
+    qc.setQueriesData<{ pages?: Page[] }>({ queryKey: ["cat"], predicate: (q) => ["shelf", "search"].includes(String(q.queryKey[1])) }, (d) => d?.pages ? { ...d, pages: d.pages.map((p) => ({ ...p, items: p.items.map(fix) })) } : d);
+    qc.setQueriesData<TitleInfo>({ queryKey: ["cat", "title"] }, (d) => d && { ...d, card: fix(d.card), related: d.related.map(fix), recommended: d.recommended.map(fix) });
+    void qc.invalidateQueries({ queryKey: ["cat", "title", card.key] }); void qc.invalidateQueries({ queryKey: ["lib"] });
+  }
+  return mine;
+}
+export const toggleWanted = (c: Card) => void save(c, { wanted: !c.mine?.wanted }, c.mine?.wanted ? "Removed from your watchlist." : "Added to your watchlist.");
+export const toggleWatched = (c: Card) => {
+  if (c.mine?.watched && (c.mine.rating || c.mine.times > 1)) { toast("Open the rating to remove it, so nothing is lost by accident."); rate(c); return; }
+  void save(c, c.mine?.watched ? { watched: false } : { watched: true, day: localDay() }, c.mine?.watched ? "Marked as not watched." : "Marked as watched.");
+};
+export const openTitle = (c: Pick<Card, "key">) => useApp.getState().go({ p: "title", key: c.key });
+export const suggestTo = (c: Card, room: string, minutes: number | null) => act(() => api("watch.add", { room, title: c.title, kind: c.kind, genre: c.genres[0] ?? "", year: c.year, minutes, note: "" }), "Suggested to the room.");

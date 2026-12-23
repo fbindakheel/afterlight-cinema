@@ -35,6 +35,14 @@ input, textarea, .selectable { user-select: text; }
 .lit::before { content: ""; position: absolute; inset-inline: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--lit, var(--glow)) 30%, var(--lit, var(--glow)) 70%, transparent); }
 .lit::after { content: ""; position: absolute; inset-inline: 0; bottom: 0; height: 110px; background: radial-gradient(48% 100% at 50% 100%, color-mix(in srgb, var(--lit, var(--glow)) 26%, transparent), transparent); pointer-events: none; }
 
+/* Keeps the picture's own proportions at full height, against the right edge. Windows narrower than the
+   picture crop its sides, a little more from the left, where the text sits. */
+.backdrop { position: absolute; top: 0; right: 0; height: 100%; width: auto; max-width: none; min-width: min(100%, 720px); object-fit: cover; object-position: 50% 30%; mask-image: linear-gradient(90deg, transparent, #000 38%); }
+.strip { scrollbar-width: none; scroll-snap-type: x proximity; }
+.strip > * { flex: 0 0 clamp(132px, 9vw, 210px); scroll-snap-align: start; }
+.page { animation: page 160ms ease-out; }
+@keyframes page { from { opacity: 0; } }
+
 .skeleton { background: linear-gradient(90deg, var(--raised), var(--lift), var(--raised)); background-size: 200% 100%; animation: sheen 1.4s linear infinite; border-radius: var(--radius-md); }
 @keyframes sheen { to { background-position: -200% 0; } }
 @keyframes pop { from { opacity: 0; transform: translateY(4px); } }
