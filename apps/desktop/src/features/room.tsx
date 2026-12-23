@@ -32,13 +32,13 @@ export function useMediaMenu(room: Room, on: { details: (m: Media) => void; subs
 }
 const Chip = ({ children, tone }: { children: React.ReactNode; tone?: string }) => <span className={cx("rounded-sm px-1.5 py-px text-xs whitespace-nowrap", tone ?? "bg-white/8 text-soft")}>{children}</span>;
 
-const first = (l: string) => l === "ar" ? 0 : l === "en" ? 1 : 2;
+const place = (l: string) => l === "ar" ? 0 : l === "en" ? 1 : 2;
 function MediaRow({ m, room, menu, onSubs }: { m: Media; room: Room; menu: Item[]; onSubs: () => void }) {
   const { data: local } = useLocal(), { data: dl } = useDownloads(); const job = useApp((s) => s.jobs[m.id]);
   const f = local?.get(m.hash), t = dl?.items.find((x) => x.hash === m.hash && x.kind === "download" && x.status !== "done"), av = m.kind === "video" || m.kind === "audio", now = room.playback.media === m.id;
   const name = (id: string) => room.members.find((x) => x.user.id === id)?.user.display_name ?? "a former member";
   const here = !!f || m.online_sources.length > 0; const kept = f && f.origin !== "cache";
-  const have = [...new Set(m.subs.map((s) => s.lang))].sort((x, y) => first(x) - first(y) || x.localeCompare(y)), subs = have.slice(0, 2); const making = job && !["done", "failed"].includes(job.stage);
+  const have = [...new Set(m.subs.map((s) => s.lang))].sort((x, y) => place(x) - place(y) || x.localeCompare(y)), subs = have.slice(0, 2); const making = job && !["done", "failed"].includes(job.stage);
   return <Context items={menu}><div className="@container"><div className={cx("group flex flex-wrap items-center gap-x-4 gap-y-1 @2xl:flex-nowrap rounded-lg p-2.5 transition-colors duration-100 hover:bg-white/5", now && "bg-white/4")}>
     {av || m.kind === "image" ? <Art media={m.id} title={m.title} className="aspect-video w-36 shrink-0 rounded-md @2xl:w-44">{av && <><span className="num absolute right-1.5 bottom-1.5 rounded-sm bg-black/80 px-1.5 text-xs">{clock(m.info.duration)}</span>{here && can(room.my_role, room.perms.play) && <button aria-label={`Play ${m.title} for everyone`} onClick={() => now ? useApp.setState({ watching: true }) : void play("load", { media: m.id })} className="absolute inset-0 grid place-items-center bg-black/45 opacity-0 transition-opacity duration-100 group-hover:opacity-100 focus-visible:opacity-100"><Play size={30} fill="currentColor" /></button>}</>}</Art> : <div className="grid aspect-video w-36 shrink-0 place-items-center @2xl:w-44 rounded-md bg-lift text-faint"><FileText size={26} /></div>}
     <div className="min-w-0 flex-1 basis-48"><div className="flex items-center gap-2"><h3 dir="auto" className="truncate font-medium">{fullTitle(m)}</h3>{now && <Chip tone="bg-live/15 text-live">Playing</Chip>}</div>
