@@ -155,7 +155,7 @@ pub fn guess_lang(c: &[Cue]) -> &'static str {
     }
     // The commonest small words tell the larger European languages apart well enough for a label.
     let small: [(&'static str, &[&str]); 6] = [
-        ("fr", &["je", "est", "les", "vous", "pas", "que", "une", "des", "c", "qu"]),
+        ("fr", &["je", "tu", "est", "les", "nous", "vous", "pas", "ne", "ça", "au", "une", "des", "c", "qu"]),
         ("es", &["que", "no", "los", "una", "por", "está", "qué", "para", "pero", "el"]),
         ("de", &["ich", "nicht", "und", "der", "das", "ist", "sie", "wir", "ein", "du"]),
         ("it", &["che", "non", "sono", "una", "per", "il", "ma", "di", "è", "mi"]),

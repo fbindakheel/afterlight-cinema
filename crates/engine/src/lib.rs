@@ -65,6 +65,7 @@ pub struct Engine {
     pub(crate) ai_slot: Semaphore,
     pub(crate) syncs: Mutex<HashMap<String, subshare::Sync>>,
     pub(crate) sync_slot: Semaphore,
+    sub_turn: tokio::sync::Mutex<()>,
     pub(crate) sub_bodies: Mutex<Vec<(String, String, String)>>,
     pub(crate) runtime_lock: tokio::sync::Mutex<()>,
     pub(crate) installs: Mutex<HashMap<String, Value>>,
@@ -145,6 +146,7 @@ impl Engine {
             share_slot: Semaphore::new(1),
             syncs: Default::default(),
             sync_slot: Semaphore::new(1),
+            sub_turn: Default::default(),
             sub_bodies: Default::default(),
             subjobs: Default::default(),
             sub_cancel: Default::default(),
@@ -1046,6 +1048,8 @@ impl Engine {
             margin: u32,
         }
         let a: A = arg(v)?;
+        // One at a time and in order, so the last choice is the one that stays.
+        let _turn = self.sub_turn.lock().await;
         let p = self.player()?;
         let ours = || -> Vec<String> {
             let n = p.num("track-list/count").unwrap_or(0.0) as usize;

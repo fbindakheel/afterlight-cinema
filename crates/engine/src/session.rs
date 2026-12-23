@@ -467,6 +467,7 @@ impl Engine {
                 |i| json!({"title": p.get(&format!("chapter-list/{i}/title")), "time": p.num(&format!("chapter-list/{i}/time"))}),
             )
             .collect();
-        json!({"tracks": tracks, "chapters": ch})
+        let line = json!({"text": p.get("sub-text"), "delay": p.num("sub-delay"), "at": p.num("time-pos")});
+        json!({"tracks": tracks, "chapters": ch, "line": line})
     }
 }

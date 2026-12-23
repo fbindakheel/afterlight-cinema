@@ -57,7 +57,7 @@ export async function pickFiles(opts: { folder?: boolean; subtitles?: boolean } 
   return r === null ? [] : Array.isArray(r) ? r : [r];
 }
 export async function onDrop(over: (on: boolean) => void, drop: (paths: string[]) => void): Promise<() => void> {
-  if (!native) return () => {};
+  if (!native) { const f = (e: Event) => drop((e as CustomEvent<string[]>).detail); window.addEventListener("test-drop", f); return () => window.removeEventListener("test-drop", f); }
   const { getCurrentWebview } = await import("@tauri-apps/api/webview");
   return getCurrentWebview().onDragDropEvent((e) => {
     if (e.payload.type === "enter") over(true);

@@ -9,7 +9,7 @@ permissions:
 jobs:
   translate:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix: { model: [hy-mt2, gemma4] }
@@ -19,6 +19,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: |
           for i in 1 2 3; do timeout 200 sudo apt-get -o Acquire::http::Timeout=20 update && timeout 300 sudo apt-get -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg libmpv2 && break; done
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet; curl -fsSL https://ollama.com/install.sh | sh; ollama --version; df -h / | tail -1
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet; curl -fsSL https://ollama.com/install.sh | sh; ollama --version; df -h / | tail -1; free -g
       - run: cargo test --locked -p afterlight-engine --test party specialist -- --nocapture
         env: { AFTERLIGHT_TEST_OLLAMA: "http://127.0.0.1:11434", AFTERLIGHT_TEST_TRANSLATOR: "${{ matrix.model }}" }
