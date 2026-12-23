@@ -1,0 +1,655 @@
+use crate::{auth, ApiError, App, Seat, R};
+use afterlight_protocol::*;
+use afterlight_sync::{expected, halted, rebase};
+use axum::http::StatusCode;
+use base64::{engine::general_purpose::STANDARD as B64S, Engine};
+use rusqlite::{params, types::ToSql, Connection, OptionalExtension};
+use serde::{de::DeserializeOwned, Deserialize};
+use serde_json::{json, Value};
+
+/// Commands take effect slightly in the future so every client starts on the same instant.
+const LEAD: i64 = 450;
+const COUNTDOWN: i64 = 8000;
+
+fn de<T: DeserializeOwned>(v: Value) -> R<T> { serde_json::from_value(v).map_err(|e| ApiError::bad(format!("Invalid request: {e}"))) }
+fn js<T: serde::Serialize>(v: T) -> R<Value> { Ok(serde_json::to_value(v).unwrap()) }
+fn text(s: &str, max: usize, what: &str) -> R<String> {
+    let s: String = s.trim().chars().filter(|c| !c.is_control() || *c == '\n').collect();
+    if s.chars().count() > max { return Err(ApiError::bad(format!("{what} can be at most {max} characters."))); }
+    Ok(s)
+}
+fn need(s: &str, max: usize, what: &str) -> R<String> { let s = text(s, max, what)?; if s.is_empty() { Err(ApiError::bad(format!("{what} can't be empty."))) } else { Ok(s) } }
+/// Pictures travel as small data URLs. Only raster types: SVG could carry script.
+fn picture(s: Option<String>, max: usize) -> R<Option<String>> {
+    let Some(s) = s.filter(|s| !s.is_empty()) else { return Ok(None) };
+    if !["data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,"].iter().any(|p| s.starts_with(p)) { return Err(ApiError::bad("Pictures must be JPEG, PNG or WebP.")); }
+    if s.len() > max { return Err(ApiError::bad("That picture is too large.")); }
+    Ok(Some(s))
+}
+
+fn new_session(c: &Connection, user: &str) -> R<Value> {
+    let t = auth::random_token();
+    c.execute("INSERT INTO sessions VALUES(?,?,?)", params![auth::token_hash(&t), user, now_ms() + 60 * 86_400_000])?;
+    Ok(json!({"token": t, "user": user}))
+}
+pub fn register(app: &App, v: Value) -> R<Value> {
+    #[derive(Deserialize)] struct A { username: String, display_name: String, password: String, code: String }
+    let a: A = de(v)?;
+    if !(3..=24).contains(&a.username.len()) || !a.username.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) {
+        return Err(ApiError::bad("Usernames are 3 to 24 letters, digits, dots, dashes or underscores."));
+    }
+    if a.password.chars().count() < 8 { return Err(ApiError::bad("Use a password of at least 8 characters.")); }
+    let name = need(&a.display_name, 40, "Display name")?;
+    let pass = auth::hash_password(&a.password);
+    let c = app.db.lock();
+    let empty: bool = c.query_row("SELECT count(*)=0 FROM users", [], |r| r.get(0))?;
+    let ok = if empty { a.code == app.setup_code } else { valid_invite(&c, &a.code)?.is_some() };
+    if !ok { return Err(ApiError(StatusCode::FORBIDDEN, "That invitation is invalid or has expired. Ask for a new one.".into())); }
+    let id = auth::random_id();
+    let n = c.execute("INSERT OR IGNORE INTO users(id,username,display_name,pass,created) VALUES(?,?,?,?,?)", params![id, a.username, name, pass, now_ms()])?;
+    if n == 0 { return Err(ApiError(StatusCode::CONFLICT, "That username is taken on this host.".into())); }
+    new_session(&c, &id)
+}
+pub fn login(app: &App, v: Value) -> R<Value> {
+    #[derive(Deserialize)] struct A { username: String, password: String }
+    let a: A = de(v)?;
+    let row: Option<(String, String)> = app.db.lock().query_row("SELECT id,pass FROM users WHERE username=?", [&a.username], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    // Spend the same time whether or not the account exists.
+    let ok = match &row { Some((_, h)) => auth::check_password(&a.password, h), None => { auth::hash_password(&a.password); false } };
+    if !ok { return Err(ApiError(StatusCode::UNAUTHORIZED, "Wrong username or password.".into())); }
+    new_session(&app.db.lock(), &row.unwrap().0)
+}
+fn valid_invite(c: &Connection, code: &str) -> R<Option<String>> {
+    Ok(c.query_row("SELECT room FROM invites WHERE code=? AND (expires IS NULL OR expires>?) AND (uses_left IS NULL OR uses_left>0)", params![code.trim().to_uppercase(), now_ms()], |r| r.get(0)).optional()?)
+}
+
+pub fn role(c: &Connection, room: &str, user: &str) -> R<Role> {
+    c.query_row("SELECT role FROM members WHERE room=? AND user=?", [room, user], |r| r.get::<_, String>(0)).optional()?.map(|s| Role::parse(&s)).ok_or_else(ApiError::hidden)
+}
+fn perms(c: &Connection, room: &str) -> R<Perms> {
+    Ok(serde_json::from_str(&c.query_row("SELECT perms FROM rooms WHERE id=?", [room], |r| r.get::<_, String>(0))?).unwrap_or_default())
+}
+pub fn allow(c: &Connection, room: &str, user: &str, f: impl Fn(&Perms) -> Role, what: &str) -> R<Role> {
+    let r = role(c, room, user)?;
+    if r < f(&perms(c, room)?) { return Err(ApiError::denied(what)); }
+    Ok(r)
+}
+fn media_room(c: &Connection, media: &str) -> R<String> { c.query_row("SELECT room FROM media WHERE id=?", [media], |r| r.get(0)).optional()?.ok_or_else(ApiError::hidden) }
+
+fn user(app: &App, c: &Connection, id: &str) -> R<User> {
+    let mut u = c.query_row("SELECT id,username,display_name,avatar,status FROM users WHERE id=?", [id], |r| Ok(User { id: r.get(0)?, username: r.get(1)?, display_name: r.get(2)?, avatar: r.get(3)?, status: r.get(4)?, online: false }))?;
+    u.online = app.online(id);
+    Ok(u)
+}
+fn playback(c: &Connection, room: &str) -> R<Playback> {
+    Ok(serde_json::from_str(&c.query_row("SELECT playback FROM rooms WHERE id=?", [room], |r| r.get::<_, String>(0))?).unwrap_or_default())
+}
+fn put_playback(app: &App, c: &Connection, room: &str, p: &mut Playback) -> R<Value> {
+    p.rev += 1;
+    c.execute("UPDATE rooms SET playback=? WHERE id=?", params![serde_json::to_string(p).unwrap(), room])?;
+    let _ = app;
+    Ok(json!({"t":"playback","room":room,"playback":p}))
+}
+fn activity(c: &Connection, room: &str, user: &str, what: &str) -> R<()> {
+    c.execute("INSERT INTO activity VALUES(?,?,?,?)", params![room, now_ms(), user, what])?;
+    Ok(())
+}
+
+pub fn presence(app: &App, user: &str) {
+    let rooms: Vec<String> = { let c = app.db.lock(); let mut q = c.prepare("SELECT room FROM members WHERE user=?").unwrap(); let v = q.query_map([user], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default(); v };
+    for r in rooms { app.changed(&r, "members"); app.changed(&r, "media"); }
+}
+pub fn sources_changed(app: &App, user: &str) { presence(app, user) }
+
+fn in_room(app: &App, room: &str, except: &str) -> Vec<String> {
+    app.live.lock().conns.iter().filter(|(u, v)| *u != except && v.iter().any(|c| c.room.as_deref() == Some(room))).map(|x| x.0.clone()).collect()
+}
+pub fn entered_room(app: &App, user: &str, room: &str) {
+    let ev = { let c = app.db.lock(); playback(&c, room).ok().filter(|p| p.host.is_none()).and_then(|mut p| { p.host = Some(user.into()); put_playback(app, &c, room, &mut p).ok() }) };
+    if let Some(e) = ev { app.broadcast(room, e); }
+    app.changed(room, "members");
+}
+/// Releases everything a departing member was holding: the seat, the smart pause and the host role.
+pub fn left_room(app: &App, user: &str, room: &str, dropped: bool) {
+    if app.live.lock().conns.get(user).is_some_and(|v| v.iter().any(|c| c.room.as_deref() == Some(room))) { return; }
+    app.live.lock().seats.remove(&(room.to_string(), user.to_string()));
+    let others = in_room(app, room, user);
+    let ev = (|| -> R<Option<Value>> {
+        let c = app.db.lock();
+        let mut p = playback(&c, room)?;
+        let before = (p.host.clone(), p.holding.len(), p.paused);
+        if p.holding.iter().any(|u| u == user) { release(&mut p, user); }
+        if p.host.as_deref() == Some(user) {
+            // Longest-standing, highest-ranked person still in the room takes over.
+            let mut ranked: Vec<(Role, i64, String)> = others.iter().filter_map(|u| c.query_row("SELECT role,joined FROM members WHERE room=? AND user=?", [room, u], |r| Ok((Role::parse(&r.get::<_, String>(0)?), -r.get::<_, i64>(1)?, u.clone()))).ok()).collect();
+            ranked.sort();
+            p.host = ranked.pop().map(|x| x.2);
+        }
+        let pol: bool = c.query_row("SELECT pause_on_leave FROM rooms WHERE id=?", [room], |r| r.get(0))?;
+        if !p.paused && (others.is_empty() || (dropped && pol)) { rebase(&mut p, now_ms()); p.paused = true; }
+        if before == (p.host.clone(), p.holding.len(), p.paused) { return Ok(None); }
+        put_playback(app, &c, room, &mut p).map(Some)
+    })();
+    if let Ok(Some(e)) = ev { app.broadcast(room, e); }
+    app.broadcast(room, json!({"t":"voice","room":room,"user":user,"on":false,"muted":false,"deafened":false}));
+    app.changed(room, "members");
+}
+fn release(p: &mut Playback, user: &str) {
+    p.holding.retain(|u| u != user);
+    if p.holding.is_empty() { p.at = now_ms() + LEAD; }
+}
+/// Smart pause: a buffering participant holds the room until they recover.
+pub fn hold(app: &App, room: &str, user: &str, buffering: bool) {
+    let ev = (|| -> R<Option<Value>> {
+        let c = app.db.lock();
+        let mut p = playback(&c, room)?;
+        let has = p.holding.iter().any(|u| u == user);
+        if buffering == has { return Ok(None); }
+        if buffering {
+            let on: bool = c.query_row("SELECT smart_pause FROM rooms WHERE id=?", [room], |r| r.get(0))?;
+            if !on || p.paused || p.media.is_none() { return Ok(None); }
+            rebase(&mut p, now_ms());
+            p.holding.push(user.into());
+        } else { release(&mut p, user); }
+        put_playback(app, &c, room, &mut p).map(Some)
+    })();
+    if let Ok(Some(e)) = ev { app.broadcast(room, e); }
+}
+
+pub fn cleanup(app: &App) {
+    let now = now_ms();
+    let stale: Vec<String> = {
+        let c = app.db.lock();
+        let _ = c.execute("DELETE FROM sessions WHERE expires<?", [now]);
+        let _ = c.execute("DELETE FROM invites WHERE expires<?", [now]);
+        let _ = c.execute("DELETE FROM parties WHERE at<?", [now - 6 * 3_600_000]);
+        let mut q = c.prepare("SELECT id FROM rooms WHERE temporary=1 AND created<?").unwrap();
+        let v = q.query_map([now - 12 * 3_600_000], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default(); v
+    };
+    for r in stale { if in_room(app, &r, "").is_empty() { let _ = app.db.lock().execute("DELETE FROM rooms WHERE id=?", [&r]); } }
+}
+
+pub fn ticket(app: &App, user: &str, media: &str) -> R<(String, String)> {
+    let c = app.db.lock();
+    let (room, hash): (String, String) = c.query_row("SELECT room,hash FROM media WHERE id=?", [media], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    allow(&c, &room, user, |p| p.download, "stream or download files")?;
+    let t = auth::sign_ticket(&app.key, &auth::Ticket { hash: hash.clone(), user: user.into(), exp: now_ms() + 600_000 });
+    Ok((hash, t))
+}
+
+fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limit: u32) -> R<Vec<Media>> {
+    let mut q = c.prepare(&format!("SELECT m.id,m.room,m.hash,m.size,m.name,m.kind,m.title,m.season,m.episode,m.year,m.info,m.uploader,m.created,m.intro_a,m.intro_b,m.credits,
+        (SELECT avg(stars) FROM ratings WHERE media=m.id),(SELECT stars FROM ratings WHERE media=m.id AND user=?1) FROM media m WHERE {cond} ORDER BY m.created DESC LIMIT {limit}"))?;
+    let rows = q.query_map([user, arg], |r| Ok(Media {
+        id: r.get(0)?, room: r.get(1)?, hash: r.get(2)?, size: r.get::<_, i64>(3)? as u64, name: r.get(4)?, kind: r.get(5)?, title: r.get(6)?, season: r.get(7)?, episode: r.get(8)?, year: r.get(9)?,
+        info: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(), uploader: r.get(11)?, created: r.get(12)?, online_sources: vec![], all_sources: vec![], subs: vec![],
+        intro: r.get::<_, Option<f64>>(13)?.zip(r.get(14)?), credits: r.get(15)?, rating: r.get(16)?, my_rating: r.get(17)?,
+    }))?.collect::<Result<Vec<_>, _>>()?;
+    let mut sq = c.prepare_cached("SELECT s.user FROM sources s JOIN members m ON m.user=s.user AND m.room=? WHERE s.hash=?")?;
+    let mut bq = c.prepare_cached("SELECT id,lang,format,origin,detail,flagged,cues FROM subs WHERE media=? ORDER BY created")?;
+    rows.into_iter().map(|mut m| {
+        m.all_sources = sq.query_map([&m.room, &m.hash], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        m.online_sources = m.all_sources.iter().filter(|u| app.online(u)).cloned().collect();
+        m.subs = bq.query_map([&m.id], |r| Ok(SubMeta { id: r.get(0)?, lang: r.get(1)?, format: r.get(2)?, origin: r.get(3)?, detail: r.get(4)?, flagged: r.get(5)?, cues: r.get(6)? }))?.collect::<Result<_, _>>()?;
+        Ok(m)
+    }).collect()
+}
+
+fn messages(app: &App, c: &Connection, cond: &str, args: &[&dyn ToSql]) -> R<Vec<Message>> {
+    let mut q = c.prepare(&format!("SELECT id,room,author,text,reply_to,media_time,media,image,attachment,created,edited FROM messages WHERE {cond} ORDER BY created DESC LIMIT 60"))?;
+    let mut rx = c.prepare_cached("SELECT emoji,user FROM reactions WHERE message=? ORDER BY rowid")?;
+    let rows: Vec<(Message, String)> = q.query_map(args, |r| Ok((Message {
+        id: r.get(0)?, room: r.get(1)?, author: User { id: String::new(), username: String::new(), display_name: String::new(), avatar: None, status: String::new(), online: false },
+        text: r.get(3)?, reply_to: r.get(4)?, media_time: r.get(5)?, media: r.get(6)?, image: r.get(7)?, attachment: r.get(8)?, created: r.get(9)?, edited: r.get(10)?, reactions: vec![] }, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (mut m, a) in rows {
+        m.author = user(app, c, &a)?;
+        for x in rx.query_map([&m.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (e, u) = x?;
+            match m.reactions.iter_mut().find(|r| r.emoji == e) { Some(r) => r.users.push(u), None => m.reactions.push(Reaction { emoji: e, users: vec![u] }) }
+        }
+        out.push(m);
+    }
+    out.reverse();
+    Ok(out)
+}
+fn queue(c: &Connection, room: &str) -> R<Vec<String>> { let mut q = c.prepare_cached("SELECT media FROM queue WHERE room=? ORDER BY pos")?; let v = q.query_map([room], |r| r.get(0))?.collect::<Result<_, _>>()?; Ok(v) }
+fn write_queue(c: &Connection, room: &str, ids: &[String]) -> R<()> {
+    let tx = c.unchecked_transaction()?;
+    tx.execute("DELETE FROM queue WHERE room=?", [room])?;
+    for (i, m) in ids.iter().enumerate() { tx.execute("INSERT OR IGNORE INTO queue SELECT ?,id,? FROM media WHERE id=? AND room=?", params![room, i as i64, m, room])?; }
+    tx.commit()?;
+    Ok(())
+}
+fn load(p: &mut Playback, media: String, host: &str, at: i64) {
+    let stay = p.host.clone().unwrap_or(host.into());
+    *p = Playback { media: Some(media), position: 0.0, paused: false, speed: 1.0, at, rev: p.rev, host: Some(stay), holding: vec![] };
+}
+
+#[derive(Deserialize)] struct RoomArg { room: String }
+#[derive(Deserialize)] struct IdArg { id: String }
+
+pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
+    let ok = || Ok(json!({}));
+    match method {
+        "logout" => { #[derive(Deserialize)] struct A { token: String } let a: A = de(v)?; app.db.lock().execute("DELETE FROM sessions WHERE hash=? AND user=?", params![auth::token_hash(&a.token), me])?; ok() }
+        "me" => js(user(app, &app.db.lock(), me)?),
+        "server.info" => js(json!({"ticket_key": auth::public_key(&app.key), "version": env!("CARGO_PKG_VERSION")})),
+        "profile.update" => {
+            #[derive(Deserialize)] struct A { display_name: String, status: String, avatar: Option<String> }
+            let a: A = de(v)?;
+            app.db.lock().execute("UPDATE users SET display_name=?,status=?,avatar=? WHERE id=?", params![need(&a.display_name, 40, "Display name")?, text(&a.status, 80, "Status")?, picture(a.avatar, 90_000)?, me])?;
+            presence(app, me);
+            ok()
+        }
+        "password.change" => {
+            #[derive(Deserialize)] struct A { old: String, new: String }
+            let a: A = de(v)?;
+            let h: String = app.db.lock().query_row("SELECT pass FROM users WHERE id=?", [me], |r| r.get(0))?;
+            if !auth::check_password(&a.old, &h) { return Err(ApiError::bad("Your current password is wrong.")); }
+            if a.new.chars().count() < 8 { return Err(ApiError::bad("Use a password of at least 8 characters.")); }
+            let h = auth::hash_password(&a.new);
+            let c = app.db.lock();
+            c.execute("UPDATE users SET pass=? WHERE id=?", [&h, me])?;
+            c.execute("DELETE FROM sessions WHERE user=?", [me])?;
+            new_session(&c, me)
+        }
+        "friends" => {
+            let c = app.db.lock();
+            let mut q = c.prepare("SELECT DISTINCT b.user FROM members a JOIN members b ON a.room=b.room WHERE a.user=?1 AND b.user<>?1")?;
+            let ids: Vec<String> = q.query_map([me], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            let mut out = vec![];
+            for id in ids {
+                let mut q = c.prepare_cached("SELECT r.id,r.name FROM rooms r JOIN members a ON a.room=r.id AND a.user=? JOIN members b ON b.room=r.id AND b.user=?")?;
+                let shared: Vec<Value> = q.query_map([me, &id], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?})))?.collect::<Result<_, _>>()?;
+                let at = app.live.lock().conns.get(&id).and_then(|v| v.iter().find_map(|c| c.room.clone())).filter(|r| shared.iter().any(|s| s["id"] == **r));
+                let watching = at.as_ref().and_then(|r| playback(&c, r).ok()).filter(|p| !halted(p)).and_then(|p| p.media).and_then(|m| c.query_row("SELECT title FROM media WHERE id=?", [m], |r| r.get::<_, String>(0)).ok());
+                out.push(json!({"user": user(app, &c, &id)?, "rooms": shared, "room": at, "watching": watching}));
+            }
+            js(out)
+        }
+
+        // ── Rooms ──────────────────────────────────────────────────────────────
+        "room.create" => {
+            #[derive(Deserialize)] struct A { name: String, #[serde(default)] description: String, #[serde(default)] temporary: bool, password: Option<String> }
+            let a: A = de(v)?;
+            let pass = a.password.filter(|p| !p.is_empty()).map(|p| auth::hash_password(&p));
+            let (id, c) = (auth::random_id(), app.db.lock());
+            c.execute("INSERT INTO rooms(id,name,description,temporary,pass,perms,playback,created) VALUES(?,?,?,?,?,?,?,?)", params![id, need(&a.name, 60, "Room name")?, text(&a.description, 300, "Description")?, a.temporary, pass, serde_json::to_string(&Perms::default()).unwrap(), serde_json::to_string(&Playback::default()).unwrap(), now_ms()])?;
+            c.execute("INSERT INTO members(room,user,role,joined,read_at) VALUES(?,?,'owner',?,?)", params![id, me, now_ms(), now_ms()])?;
+            activity(&c, &id, me, "created the room")?;
+            js(json!({"id": id}))
+        }
+        "room.list" => {
+            let c = app.db.lock();
+            let mut q = c.prepare("SELECT r.id,r.name,r.description,r.artwork,r.temporary,r.playback,m.read_at,(SELECT count(*) FROM messages x WHERE x.room=r.id AND x.created>m.read_at AND x.author<>?1),(SELECT count(*) FROM members y WHERE y.room=r.id)
+                FROM rooms r JOIN members m ON m.room=r.id AND m.user=?1 ORDER BY r.created DESC")?;
+            let rows: Vec<(RoomSummary, Playback)> = q.query_map([me], |r| Ok((RoomSummary { id: r.get(0)?, name: r.get(1)?, description: r.get(2)?, artwork: r.get(3)?, temporary: r.get(4)?, unread: r.get(7)?, member_count: r.get(8)?, online: vec![], now_playing: None, now_playing_media: None, playing: false }, serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default())))?.collect::<Result<_, _>>()?;
+            let mut out = vec![];
+            for (mut s, p) in rows {
+                for u in in_room(app, &s.id, "") { s.online.push(user(app, &c, &u)?); }
+                s.playing = !p.paused && p.media.is_some();
+                if let Some(m) = p.media { s.now_playing = c.query_row("SELECT title FROM media WHERE id=?", [&m], |r| r.get(0)).optional()?; s.now_playing_media = Some(m); }
+                out.push(s);
+            }
+            js(out)
+        }
+        "room.get" => {
+            let a: RoomArg = de(v)?;
+            let c = app.db.lock();
+            let my_role = role(&c, &a.room, me)?;
+            let mut q = c.prepare_cached("SELECT user,role FROM members WHERE room=? ORDER BY joined")?;
+            let ms: Vec<(String, String)> = q.query_map([&a.room], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            let here = in_room(app, &a.room, "");
+            let members = ms.into_iter().map(|(u, r)| {
+                let s: Seat = app.live.lock().seats.get(&(a.room.clone(), u.clone())).cloned().unwrap_or_default();
+                Ok(Member { in_room: here.contains(&u), user: user(app, &c, &u)?, role: Role::parse(&r), ready: s.ready, progress: s.progress, in_voice: s.voice, muted: s.muted, deafened: s.deafened })
+            }).collect::<R<Vec<_>>>()?;
+            let (perms, playback, queue) = (perms(&c, &a.room)?, playback(&c, &a.room)?, queue(&c, &a.room)?);
+            js(c.query_row("SELECT name,description,artwork,temporary,pass IS NOT NULL,member_limit,autoplay,smart_pause,pause_on_leave FROM rooms WHERE id=?", [&a.room], |r| Ok(Room {
+                id: a.room.clone(), name: r.get(0)?, description: r.get(1)?, artwork: r.get(2)?, temporary: r.get(3)?, has_password: r.get(4)?, member_limit: r.get(5)?, autoplay: r.get(6)?, smart_pause: r.get(7)?, pause_on_leave: r.get(8)?,
+                perms, my_role, members, playback, queue, server_time: now_ms() }))?)
+        }
+        "room.update" => {
+            #[derive(Deserialize)] struct A { room: String, name: String, description: String, artwork: Option<String>, member_limit: u32, autoplay: bool, smart_pause: bool, pause_on_leave: bool, temporary: bool, perms: Perms, password: Option<String> }
+            let a: A = de(v)?;
+            let c = app.db.lock();
+            let r = allow(&c, &a.room, me, |p| p.manage, "change room settings")?;
+            let old = perms(&c, &a.room)?;
+            // Only the owner may hand out rights, otherwise a moderator could lower `manage` for everyone.
+            if r != Role::Owner && serde_json::to_value(&a.perms).unwrap() != serde_json::to_value(&old).unwrap() { return Err(ApiError::denied("change permissions")); }
+            c.execute("UPDATE rooms SET name=?,description=?,artwork=?,member_limit=?,autoplay=?,smart_pause=?,pause_on_leave=?,temporary=?,perms=? WHERE id=?", params![need(&a.name, 60, "Room name")?, text(&a.description, 300, "Description")?, picture(a.artwork, 700_000)?, a.member_limit.clamp(2, 50), a.autoplay, a.smart_pause, a.pause_on_leave, a.temporary, serde_json::to_string(&a.perms).unwrap(), a.room])?;
+            if let Some(p) = a.password { c.execute("UPDATE rooms SET pass=? WHERE id=?", params![if p.is_empty() { None } else { Some(auth::hash_password(&p)) }, a.room])?; }
+            activity(&c, &a.room, me, "updated the room settings")?;
+            drop(c);
+            app.changed(&a.room, "room");
+            ok()
+        }
+        "room.delete" => {
+            let a: RoomArg = de(v)?;
+            if role(&app.db.lock(), &a.room, me)? != Role::Owner { return Err(ApiError::denied("delete it")); }
+            app.changed(&a.room, "deleted");
+            app.db.lock().execute("DELETE FROM rooms WHERE id=?", [&a.room])?;
+            ok()
+        }
+        "room.join" => {
+            #[derive(Deserialize)] struct A { code: String, password: Option<String> }
+            let a: A = de(v)?;
+            if !app.limiter.lock().allow(&format!("join:{me}"), 10.0, 0.1) { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into())); }
+            let c = app.db.lock();
+            let room = valid_invite(&c, &a.code)?.ok_or(ApiError(StatusCode::NOT_FOUND, "That invitation is invalid or has expired. Ask for a new one.".into()))?;
+            if role(&c, &room, me).is_ok() { return js(json!({"id": room})); }
+            let (pass, limit, n): (Option<String>, u32, u32) = c.query_row("SELECT pass,member_limit,(SELECT count(*) FROM members WHERE room=r.id) FROM rooms r WHERE id=?", [&room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            if let Some(h) = pass { if !auth::check_password(a.password.as_deref().unwrap_or(""), &h) { return Err(ApiError(StatusCode::FORBIDDEN, if a.password.is_some() { "Wrong room password." } else { "This room needs a password." }.into())); } }
+            if n >= limit { return Err(ApiError::bad("This room is full.")); }
+            c.execute("INSERT INTO members(room,user,role,joined,read_at) VALUES(?,?,'member',?,?)", params![room, me, now_ms(), now_ms()])?;
+            c.execute("UPDATE invites SET uses_left=uses_left-1 WHERE code=? AND uses_left IS NOT NULL", [a.code.trim().to_uppercase()])?;
+            activity(&c, &room, me, "joined")?;
+            drop(c);
+            app.changed(&room, "members");
+            js(json!({"id": room}))
+        }
+        "room.leave" => {
+            let a: RoomArg = de(v)?;
+            if role(&app.db.lock(), &a.room, me)? == Role::Owner { return Err(ApiError::bad("Transfer ownership or delete the room first.")); }
+            remove_member(app, &a.room, me)?;
+            ok()
+        }
+        "room.activity" => {
+            let a: RoomArg = de(v)?; let c = app.db.lock(); role(&c, &a.room, me)?;
+            let mut q = c.prepare("SELECT a.at,u.display_name,a.what FROM activity a JOIN users u ON u.id=a.user WHERE a.room=? ORDER BY a.at DESC LIMIT 100")?;
+            js(q.query_map([&a.room], |r| Ok(json!({"at": r.get::<_, i64>(0)?, "who": r.get::<_, String>(1)?, "what": r.get::<_, String>(2)?})))?.collect::<Result<Vec<_>, _>>()?)
+        }
+        "invite.create" => {
+            #[derive(Deserialize)] struct A { room: String, hours: Option<u32>, uses: Option<u32> }
+            let a: A = de(v)?;
+            let c = app.db.lock();
+            allow(&c, &a.room, me, |p| p.invite, "invite people")?;
+            let (code, expires) = (auth::invite_code(), a.hours.map(|h| now_ms() + h as i64 * 3_600_000));
+            c.execute("INSERT INTO invites VALUES(?,?,?,?,?)", params![code, a.room, me, expires, a.uses])?;
+            js(json!({"code": code, "expires": expires}))
+        }
+        "invite.list" => {
+            let a: RoomArg = de(v)?; let c = app.db.lock(); allow(&c, &a.room, me, |p| p.invite, "see invitations")?;
+            let mut q = c.prepare("SELECT code,expires,uses_left FROM invites WHERE room=? AND (expires IS NULL OR expires>?)")?;
+            js(q.query_map(params![a.room, now_ms()], |r| Ok(json!({"code": r.get::<_, String>(0)?, "expires": r.get::<_, Option<i64>>(1)?, "uses_left": r.get::<_, Option<i64>>(2)?})))?.collect::<Result<Vec<_>, _>>()?)
+        }
+        "invite.revoke" => {
+            #[derive(Deserialize)] struct A { room: String, code: String }
+            let a: A = de(v)?; let c = app.db.lock(); allow(&c, &a.room, me, |p| p.invite, "revoke invitations")?;
+            c.execute("DELETE FROM invites WHERE code=? AND room=?", [&a.code, &a.room])?; ok()
+        }
+        "member.role" => {
+            #[derive(Deserialize)] struct A { room: String, user: String, role: Role }
+            let a: A = de(v)?;
+            {
+                let c = app.db.lock();
+                if role(&c, &a.room, me)? != Role::Owner { return Err(ApiError::denied("change roles")); }
+                role(&c, &a.room, &a.user)?;
+                if a.user == me { return Err(ApiError::bad("Transfer ownership to someone else instead.")); }
+                let tx = c.unchecked_transaction()?;
+                if a.role == Role::Owner { tx.execute("UPDATE members SET role='moderator' WHERE room=? AND user=?", [&a.room, me])?; }
+                tx.execute("UPDATE members SET role=? WHERE room=? AND user=?", [a.role.as_str(), &a.room, &a.user])?;
+                tx.commit()?;
+                activity(&c, &a.room, me, if a.role == Role::Owner { "transferred ownership" } else { "changed a member's role" })?;
+            }
+            app.changed(&a.room, "room"); ok()
+        }
+        "member.remove" => {
+            #[derive(Deserialize)] struct A { room: String, user: String }
+            let a: A = de(v)?;
+            { let c = app.db.lock(); let mine = allow(&c, &a.room, me, |p| p.manage, "remove people")?; if role(&c, &a.room, &a.user)? >= mine { return Err(ApiError::denied("remove that person")); } }
+            remove_member(app, &a.room, &a.user)?; ok()
+        }
+
+        // ── Shared media ───────────────────────────────────────────────────────
+        "media.add" => {
+            #[derive(Deserialize)] struct A { room: String, hash: String, size: u64, name: String, kind: String, title: String, season: Option<u32>, episode: Option<u32>, year: Option<u32>, info: MediaInfo, thumb: Option<String>, manifest: String }
+            let a: A = de(v)?;
+            let man = B64S.decode(&a.manifest).map_err(|_| ApiError::bad("Damaged manifest."))?;
+            if a.hash.len() != 64 || !a.hash.bytes().all(|b| b.is_ascii_hexdigit()) || a.size == 0 || man.len() as u64 != a.size.div_ceil(CHUNK) * 32 { return Err(ApiError::bad("Damaged manifest.")); }
+            let thumb = a.thumb.map(|t| B64S.decode(t)).transpose().map_err(|_| ApiError::bad("Damaged thumbnail."))?.filter(|t| t.len() < 300_000);
+            let name = need(&a.name.replace(['/', '\\'], "_"), 255, "File name")?;
+            let kind = match a.kind.as_str() { "video" => "video", "audio" => "audio", "image" => "image", _ => "file" };
+            let id = {
+                let c = app.db.lock();
+                allow(&c, &a.room, me, |p| p.upload, "share files")?;
+                c.execute("INSERT INTO media(id,room,hash,size,name,kind,title,season,episode,year,info,uploader,created,thumb,manifest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(room,hash) DO NOTHING",
+                    params![auth::random_id(), a.room, a.hash, a.size as i64, name, kind, need(&a.title, 200, "Title")?, a.season, a.episode, a.year, serde_json::to_string(&a.info).unwrap(), me, now_ms(), thumb, man])?;
+                c.execute("INSERT OR IGNORE INTO sources VALUES(?,?)", [&a.hash, me])?;
+                activity(&c, &a.room, me, &format!("shared {name}"))?;
+                c.query_row("SELECT id FROM media WHERE room=? AND hash=?", [&a.room, &a.hash], |r| r.get::<_, String>(0))?
+            };
+            app.changed(&a.room, "media");
+            js(json!({"id": id}))
+        }
+        "media.list" => { let a: RoomArg = de(v)?; let c = app.db.lock(); role(&c, &a.room, me)?; js(media_rows(app, &c, me, "m.room=?2", &a.room, 1000)?) }
+        "media.get" => { let a: IdArg = de(v)?; let c = app.db.lock(); role(&c, &media_room(&c, &a.id)?, me)?; js(media_rows(app, &c, me, "m.id=?2", &a.id, 1)?.pop()) }
+        "media.recent" => { let c = app.db.lock(); js(media_rows(app, &c, me, "m.kind IN ('video','audio') AND m.room IN (SELECT room FROM members WHERE user=?2)", me, 16)?) }
+        "media.thumb" => { let a: IdArg = de(v)?; let c = app.db.lock(); role(&c, &media_room(&c, &a.id)?, me)?; let t: Option<Vec<u8>> = c.query_row("SELECT thumb FROM media WHERE id=?", [&a.id], |r| r.get(0))?; js(t.map(|t| format!("data:image/jpeg;base64,{}", B64S.encode(t)))) }
+        "media.manifest" => { let a: IdArg = de(v)?; let c = app.db.lock(); allow(&c, &media_room(&c, &a.id)?, me, |p| p.download, "stream or download files")?; let t: Vec<u8> = c.query_row("SELECT manifest FROM media WHERE id=?", [&a.id], |r| r.get(0))?; js(B64S.encode(t)) }
+        "media.update" => {
+            #[derive(Deserialize)] struct A { id: String, title: String, season: Option<u32>, episode: Option<u32>, year: Option<u32>, intro: Option<(f64, f64)>, credits: Option<f64> }
+            let a: A = de(v)?;
+            let room = { let c = app.db.lock(); let room = media_room(&c, &a.id)?; allow(&c, &room, me, |p| p.upload, "edit details")?;
+                c.execute("UPDATE media SET title=?,season=?,episode=?,year=?,intro_a=?,intro_b=?,credits=? WHERE id=?", params![need(&a.title, 200, "Title")?, a.season, a.episode, a.year, a.intro.map(|x| x.0), a.intro.map(|x| x.1), a.credits, a.id])?; room };
+            app.changed(&room, "media"); ok()
+        }
+        "media.remove" => {
+            let a: IdArg = de(v)?;
+            let (room, ev) = {
+                let c = app.db.lock();
+                let (room, by): (String, String) = c.query_row("SELECT room,uploader FROM media WHERE id=?", [&a.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                if by != me { allow(&c, &room, me, |p| p.delete_media, "remove other people's files")?; } else { role(&c, &room, me)?; }
+                let mut p = playback(&c, &room)?;
+                let ev = if p.media.as_deref() == Some(&a.id) { p = Playback { rev: p.rev, host: p.host, ..Default::default() }; Some(put_playback(app, &c, &room, &mut p)?) } else { None };
+                c.execute("DELETE FROM media WHERE id=?", [&a.id])?;
+                (room, ev)
+            };
+            if let Some(e) = ev { app.broadcast(&room, e); }
+            app.changed(&room, "media"); app.changed(&room, "room"); ok()
+        }
+        "media.rate" => {
+            #[derive(Deserialize)] struct A { id: String, stars: u32 }
+            let a: A = de(v)?; let room = { let c = app.db.lock(); let r = media_room(&c, &a.id)?; role(&c, &r, me)?; c.execute("INSERT OR REPLACE INTO ratings VALUES(?,?,?)", params![a.id, me, a.stars.clamp(1, 5)])?; r };
+            app.changed(&room, "media"); ok()
+        }
+        "source.set" => {
+            #[derive(Deserialize)] struct A { hash: String, on: bool }
+            let a: A = de(v)?;
+            let rooms: Vec<String> = {
+                let c = app.db.lock();
+                let mut q = c.prepare("SELECT m.room FROM media m JOIN members b ON b.room=m.room AND b.user=? WHERE m.hash=?")?;
+                let v: Vec<String> = q.query_map([me, &a.hash], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                if v.is_empty() && a.on { return Err(ApiError::hidden()); }
+                c.execute(if a.on { "INSERT OR IGNORE INTO sources VALUES(?,?)" } else { "DELETE FROM sources WHERE hash=? AND user=?" }, [&a.hash, me])?; v
+            };
+            for r in rooms { app.changed(&r, "media"); } ok()
+        }
+        "source.list" => {
+            let a: IdArg = de(v)?;
+            let (hash, t) = ticket(app, me, &a.id)?;
+            let c = app.db.lock();
+            let room = media_room(&c, &a.id)?;
+            let mut q = c.prepare("SELECT s.user FROM sources s JOIN members m ON m.user=s.user AND m.room=? WHERE s.hash=? AND s.user<>?")?;
+            let ids: Vec<String> = q.query_map([&room, &hash, me], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            let l = app.live.lock();
+            let sources: Vec<Source> = ids.into_iter().filter_map(|u| l.conns.get(&u).filter(|c| !c.is_empty()).map(|c| Source { endpoint: c.iter().rev().find_map(|x| x.endpoint.clone()), user: u })).collect();
+            js(json!({"ticket": t, "sources": sources}))
+        }
+
+        // ── Subtitles ──────────────────────────────────────────────────────────
+        "sub.put" => {
+            #[derive(Deserialize)] struct A { media: String, lang: String, format: String, origin: String, detail: String, flagged: u32, cues: u32, body: String, replace: Option<String> }
+            let a: A = de(v)?;
+            if a.body.len() > 4_000_000 || !["srt", "ass"].contains(&a.format.as_str()) || !["embedded", "sidecar", "asr", "translated", "edited", "imported"].contains(&a.origin.as_str()) { return Err(ApiError::bad("Unsupported subtitle file.")); }
+            let id = auth::random_id();
+            let room = {
+                let c = app.db.lock(); let room = media_room(&c, &a.media)?; allow(&c, &room, me, |p| p.upload, "add subtitles")?;
+                // Regenerating a track replaces the previous automatic one; people's own edits are kept.
+                if let Some(r) = a.replace { c.execute("DELETE FROM subs WHERE id=? AND media=? AND origin IN ('asr','translated')", [&r, &a.media])?; }
+                c.execute("INSERT INTO subs VALUES(?,?,?,?,?,?,?,?,?,?)", params![id, a.media, need(&a.lang, 12, "Language")?, a.format, a.origin, text(&a.detail, 120, "Detail")?, a.flagged, a.cues, a.body, now_ms()])?; room
+            };
+            app.changed(&room, "media");
+            js(json!({"id": id}))
+        }
+        "sub.get" => { let a: IdArg = de(v)?; let c = app.db.lock(); let (m, f, b, l): (String, String, String, String) = c.query_row("SELECT media,format,body,lang FROM subs WHERE id=?", [&a.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?; role(&c, &media_room(&c, &m)?, me)?; js(json!({"format": f, "body": b, "lang": l, "media": m})) }
+        "sub.remove" => { let a: IdArg = de(v)?; let room = { let c = app.db.lock(); let m: String = c.query_row("SELECT media FROM subs WHERE id=?", [&a.id], |r| r.get(0))?; let room = media_room(&c, &m)?; allow(&c, &room, me, |p| p.upload, "remove subtitles")?; c.execute("DELETE FROM subs WHERE id=?", [&a.id])?; room }; app.changed(&room, "media"); ok() }
+
+        // ── Playback authority and queue ───────────────────────────────────────
+        "play" => {
+            #[derive(Deserialize)] struct A { room: String, action: String, media: Option<String>, position: Option<f64>, speed: Option<f64>, expect_rev: Option<u64> }
+            let a: A = de(v)?;
+            let ev = {
+                let c = app.db.lock();
+                let mut p = playback(&c, &a.room)?;
+                let need = |f: fn(&Perms) -> Role, w: &str| allow(&c, &a.room, me, f, w);
+                role(&c, &a.room, me)?;
+                // Two people pressing "next" together must advance once.
+                if a.expect_rev.is_some_and(|r| r != p.rev) { return js(p); }
+                let now = now_ms();
+                match a.action.as_str() {
+                    "load" => {
+                        need(|p| p.play, "start playback")?;
+                        let m = a.media.ok_or_else(|| ApiError::bad("Choose something to play."))?;
+                        if media_room(&c, &m)? != a.room { return Err(ApiError::hidden()); }
+                        let title: String = c.query_row("SELECT title FROM media WHERE id=?", [&m], |r| r.get(0))?;
+                        load(&mut p, m, me, now + 2500);
+                        p.position = a.position.unwrap_or(0.0).max(0.0);
+                        activity(&c, &a.room, me, &format!("started {title}"))?;
+                    }
+                    "play" => { need(|p| p.play, "start playback")?; if p.media.is_none() { return Err(ApiError::bad("Choose something to play.")); } if p.paused { p.paused = false; p.at = now + LEAD; } p.holding.clear(); }
+                    "pause" => { need(|p| p.pause, "pause")?; if !p.paused { rebase(&mut p, now); if let Some(x) = a.position { if (x - p.position).abs() < 1.0 { p.position = x; } } p.paused = true; p.holding.clear(); } }
+                    "seek" => { need(|p| p.seek, "seek")?; let x = a.position.filter(|x| x.is_finite()).ok_or_else(|| ApiError::bad("Missing position."))?; p.position = x.max(0.0); p.holding.clear(); p.at = now + if p.paused { 0 } else { LEAD }; }
+                    "speed" => { need(|p| p.play, "change speed")?; rebase(&mut p, now); p.speed = a.speed.filter(|x| x.is_finite()).unwrap_or(1.0).clamp(0.25, 3.0); }
+                    "stop" => { need(|p| p.play, "stop playback")?; p = Playback { rev: p.rev, host: p.host, ..Default::default() }; }
+                    "next" | "ended" => {
+                        let auto: bool = c.query_row("SELECT autoplay FROM rooms WHERE id=?", [&a.room], |r| r.get(0))?;
+                        let ended = a.action == "ended";
+                        // "ended" is a report, not a control: believe it only near the real end.
+                        if ended { let d = p.media.as_ref().and_then(|m| c.query_row("SELECT info FROM media WHERE id=?", [m], |r| r.get::<_, String>(0)).ok()).and_then(|s| serde_json::from_str::<MediaInfo>(&s).ok()).map_or(0.0, |i| i.duration); if expected(&p, now as f64) < d - 15.0 { return js(p); } } else { need(|p| p.queue, "skip")?; }
+                        let mut q = queue(&c, &a.room)?;
+                        if let Some(cur) = &p.media { q.retain(|x| x != cur); }
+                        if q.is_empty() || (ended && !auto) { rebase(&mut p, now); p.paused = true; p.holding.clear(); }
+                        else { let m = q.remove(0); load(&mut p, m, me, now + if ended { COUNTDOWN } else { 2500 }); }
+                        write_queue(&c, &a.room, &q)?;
+                    }
+                    "host" => { let u = a.media.ok_or_else(ApiError::hidden)?; if p.host.as_deref() != Some(me) { need(|p| p.manage, "choose the host")?; } role(&c, &a.room, &u)?; p.host = Some(u); }
+                    _ => return Err(ApiError::bad("Unknown action.")),
+                }
+                if a.action == "load" { let mut q = queue(&c, &a.room)?; q.retain(|x| Some(x) != p.media.as_ref()); write_queue(&c, &a.room, &q)?; }
+                put_playback(app, &c, &a.room, &mut p)?
+            };
+            app.broadcast(&a.room, ev.clone());
+            if matches!(a.action.as_str(), "load" | "next" | "ended") { app.changed(&a.room, "room"); }
+            Ok(ev["playback"].clone())
+        }
+        "queue.set" => {
+            #[derive(Deserialize)] struct A { room: String, media: Vec<String> }
+            let a: A = de(v)?;
+            { let c = app.db.lock(); allow(&c, &a.room, me, |p| p.queue, "change the queue")?; write_queue(&c, &a.room, &a.media)?; }
+            app.changed(&a.room, "room"); ok()
+        }
+
+        // ── Chat ───────────────────────────────────────────────────────────────
+        "chat.send" => {
+            #[derive(Deserialize)] struct A { room: String, #[serde(default)] text: String, reply_to: Option<String>, media_time: Option<f64>, media: Option<String>, image: Option<String>, attachment: Option<String> }
+            let a: A = de(v)?;
+            let (t, img) = (text(&a.text, 4000, "Messages")?, picture(a.image, 2_000_000)?);
+            if t.is_empty() && img.is_none() && a.attachment.is_none() { return Err(ApiError::bad("Write something first.")); }
+            let id = auth::random_id();
+            let m = { let c = app.db.lock(); role(&c, &a.room, me)?;
+                c.execute("INSERT INTO messages(id,room,author,text,reply_to,media_time,media,image,attachment,created) VALUES(?,?,?,?,?,?,?,?,?,?)", params![id, a.room, me, t, a.reply_to, a.media_time, a.media, img, a.attachment, now_ms()])?;
+                c.execute("UPDATE members SET read_at=? WHERE room=? AND user=?", params![now_ms(), a.room, me])?;
+                messages(app, &c, "id=?", &[&id])?.remove(0) };
+            app.broadcast(&a.room, json!({"t":"message","room":a.room,"message":m}));
+            js(m)
+        }
+        "chat.list" => {
+            #[derive(Deserialize)] struct A { room: String, before: Option<i64>, search: Option<String> }
+            let a: A = de(v)?; let c = app.db.lock(); role(&c, &a.room, me)?;
+            let like = format!("%{}%", a.search.unwrap_or_default().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            js(messages(app, &c, "room=? AND created<? AND text LIKE ? ESCAPE '\\'", &[&a.room, &a.before.unwrap_or(i64::MAX), &like])?)
+        }
+        "chat.edit" | "chat.remove" | "chat.react" => {
+            #[derive(Deserialize)] struct A { id: String, #[serde(default)] text: String, #[serde(default)] emoji: String }
+            let a: A = de(v)?;
+            let (room, ev) = {
+                let c = app.db.lock();
+                let (room, by): (String, String) = c.query_row("SELECT room,author FROM messages WHERE id=?", [&a.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let r = role(&c, &room, me)?;
+                match method {
+                    "chat.remove" => { if by != me && r < Role::Moderator { return Err(ApiError::denied("delete other people's messages")); } c.execute("DELETE FROM messages WHERE id=?", [&a.id])?; (room.clone(), json!({"t":"unsend","room":room,"id":a.id})) }
+                    m => {
+                        if m == "chat.edit" { if by != me { return Err(ApiError::denied("edit other people's messages")); } c.execute("UPDATE messages SET text=?,edited=1 WHERE id=?", [&need(&a.text, 4000, "Messages")?, &a.id])?; }
+                        else { if a.emoji.is_empty() || a.emoji.chars().count() > 8 { return Err(ApiError::bad("Unknown reaction.")); }
+                            if c.execute("DELETE FROM reactions WHERE message=? AND user=? AND emoji=?", [&a.id, me, &a.emoji])? == 0 { c.execute("INSERT INTO reactions VALUES(?,?,?)", [&a.id, me, &a.emoji])?; } }
+                        (room.clone(), json!({"t":"message","room":room,"message":messages(app, &c, "id=?", &[&a.id])?.remove(0)}))
+                    }
+                }
+            };
+            app.broadcast(&room, ev); ok()
+        }
+        "chat.read" => { let a: RoomArg = de(v)?; app.db.lock().execute("UPDATE members SET read_at=? WHERE room=? AND user=?", params![now_ms(), a.room, me])?; ok() }
+
+        // ── Watchlist, history, schedule ───────────────────────────────────────
+        "watch.list" => {
+            let a: RoomArg = de(v)?; let c = app.db.lock(); role(&c, &a.room, me)?;
+            let mut q = c.prepare("SELECT id,title,kind,genre,year,minutes,note,added_by,watched FROM watchlist WHERE room=? ORDER BY watched,(SELECT count(*) FROM votes WHERE item=watchlist.id) DESC,created")?;
+            let mut items: Vec<WatchItem> = q.query_map([&a.room], |r| Ok(WatchItem { id: r.get(0)?, title: r.get(1)?, kind: r.get(2)?, genre: r.get(3)?, year: r.get(4)?, minutes: r.get(5)?, note: r.get(6)?, added_by: r.get(7)?, watched: r.get(8)?, votes: vec![] }))?.collect::<Result<_, _>>()?;
+            let mut vq = c.prepare("SELECT user FROM votes WHERE item=?")?;
+            for i in &mut items { i.votes = vq.query_map([&i.id], |r| r.get(0))?.collect::<Result<_, _>>()?; }
+            js(items)
+        }
+        "watch.add" => {
+            #[derive(Deserialize)] struct A { room: String, title: String, kind: String, #[serde(default)] genre: String, year: Option<u32>, minutes: Option<u32>, #[serde(default)] note: String }
+            let a: A = de(v)?; let id = auth::random_id();
+            { let c = app.db.lock(); role(&c, &a.room, me)?; let kind = if ["movie", "tv", "anime"].contains(&a.kind.as_str()) { a.kind } else { "movie".into() };
+              c.execute("INSERT INTO watchlist VALUES(?,?,?,?,?,?,?,?,?,0,?)", params![id, a.room, need(&a.title, 200, "Title")?, kind, text(&a.genre, 40, "Genre")?, a.year, a.minutes, text(&a.note, 300, "Note")?, me, now_ms()])?;
+              c.execute("INSERT INTO votes VALUES(?,?)", [&id, me])?; }
+            app.changed(&a.room, "watchlist"); js(json!({"id": id}))
+        }
+        "watch.vote" | "watch.done" | "watch.remove" => {
+            let a: IdArg = de(v)?;
+            let room = { let c = app.db.lock(); let (room, by): (String, String) = c.query_row("SELECT room,added_by FROM watchlist WHERE id=?", [&a.id], |r| Ok((r.get(0)?, r.get(1)?)))?; let r = role(&c, &room, me)?;
+                match method {
+                    "watch.vote" => if c.execute("DELETE FROM votes WHERE item=? AND user=?", [&a.id, me])? == 0 { c.execute("INSERT INTO votes VALUES(?,?)", [&a.id, me])?; },
+                    "watch.done" => { c.execute("UPDATE watchlist SET watched=1-watched WHERE id=?", [&a.id])?; }
+                    _ => { if by != me && r < Role::Moderator { return Err(ApiError::denied("remove other people's suggestions")); } c.execute("DELETE FROM watchlist WHERE id=?", [&a.id])?; }
+                } room };
+            app.changed(&room, "watchlist"); ok()
+        }
+        "watch.picked" => { // everyone sees the same roulette result
+            let a: IdArg = de(v)?; let (room, title): (String, String) = { let c = app.db.lock(); let x: (String, String) = c.query_row("SELECT room,title FROM watchlist WHERE id=?", [&a.id], |r| Ok((r.get(0)?, r.get(1)?)))?; role(&c, &x.0, me)?; x };
+            app.broadcast(&room, json!({"t":"roulette","room":room,"by":me,"id":a.id,"title":title})); ok()
+        }
+        "party.list" => {
+            let c = app.db.lock(); let mut q = c.prepare("SELECT p.id,p.room,r.name,p.title,p.at FROM parties p JOIN rooms r ON r.id=p.room JOIN members m ON m.room=p.room AND m.user=? WHERE p.at>? ORDER BY p.at")?;
+            js(q.query_map(params![me, now_ms() - 3_600_000], |r| Ok(Party { id: r.get(0)?, room: r.get(1)?, room_name: r.get(2)?, title: r.get(3)?, at: r.get(4)? }))?.collect::<Result<Vec<_>, _>>()?)
+        }
+        "party.add" => { #[derive(Deserialize)] struct A { room: String, title: String, at: i64 } let a: A = de(v)?; { let c = app.db.lock(); allow(&c, &a.room, me, |p| p.play, "schedule a watch party")?; if a.at < now_ms() { return Err(ApiError::bad("Pick a time in the future.")); } c.execute("INSERT INTO parties VALUES(?,?,?,?)", params![auth::random_id(), a.room, need(&a.title, 120, "Title")?, a.at])?; } app.changed(&a.room, "parties"); ok() }
+        "party.remove" => { let a: IdArg = de(v)?; let room: String = { let c = app.db.lock(); let r: String = c.query_row("SELECT room FROM parties WHERE id=?", [&a.id], |r| r.get(0))?; allow(&c, &r, me, |p| p.play, "cancel a watch party")?; c.execute("DELETE FROM parties WHERE id=?", [&a.id])?; r }; app.changed(&room, "parties"); ok() }
+        "history.add" => {
+            #[derive(Deserialize)] struct A { media: String, seconds: f64, position: f64, completed: bool }
+            let a: A = de(v)?; let c = app.db.lock(); let room = media_room(&c, &a.media)?; role(&c, &room, me)?;
+            let s = a.seconds.clamp(0.0, 120.0); let tog = if in_room(app, &room, me).is_empty() { 0.0 } else { s };
+            c.execute("INSERT INTO history VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8) ON CONFLICT(user,room,media) DO UPDATE SET seconds=seconds+?4,together=together+?5,position=?6,completed=max(completed,?7),last=?8", params![me, room, a.media, s, tog, a.position, a.completed, now_ms()])?; ok()
+        }
+        "history.list" => {
+            let c = app.db.lock(); let mut q = c.prepare("SELECT h.media,h.room,r.name,m.title,m.season,m.episode,m.info,h.seconds,h.together,h.position,h.completed,h.last,h.first,m.name FROM history h JOIN media m ON m.id=h.media JOIN rooms r ON r.id=h.room WHERE h.user=? ORDER BY h.last DESC LIMIT 500")?;
+            js(q.query_map([me], |r| Ok(json!({"media": r.get::<_, String>(0)?, "room": r.get::<_, String>(1)?, "room_name": r.get::<_, String>(2)?, "title": r.get::<_, String>(3)?, "season": r.get::<_, Option<u32>>(4)?, "episode": r.get::<_, Option<u32>>(5)?,
+                "duration": serde_json::from_str::<MediaInfo>(&r.get::<_, String>(6)?).unwrap_or_default().duration, "seconds": r.get::<_, f64>(7)?, "together": r.get::<_, f64>(8)?, "position": r.get::<_, f64>(9)?, "completed": r.get::<_, bool>(10)?, "last": r.get::<_, i64>(11)?, "first": r.get::<_, i64>(12)?})))?.collect::<Result<Vec<_>, _>>()?)
+        }
+        "history.clear" => { app.db.lock().execute("DELETE FROM history WHERE user=?", [me])?; ok() }
+        _ => Err(ApiError(StatusCode::NOT_FOUND, format!("Unknown method {method}."))),
+    }
+}
+
+fn remove_member(app: &App, room: &str, user: &str) -> R<()> {
+    app.db.lock().execute("DELETE FROM members WHERE room=? AND user=?", [room, user])?;
+    // Tell the removed person too, and evict their open windows from the room.
+    app.send(user, &json!({"t":"changed","room":room,"part":"deleted"}));
+    if let Some(v) = app.live.lock().conns.get_mut(user) { for c in v { if c.room.as_deref() == Some(room) { c.room = None; } } }
+    left_room(app, user, room, false);
+    Ok(())
+}

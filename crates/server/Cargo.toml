@@ -1,0 +1,29 @@
+[package]
+name = "afterlight-server"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+afterlight-protocol.workspace = true
+afterlight-sync.workspace = true
+anyhow.workspace = true
+argon2.workspace = true
+axum.workspace = true
+axum-server.workspace = true
+base64.workspace = true
+bytes.workspace = true
+ed25519-dalek.workspace = true
+futures-util.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,155 @@
+//! Wire types shared by the coordination server, the desktop engine and (via ts-rs) the UI.
+//! Regenerate the TypeScript with `cargo test -p afterlight-protocol`.
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// Integrity unit for transfers. Every chunk is verified before it is written or played.
+pub const CHUNK: u64 = 4 * 1024 * 1024;
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+macro_rules! wire { ($($i:item)*) => { $(
+    #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+    #[ts(export, export_to = "../../../packages/shared-types/")]
+    $i
+)* } }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../../../packages/shared-types/")]
+pub enum Role { Member, Moderator, Owner }
+
+impl Role {
+    pub fn parse(s: &str) -> Role { match s { "owner" => Role::Owner, "moderator" => Role::Moderator, _ => Role::Member } }
+    pub fn as_str(self) -> &'static str { match self { Role::Owner => "owner", Role::Moderator => "moderator", Role::Member => "member" } }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../../../packages/shared-types/")]
+pub enum Ready { #[default] Idle, Missing, Downloading, Buffering, Ready }
+
+wire! {
+    pub struct User {
+        pub id: String, pub username: String, pub display_name: String,
+        pub avatar: Option<String>, pub status: String, pub online: bool,
+    }
+    /// Minimum role needed for each action.
+    #[serde(default)]
+    pub struct Perms {
+        pub upload: Role, pub download: Role, pub play: Role, pub pause: Role, pub seek: Role,
+        pub queue: Role, pub delete_media: Role, pub invite: Role, pub manage: Role, pub voice: Role,
+    }
+    pub struct Member {
+        pub user: User, pub role: Role, pub ready: Ready, pub progress: f64,
+        pub in_room: bool, pub in_voice: bool, pub muted: bool, pub deafened: bool,
+    }
+    pub struct RoomSummary {
+        pub id: String, pub name: String, pub description: String, pub artwork: Option<String>,
+        pub temporary: bool, pub member_count: u32, pub online: Vec<User>, pub unread: u32,
+        pub now_playing: Option<String>, pub now_playing_media: Option<String>, pub playing: bool,
+    }
+    pub struct Room {
+        pub id: String, pub name: String, pub description: String, pub artwork: Option<String>,
+        pub temporary: bool, pub has_password: bool, pub member_limit: u32,
+        pub autoplay: bool, pub smart_pause: bool, pub pause_on_leave: bool, pub perms: Perms, pub my_role: Role,
+        pub members: Vec<Member>, pub playback: Playback, pub queue: Vec<String>,
+        #[ts(type = "number")] pub server_time: i64,
+    }
+    pub struct Media {
+        pub id: String, pub room: String, pub hash: String,
+        #[ts(type = "number")] pub size: u64,
+        pub name: String, pub kind: String, pub title: String,
+        pub season: Option<u32>, pub episode: Option<u32>, pub year: Option<u32>,
+        pub info: MediaInfo, pub uploader: String,
+        #[ts(type = "number")] pub created: i64,
+        /// Users whose computers currently hold a verified copy and are online.
+        pub online_sources: Vec<String>,
+        pub all_sources: Vec<String>,
+        pub subs: Vec<SubMeta>,
+        pub intro: Option<(f64, f64)>, pub credits: Option<f64>,
+        pub rating: Option<f64>, pub my_rating: Option<u32>,
+    }
+    #[derive(Default)]
+    #[serde(default)]
+    pub struct MediaInfo {
+        pub duration: f64, pub width: u32, pub height: u32, pub vcodec: String, pub acodec: String,
+        pub hdr: Option<String>, pub audio: Vec<TrackInfo>, pub text: Vec<TrackInfo>, pub chapters: u32,
+    }
+    #[derive(Default)]
+    #[serde(default)]
+    pub struct TrackInfo {
+        pub index: u32, pub lang: String, pub title: String, pub codec: String,
+        pub forced: bool, pub sdh: bool, pub signs: bool, pub default: bool, pub channels: u32,
+    }
+    pub struct SubMeta {
+        pub id: String, pub lang: String, pub format: String,
+        /// embedded | sidecar | asr | translated | edited | imported
+        pub origin: String, pub detail: String, pub flagged: u32, pub cues: u32,
+    }
+    /// The authoritative playback anchor: at server time `at`, the position was `position`.
+    pub struct Playback {
+        pub media: Option<String>, pub position: f64, pub paused: bool, pub speed: f64,
+        #[ts(type = "number")] pub at: i64,
+        #[ts(type = "number")] pub rev: u64,
+        pub host: Option<String>,
+        /// People the room is waiting for under smart pause. Non-empty means playback is held.
+        pub holding: Vec<String>,
+    }
+    pub struct Message {
+        pub id: String, pub room: String, pub author: User, pub text: String,
+        pub reply_to: Option<String>, pub media_time: Option<f64>, pub media: Option<String>,
+        pub image: Option<String>, pub attachment: Option<String>,
+        #[ts(type = "number")] pub created: i64, pub edited: bool,
+        pub reactions: Vec<Reaction>,
+    }
+    pub struct Reaction { pub emoji: String, pub users: Vec<String> }
+    pub struct WatchItem {
+        pub id: String, pub title: String, pub kind: String, pub genre: String,
+        pub year: Option<u32>, pub minutes: Option<u32>, pub note: String, pub added_by: String,
+        pub votes: Vec<String>, pub watched: bool,
+    }
+    pub struct Party { pub id: String, pub room: String, pub room_name: String, pub title: String, #[ts(type = "number")] pub at: i64 }
+    /// How to reach a member's media server directly.
+    pub struct Endpoint { pub addrs: Vec<String>, pub fp: String }
+    pub struct Source { pub user: String, pub endpoint: Option<Endpoint> }
+    /// Everything a friend needs to find and authenticate the host, packed in the invitation link.
+    pub struct InviteLink { pub h: Vec<String>, pub f: String, pub c: String }
+}
+
+impl Default for Perms {
+    fn default() -> Self {
+        use Role::*;
+        Perms { upload: Member, download: Member, play: Member, pause: Member, seek: Member, queue: Member,
+            delete_media: Moderator, invite: Member, manage: Moderator, voice: Member }
+    }
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Playback { media: None, position: 0.0, paused: true, speed: 1.0, at: 0, rev: 0, host: None, holding: vec![] }
+    }
+}
+
+impl InviteLink {
+    pub fn encode(&self) -> String { format!("afterlight://join/{}", B64.encode(serde_json::to_vec(self).unwrap())) }
+    pub fn decode(s: &str) -> Option<InviteLink> {
+        let raw = s.trim().trim_start_matches("afterlight://join/").trim_end_matches('/');
+        serde_json::from_slice(&B64.decode(raw).ok()?).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invite_roundtrip() {
+        let l = InviteLink { h: vec!["100.64.0.1:47800".into()], f: "ab".into(), c: "K7QM-2XPA".into() };
+        let d = InviteLink::decode(&l.encode()).unwrap();
+        assert_eq!((d.h, d.f, d.c), (l.h, l.f, l.c));
+        assert!(InviteLink::decode("afterlight://join/%%%").is_none());
+    }
+}
