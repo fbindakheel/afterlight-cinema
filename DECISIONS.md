@@ -3,9 +3,15 @@
 2. **Trust by fingerprint.** The invitation carries the host certificate's SHA-256. No domain, public CA or paid certificate, and an interceptor can't substitute its own.
 3. **One transfer core for streaming, downloading and progressive playback**, instead of three.
 4. **Relay through the host's own PC** when two friends can't reach each other. It's labelled in Downloads, free, and limited by the host's upload speed.
-5. **libmpv loaded at run time into our own child window** pinned below a transparent WebView2, so stacking never depends on creation order. Prior art: `tauri-plugin-libmpv` uses a transparent WebView over libmpv on Windows. A separate video window is the fallback.
+5. **libmpv in its own window, locked behind the app.** The WebView is transparent while a film plays and shows that window through it. A child window inside the app was tried first: on Windows 11 the desktop showed through instead. The window is hidden whenever the player isn't on screen, because Windows would otherwise reveal it while animating the app.
 6. **WebRTC from WebView2 for voice, as a mesh.** Brings Opus, echo cancellation and noise suppression; LiveKit would need a server.
 7. **Python only as a short-lived worker**, installed privately by the bundled `uv`. Exiting is what guarantees GPU memory is freed.
 8. **Translation: Ollama first, MADLAD-400 3B second.** A language model sees 20 lines plus context, so names and jokes carry; MADLAD (Apache 2.0) works line by line. NLLB-200 was rejected: its license is non-commercial.
 9. **LGPL builds of FFmpeg and libmpv**, dynamically linked.
-10. **Cross-built with the GNU toolchain** because Microsoft's downloads weren't reachable. An MSVC build on Windows is preferable for releases.
+10. **Releases are built on GitHub's Windows machines** with Microsoft's toolchain. The GNU cross-build on Linux makes the same installer for quick tests.
+11. **TMDB for movies and TV, with the host's own key.** Its terms allow personal use with attribution. A key inside the app would be public, so the host adds their own and only the host's PC uses it.
+12. **Kitsu for anime, not AniList.** AniList's terms bar apps that compete with its own list tracking. Kitsu needs no key.
+13. **Our own subtitle matcher.** ALASS is GPL-3.0, which would decide this project's license for its owner. ffsubsync needs Python and handles one shift only. Ours uses WebRTC's voice detector and a search that allows drift and rare jumps, and compares the result with every wrong position to say how sure it is.
+14. **Timing is stored beside the subtitle file, not in it.** Undo, restore and sharing are then exact, and room timing and personal delay stay separate.
+15. **No automatic updates yet.** A safe updater needs a private signing key that only the owner holds.
+16. **Gemma 4 and Hy-MT2 are optional.** Both are Apache 2.0 and run in Ollama, which people install themselves.

@@ -17,7 +17,7 @@ export const useSyncs = () => useQuery({ queryKey: ["subsync"], queryFn: async (
 export const useLocalSubs = (hash: string | undefined) => useQuery({ queryKey: ["subs.local", hash], enabled: !!hash, queryFn: () => rpc<SubMeta[]>("subs.local", { hash }) });
 /** A subtitle file waiting for its questions to be answered. */
 export const useImport = create<{ room: string; media: string; path: string } | { path: null }>(() => ({ path: null }));
-export const subFile = /\.(srt|ass|ssa|vtt|sub)$/i;
+export const subFile = /\.(srt|ass|ssa|vtt)$/i;
 export const importFor = async (room: string, media: string) => { const p = await pickFiles({ subtitles: true }); if (p[0]) useImport.setState({ room, media, path: p[0] }, true); };
 
 const sec = (s: number) => `${s > 0 ? "+" : "−"}${Math.abs(s) < 10 ? Math.abs(s).toFixed(Math.abs(s * 10) % 1 > 0.01 ? 2 : 1) : Math.abs(s).toFixed(1)} s`;

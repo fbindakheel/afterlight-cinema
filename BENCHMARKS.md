@@ -18,11 +18,27 @@ Spread between players: median 0–41 ms, worst 45 ms over four runs. The film r
 Message to 19 other people: 2–4 ms on one machine. Five simultaneous 40 MB downloads: 120–171 MB/s total (debug build). Subtitles for 66 s of speech with Whisper Tiny on 2 CPU cores: 21–48 s, including model loading.
 Shell on Linux, debug build: window shown 320 ms after launch.
 
+## On Windows (GitHub's Windows Server machine, 4 cores, no GPU, 0.2.0-beta)
+| | |
+|---|---|
+| Page changes, 120 in a row | median 12 ms, 95 % under 20 ms, worst 26 ms |
+| Filmed frames with the interface missing | 0 of 281. The version before the fix: 8 of 282 |
+| Memory, idle, all 7 processes | 127 MB private, 392 MB working set |
+| Memory, playing | 263 MB private, 555 MB working set |
+
+Most of the memory is WebView2. The working set counts pages that the processes share more than once.
+
+## Page switching (Linux, Chrome, 820 changes)
+Median 10 ms, worst 39 ms, no long tasks, memory level at about 7 MB. Before the fix the whole interface disappeared during the first visit to a page.
+
+## Subtitle matching
+Real recorded sentences placed at known times in films of 45 and 100 minutes. Eighteen damaged files (5, 10 and 61 s early or late, 25 against 23.976 fps, slow drift, a 20 s recap, an 8 s cut): in each, 95 % of lines came within 20 ms. Sixteen files for other films: all refused. Listening took 8 and 16 s, matching under half a second, on 2 cores.
+
 ## Not measured
 | Target | Why |
 |---|---|
-| Cold/warm startup, idle RAM/CPU/GPU of the whole app | Needs WebView2 on Windows. Expect WebView2 to dominate: the engine is 9–33 MB of the 150 MB goal |
+| Startup and GPU use on an ordinary PC | The test machine has no GPU |
 | Playback resources, hardware decoding | Needs a GPU |
 | Voice latency | Needs real devices and networks |
 | Interface frame rate | Needs the real display |
-Reproduce: `python3 tests/bench.py`.
+Reproduce: `python3 tests/bench.py`, `node tests/ui/navigation.mjs`, `cargo test --release -p afterlight-engine --test sync_accuracy`.

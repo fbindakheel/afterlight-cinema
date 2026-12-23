@@ -1,7 +1,7 @@
 {
   "bundle": {
     "targets": ["nsis"],
-    "resources": { "lib/libmpv-2.dll": "libmpv-2.dll", "lib/ffmpeg/": "./", "lib/uv.exe": "uv.exe", "lib/licenses/": "licenses/", "../../../services/subtitle-worker/worker.py": "subtitle-worker/worker.py" },
+    "resources": { "lib/libmpv-2.dll": "libmpv-2.dll", "lib/ffmpeg/": "./", "lib/uv.exe": "uv.exe", "lib/licenses/": "licenses/", "../../../THIRD_PARTY_NOTICES.txt": "licenses/Libraries.txt", "../../../services/subtitle-worker/worker.py": "subtitle-worker/worker.py" },
     "windows": { "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }, "nsis": { "installMode": "currentUser", "compression": "lzma" } }
   }
 }

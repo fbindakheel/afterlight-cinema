@@ -53,7 +53,7 @@ export function onEvent(f: (e: EngineEvent) => void): () => void {
 export async function pickFiles(opts: { folder?: boolean; subtitles?: boolean } = {}): Promise<string[]> {
   if (!native) { const p = window.prompt("File path (test bridge)"); return p ? [p] : []; }
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const r = await open({ multiple: !opts.subtitles, directory: opts.folder, filters: opts.subtitles ? [{ name: "Subtitles", extensions: ["srt", "ass", "ssa", "vtt", "sub"] }] : undefined });
+  const r = await open({ multiple: !opts.subtitles, directory: opts.folder, filters: opts.subtitles ? [{ name: "Subtitles", extensions: ["srt", "ass", "ssa", "vtt"] }] : undefined });
   return r === null ? [] : Array.isArray(r) ? r : [r];
 }
 export async function onDrop(over: (on: boolean) => void, drop: (paths: string[]) => void): Promise<() => void> {

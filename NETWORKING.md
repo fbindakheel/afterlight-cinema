@@ -10,4 +10,12 @@ Voice uses UDP chosen by WebRTC.
 
 **NAT.** *Open ports* asks the router by UPnP, only when pressed, then checks the router's outside address: a private or 100.64/10 address means CGNAT, and the app says so rather than pretending. There is no hole punching for files. Behind CGNAT use IPv6 or a private network.
 
-**Third parties contacted.** `stun.cloudflare.com` when you join voice (learns your public address, no audio; can be cleared in Settings). `huggingface.co`, `pypi.org` and GitHub only when you install a subtitle model. Nothing else.
+**Outside services contacted**
+| Service | When | What it learns |
+|---|---|---|
+| `stun.cloudflare.com` | You join voice. Can be cleared in Settings | Your public address, no audio |
+| `api.themoviedb.org`, `kitsu.app` | Someone uses Ratings. Only the host's PC asks | Titles looked up, the host's address |
+| `image.tmdb.org`, `media.kitsu.app` | Posters appear on your screen | Your address and which picture |
+| `huggingface.co`, `pypi.org`, GitHub, `registry.ollama.ai` | You install a subtitle model | Your address |
+
+Nothing else. Subtitle matching, speech recognition and translation happen on your PC.

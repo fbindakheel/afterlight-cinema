@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "afterlight-cinema"
-version = "0.2.0-beta"
+version = "0.3.0-beta"
 dependencies = [
  "afterlight-engine",
  "serde_json",
@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "afterlight-devbridge"
-version = "0.2.0-beta"
+version = "0.3.0-beta"
 dependencies = [
  "afterlight-engine",
  "anyhow",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "afterlight-engine"
-version = "0.2.0-beta"
+version = "0.3.0-beta"
 dependencies = [
  "afterlight-protocol",
  "afterlight-server",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "afterlight-protocol"
-version = "0.2.0-beta"
+version = "0.3.0-beta"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "afterlight-server"
-version = "0.2.0-beta"
+version = "0.3.0-beta"
 dependencies = [
  "afterlight-protocol",
  "afterlight-sync",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "afterlight-sync"
-version = "0.2.0-beta"
+version = "0.3.0-beta"
 dependencies = [
  "afterlight-protocol",
 ]

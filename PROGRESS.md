@@ -1,17 +1,17 @@
-# Progress — 23 December 2026, version 0.1.0
+# Progress — 24 December 2026, version 0.3.0-beta
 
 ## Acceptance scenario (brief §30)
 **Verified** = exercised by an automated test with real components. **Not yet** = not proven, treat as incomplete.
 
 | # | Step | State |
 |---|---|---|
-| 1 | Install and open | Installer verified under Wine (install, shortcuts, uninstall). **Not yet** opened on real Windows |
+| 1 | Install and open | Verified on a real Windows screen, and opened by the owner on Windows 11 |
 | 2 | Create a permanent private room | Verified |
 | 3 | Invite friends | Verified |
 | 4 | Friends join from separate Windows computers | Verified between isolated instances on one machine, incl. added delay. **Not yet** on separate PCs |
 | 5 | Drag a video in | Sharing files and folders verified. **Not yet**: the native drag gesture |
 | 6 | Identify media properties | Verified |
-| 7 | Find, extract or generate Arabic and English | Extraction verified. Generation verified end to end with Whisper *Tiny* and a mock translator. **Not yet**: Large V3 Turbo, a real Ollama/MADLAD model, CUDA, the in-app model download |
+| 7 | Find, extract or generate Arabic and English | Extraction, import, matching and sharing verified. Generation verified with Whisper *Tiny*; Hy-MT2 with sample lines. **Not yet**: Large V3 Turbo, Gemma 4, CUDA |
 | 8 | Download the original | Verified, byte-identical |
 | 9 | Stream | Verified, direct and relayed |
 | 10 | Ready check | Verified |
@@ -25,8 +25,8 @@
 | 18 | No paid infrastructure | Verified |
 
 ## Next, in order
-1. On a real Windows 11 PC: open the app, play a file, confirm the picture shows behind the controls, resizes and goes full screen. If not, *Settings → Transfers and performance → Open video in its own window* is the fallback; the code is `src-tauri/src/surface.rs`.
-2. Two real PCs on Tailscale: join, stream, voice.
-3. Install Whisper Large V3 Turbo from Settings; judge Arabic quality on a real episode.
-4. Measure startup and whole-process-tree memory with WebView2 (`BENCHMARKS.md`).
-5. Then the feature gaps in `KNOWN_ISSUES.md`.
+1. The owner confirms on their PC that the film no longer shows behind the app.
+2. Two PCs in different homes: join, stream, voice, shared subtitles.
+3. The host adds a TMDB key and checks a few titles.
+4. A film with a badly timed subtitle file, and an Arabic reader's opinion of a translated episode.
+5. The gaps in `KNOWN_ISSUES.md`.
