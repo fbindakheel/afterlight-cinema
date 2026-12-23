@@ -1,6 +1,6 @@
 import { AudioLines, Captions, ChevronLeft, ChevronUp, Eye, Gauge, Link2, Maximize, MessageSquare, Minimize, Pause, Play, SkipForward, SmilePlus, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { rpc, setFullscreen } from "../lib/bridge";
+import { rpc, setFullscreen, playerView } from "../lib/bridge";
 import { act, play, playerSet, toast, useApp, useMedia, useRoom, useTracks, type Prefs } from "../lib/state";
 import { bestSub, can, clock, episode, langName, originName } from "../lib/format";
 import { Art, Avatar, Bar, IconButton, Menu, Pick, Popover, Slider, Tip, cx, type Item } from "../components/ui";
@@ -59,7 +59,13 @@ export function PlayerView({ room, media }: { room: Room; media: Media[] }) {
   const poke = useCallback(() => { setShow(true); clearTimeout(hide.current); hide.current = setTimeout(() => setShow(false), 2600); }, []);
   useEffect(() => { poke(); return () => clearTimeout(hide.current); }, [poke, pb.rev]);
   const visible = show || paused || menu > 0 || !loaded, open = (o: boolean) => setMenu((n) => Math.max(0, n + (o ? 1 : -1)));
-  useEffect(() => { document.documentElement.dataset.watching = ""; void setFullscreen(full); return () => { delete document.documentElement.dataset.watching; }; }, []); // eslint-disable-line
+  // The page goes transparent only once the film's window is behind it, and that window leaves only once
+  // the page is solid again, so neither the desktop nor the film is ever seen where it shouldn't be.
+  useEffect(() => {
+    let on = true; const html = document.documentElement; void setFullscreen(full);
+    void playerView(true).then(() => { if (on) html.dataset.watching = ""; });
+    return () => { on = false; delete html.dataset.watching; requestAnimationFrame(() => requestAnimationFrame(() => { if (!useApp.getState().watching) void playerView(false); })); };
+  }, []); // eslint-disable-line
   const toggleFull = () => { void setFullscreen(!full); setFull(!full); };
   const exit = () => { if (full) { void setFullscreen(false); setFull(false); } useApp.setState({ watching: false }); };
   const seek = (t: number) => void play("seek", { position: Math.max(0, Math.min(dur, t)) }), vol = (v: number) => { setPrefs({ volume: v }); void playerSet("volume", v); };

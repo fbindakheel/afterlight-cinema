@@ -2,13 +2,16 @@
 //!
 //! While a film plays, the WebView is transparent and Windows shows whatever lies behind the app.
 //! We make sure that is always this window: borderless, same place and size, directly below in
-//! the stacking order. A child window inside the app does not work: tested on Windows 11, the
+//! the stacking order. It exists on screen only while the player itself is open: Windows animates the
+//! app when it is minimized or restored, and a full-size film behind a shrinking window would show
+//! around its edges. Those animations are switched off for the moments when the film is on screen.
+//!  A child window inside the app does not work: tested on Windows 11, the
 //! desktop showed through instead of the child.
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
-        Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        Dwm::{DWMWA_CLOAKED, DWMWA_TRANSITIONS_FORCEDISABLED, DwmGetWindowAttribute, DwmSetWindowAttribute},
         Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObject},
     },
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
@@ -21,7 +24,10 @@ use windows_sys::Win32::{
 
 static APP: AtomicIsize = AtomicIsize::new(0);
 static VIDEO: AtomicIsize = AtomicIsize::new(0);
+/// Something is loaded.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The player is open in the interface, rather than playing on behind another page.
+static IN_VIEW: AtomicBool = AtomicBool::new(false);
 const WM_SYNC: u32 = WM_APP + 0x3A1;
 
 /// Must run on the interface thread. Returns the window libmpv should draw into.
@@ -67,19 +73,29 @@ pub fn create(app: HWND) -> isize {
     }
 }
 
-/// Shows the video window while something is loaded. Safe to call from any thread.
+/// Tells whether something is loaded. Safe to call from any thread.
 pub fn set_active(on: bool) {
     if ACTIVE.swap(on, SeqCst) != on {
         unsafe { PostMessageW(APP.load(SeqCst) as HWND, WM_SYNC, 0, 0) };
     }
 }
 
+/// Tells whether the player is what the person is looking at. Waits until the window has followed, so the
+/// page can turn transparent (or solid) knowing what is behind it.
+pub fn set_in_view(on: bool) {
+    IN_VIEW.store(on, SeqCst);
+    unsafe { SendMessageW(APP.load(SeqCst) as HWND, WM_SYNC, 0, 0) };
+}
+
 fn sync() {
     let (app, video) = (APP.load(SeqCst) as HWND, VIDEO.load(SeqCst) as HWND);
     unsafe {
+        let shown = ACTIVE.load(SeqCst) && IN_VIEW.load(SeqCst);
+        let still = i32::from(shown);
+        DwmSetWindowAttribute(app, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &still as *const i32 as _, 4);
         let mut cloak = 0u32;
         DwmGetWindowAttribute(app, DWMWA_CLOAKED as u32, &mut cloak as *mut u32 as _, 4);
-        if !ACTIVE.load(SeqCst) || cloak != 0 || IsIconic(app) != 0 || IsWindowVisible(app) == 0 {
+        if !shown || cloak != 0 || IsIconic(app) != 0 || IsWindowVisible(app) == 0 {
             ShowWindow(video, SW_HIDE);
             return;
         }

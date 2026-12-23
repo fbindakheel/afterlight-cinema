@@ -65,7 +65,7 @@ function patch<T>(key: unknown[], f: (v: T) => T) {
   qc.setQueryData<T>(key, (v) => (v === undefined ? v : f(v)));
   if (qc.isFetching({ queryKey: key, exact: true })) void qc.invalidateQueries({ queryKey: key, exact: true });
 }
-let dlTimer = 0;
+let dlTimer = 0, libTimer = 0;
 export function startEvents() {
   const inv = (...k: unknown[]) => void qc.invalidateQueries({ queryKey: k });
   return onEvent((e) => {
@@ -80,7 +80,8 @@ export function startEvents() {
         if (e.part === "media") { inv("media", e.room); inv("one"); inv("recent"); }
         if (e.part === "watchlist") inv("watchlist", e.room);
         if (e.part === "parties") inv("parties");
-        if (e.part === "library") { inv("lib"); inv("cat", "title"); inv("cat", "shelf", "friends"); inv("cat", "shelf", "foryou"); }
+        // Several entries can change in a moment; one refresh covers them all.
+        if (e.part === "library" && !libTimer) libTimer = window.setTimeout(() => { libTimer = 0; inv("lib"); inv("cat", "title"); inv("cat", "shelf", "friends"); inv("cat", "shelf", "foryou"); }, 600);
         if (e.part === "catalog") inv("cat");
         if (e.part === "art") inv("cat", "media");
         break;

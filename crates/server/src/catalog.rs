@@ -1012,6 +1012,46 @@ mod tests {
         }
     }
 
+    /// Asks the real Kitsu, so a change on their side is noticed. Off unless AFTERLIGHT_TEST_LIVE is set.
+    #[tokio::test]
+    async fn live_kitsu() {
+        if std::env::var("AFTERLIGHT_TEST_LIVE").is_err() {
+            return;
+        }
+        let a: App = Arc::new(Inner {
+            db: Mutex::new(db::open(None).unwrap()),
+            live: Default::default(),
+            limiter: Default::default(),
+            key: auth::signing_key(),
+            setup_code: "SETUP".into(),
+            catalog: Default::default(),
+        });
+        let me = rpc::register(&a, json!({"username": "layla", "display_name": "L", "password": "long enough", "code": "SETUP"}))
+            .unwrap()["user"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for (m, q) in [
+            ("cat.search", json!({"q": "moon", "kind": "anime"})),
+            ("cat.shelf", json!({"id": "trending", "kind": "anime"})),
+            ("cat.shelf", json!({"id": "top", "kind": "anime"})),
+        ] {
+            let v = call(&a, &me, m, q.clone()).await.unwrap();
+            let l: Vec<Card> = serde_json::from_value(v["items"].clone()).unwrap();
+            println!(
+                "LIVE {q}: {} titles, {} with a poster, {} with a year, {} with genres",
+                l.len(),
+                l.iter().filter(|c| c.poster.is_some()).count(),
+                l.iter().filter(|c| c.year.is_some()).count(),
+                l.iter().filter(|c| !c.genres.is_empty()).count()
+            );
+            assert!(l.len() > 5 && l.iter().filter(|c| c.poster.is_some()).count() > 5);
+            let t = call(&a, &me, "cat.title", json!({"key": l[0].key})).await.unwrap();
+            println!("LIVE details: {} episodes, {} related", t["episodes"], t["related"].as_array().unwrap().len());
+            assert!(!t["card"]["overview"].as_str().unwrap().is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn ratings_from_search_to_statistics() {
         sources().await;

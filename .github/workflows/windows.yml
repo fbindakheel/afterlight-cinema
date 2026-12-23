@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ github.ref }}-${{ inputs.from_run }}
   cancel-in-progress: true
 jobs:
   build:

@@ -69,7 +69,7 @@ function RatingSettings() {
 const Out = ({ to, children }: { to: string; children: React.ReactNode }) => <button className="underline decoration-white/30 underline-offset-4 hover:text-ink" onClick={() => void openLink(to)}>{children}</button>;
 const Sources = () => <div className="max-w-[70ch] space-y-2 text-sm text-soft"><p>Movies, TV shows and most artwork: <Out to="https://www.themoviedb.org/">TMDB</Out>. This product uses the TMDB API but is not endorsed or certified by TMDB.</p><p>More anime: <Out to="https://kitsu.app/">Kitsu</Out>.</p><p className="text-xs text-faint">The host's PC asks these services for titles. Posters load straight from them to your PC, so they see your internet address, as any website would.</p></div>;
 function About() {
-  return <><Section title="Afterlight Cinema"><p className="num text-sm text-soft">Version {__APP_VERSION__}</p><p className="mt-2 max-w-[62ch] text-sm text-soft">Private watch parties, hosted on your own PC.</p></Section>
+  return <><Section title="Afterlight Cinema"><p className="num text-sm text-soft">Version {APP_VERSION}</p><p className="mt-2 max-w-[62ch] text-sm text-soft">Private watch parties, hosted on your own PC.</p></Section>
     <Section title="Community contributions"><Row title="Alhariri-1" note="Ratings feature suggestion"><Button size="sm" onClick={() => void openLink("https://github.com/Alhariri-1")}>GitHub profile</Button></Row></Section>
     <Section title="Information and artwork"><Sources /></Section><Section title="Built with"><p className="max-w-[70ch] text-sm text-soft">FFmpeg and libmpv (LGPL), uv (MIT or Apache 2.0), faster-whisper, Tauri, React. Their licenses are in the app's "licenses" folder.</p></Section></>;
 }

@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, ratings, subtitles]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
 permissions:
@@ -32,5 +32,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - name: Page switching in a real browser
+        run: cargo build --locked -p afterlight-devbridge && node tests/ui/navigation.mjs shots
+      - name: Ratings, by three people in a real browser
+        run: python3 tests/make_media.py /tmp/media && node tests/ui/ratings.mjs /tmp/media shots
+      - name: The real Kitsu service still answers as expected
+        continue-on-error: true
+        run: cargo test --locked -p afterlight-server live_kitsu -- --nocapture
+        env: { AFTERLIGHT_TEST_LIVE: "1" }
       - name: Known vulnerabilities in Rust dependencies
         run: cargo install cargo-audit --locked && cargo audit

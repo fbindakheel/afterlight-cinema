@@ -39,6 +39,13 @@ fn open_link(url: String) -> Result<(), String> {
     std::process::Command::new("xdg-open").arg(&url).spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
+/// The page calls this before it turns transparent for the film, and after it is solid again.
+#[tauri::command]
+async fn player_view(on: bool) {
+    #[cfg(windows)]
+    surface::set_in_view(on);
+    let _ = on;
+}
 /// Opens Explorer with the file selected. Files are never launched from here.
 #[tauri::command]
 fn reveal(path: String) -> Result<(), String> {
@@ -76,7 +83,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![rpc, reveal, open_link])
+        .invoke_handler(tauri::generate_handler![rpc, reveal, open_link, player_view])
         .setup(move |app| {
             let p = app.path();
             let data = std::env::var("AFTERLIGHT_PROFILE").map(PathBuf::from).unwrap_or(p.app_local_data_dir()?);

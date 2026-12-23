@@ -15,7 +15,7 @@ export function Backdrop({ src, srcSet, low, className, children }: { src?: stri
     {show && <div aria-hidden className="absolute inset-0 -z-10">
       {low && <img src={low} alt="" draggable={false} className="absolute inset-0 size-full scale-125 object-cover opacity-35 blur-3xl saturate-125" />}
       <img key={show} src={show} srcSet={show === src ? srcSet : undefined} sizes="(min-width: 1600px) 70vw, 100vw" alt="" draggable={false} decoding="async" onLoad={() => setOk(show)} onError={() => setBad(show)} className={cx("backdrop transition-opacity duration-500", ok === show ? "opacity-100" : "opacity-0")} />
-      <div className="absolute inset-0 bg-[linear-gradient(90deg,var(--ground)_0%,color-mix(in_srgb,var(--ground)_72%,transparent)_30%,transparent_66%),linear-gradient(0deg,var(--ground)_0%,color-mix(in_srgb,var(--ground)_55%,transparent)_22%,transparent_52%)]" /></div>}
+      <div className="absolute inset-x-0 top-0 h-28 bg-linear-to-b from-black/80 to-transparent" /><div className="absolute inset-0 bg-[linear-gradient(90deg,var(--ground)_0%,color-mix(in_srgb,var(--ground)_72%,transparent)_30%,transparent_66%),linear-gradient(0deg,var(--ground)_0%,color-mix(in_srgb,var(--ground)_55%,transparent)_22%,transparent_52%)]" /></div>}
     {children}</div>;
 }
 export const pic2 = (p: string | null | undefined) => pic(p, "w300");
@@ -61,7 +61,7 @@ export function useNear<T extends Element>(margin = "500px") {
 }
 /** Loads the next page when the end of a list comes into view. */
 export function More({ on, load }: { on: boolean; load: () => void }) {
-  const ref = useRef<HTMLDivElement>(null), run = useRef(load); run.current = load;
+  const ref = useRef<HTMLDivElement>(null), run = useRef(load); useEffect(() => { run.current = load; });
   useEffect(() => { const e = ref.current; if (!e || !on || !("IntersectionObserver" in window)) return; const o = new IntersectionObserver((x) => x.some((i) => i.isIntersecting) && run.current(), { rootMargin: "700px" }); o.observe(e); return () => o.disconnect(); }, [on]);
   return on ? <div ref={ref} className="h-px" /> : null;
 }

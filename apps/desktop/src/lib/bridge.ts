@@ -71,5 +71,7 @@ export async function setFullscreen(on: boolean) {
 }
 /** Opens one of the web pages the app links to, in the default browser. The native side refuses any other address. */
 export async function openLink(url: string) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("open_link", { url }); } else window.open(url, "_blank", "noopener"); }
+/** Puts the film's window on screen, or takes it off, on Windows. The film keeps playing either way. */
+export async function playerView(on: boolean) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("player_view", { on }).catch(() => {}); } }
 /** Shows a file in Explorer. It never opens or runs the file. */
 export async function reveal(path: string) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("reveal", { path }); } }
