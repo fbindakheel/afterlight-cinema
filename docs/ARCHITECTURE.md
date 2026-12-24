@@ -36,7 +36,7 @@ Matching: 16 kHz audio through a voice detector in 10 ms steps, one best shift f
 `library.rs` decides in SQL who may see an entry, so no request can return what the viewer shouldn't have. `catalog.rs` runs on the host, caches answers, merges duplicates and keeps working from the cache when a service is down. A title that no service knows can still be logged by hand.
 
 ## Migrations
-`crates/server/src/db.rs` holds an ordered list. Each runs once, in a transaction, when the host starts, and `user_version` records how far it got. 1: accounts and rooms. 2: ratings and catalog. 3: subtitle timing. Tests upgrade a filled older database and compare the rows. Going back to an older version isn't supported, so back up `data/server` first if you might.
+`crates/server/src/db.rs` holds an ordered list. Each runs once, in a transaction, when the host starts, and `user_version` records how far it got. 1: accounts and rooms. 2: ratings and catalog. 3: subtitle timing. The later ones are described where they stand. Tests upgrade a filled older database and compare the rows. Going back to an older version isn't supported, so back up `data/server` first if you might.
 
 ## Data on disk
 `%LOCALAPPDATA%\app.afterlight.cinema`: `data/local.db`, `data/server/server.db` (host only), certificates and keys, `data/ai` (models), `cache`, `logs` (7 days). Uninstalling leaves it unless you ask otherwise.

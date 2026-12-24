@@ -20,7 +20,7 @@ use std::{
 const RATE: usize = 8000;
 const HOP: usize = 256; // 32 ms
 const FRAME: usize = 2048;
-const STEP: f64 = HOP as f64 / RATE as f64;
+pub(crate) const STEP: f64 = HOP as f64 / RATE as f64;
 const EXCERPTS: usize = 24;
 const LONG: f64 = 8.0;
 /// Share of differing bits below which two excerpts are the same sound. Unrelated sound sits near a half.
@@ -83,6 +83,10 @@ pub fn sketch(pcm: &[i16]) -> Vec<u32> {
     }
     out
 }
+/// Whether `n` steps with this many differing bits are different sounds.
+pub(crate) fn sketch_differs(bits: u32, n: usize) -> bool {
+    bits as f32 / (n * 32) as f32 > SAME
+}
 /// Silence and steady tones look alike everywhere, so they say nothing.
 fn telling(s: &[u32]) -> bool {
     s.len() > 60 && s.iter().collect::<HashSet<_>>().len() * 2 > s.len()
@@ -143,7 +147,7 @@ impl Print {
     }
 }
 
-async fn hear(tool: &Path, p: &Path, track: usize, from: f64, long: f64) -> Result<Vec<u32>> {
+pub(crate) async fn hear(tool: &Path, p: &Path, track: usize, from: f64, long: f64) -> Result<Vec<u32>> {
     let o = tokio::time::timeout(
         Duration::from_secs(120),
         command(tool)

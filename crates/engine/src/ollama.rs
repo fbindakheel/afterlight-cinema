@@ -170,8 +170,15 @@ pub async fn find() -> Result<(String, String), Fault> {
         .map(|p| {
             let c = c.clone();
             async move {
-                let r =
-                    c.get(format!("{p}/api/tags")).timeout(Duration::from_secs(10)).send().await.map_err(|e| Fault::io(&e))?;
+                let ask = || c.get(format!("{p}/api/tags")).timeout(Duration::from_secs(10)).send();
+                let r = match ask().await.map_err(|e| Fault::io(&e)) {
+                    // Cut off on so small a question means it was just closing or opening. Look once more.
+                    Err(f) if f.kind == Kind::Lost => {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        ask().await.map_err(|e| Fault::io(&e))
+                    }
+                    r => r,
+                }?;
                 let ok = r.status().is_success();
                 let v: Value = r.json().await.unwrap_or_default();
                 if !ok || !v["models"].is_array() {

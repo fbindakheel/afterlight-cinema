@@ -79,6 +79,16 @@ CREATE TABLE grants(media TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE, 
   state TEXT NOT NULL CHECK(state IN ('asked','granted','denied','paused','done')), by_user TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY(media,user));
 CREATE TABLE prints(hash TEXT PRIMARY KEY, data BLOB NOT NULL, at INTEGER NOT NULL);
 "#,
+    r#"
+-- 0.5: openings and endings found by sound. Everything that is there already was set by a person.
+ALTER TABLE media ADD COLUMN credits_end REAL;
+ALTER TABLE media ADD COLUMN intro_sure INTEGER;
+ALTER TABLE media ADD COLUMN credits_sure INTEGER;
+ALTER TABLE media ADD COLUMN intro_hand INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE media ADD COLUMN credits_hand INTEGER NOT NULL DEFAULT 0;
+UPDATE media SET intro_hand=1 WHERE intro_a IS NOT NULL;
+UPDATE media SET credits_hand=1 WHERE credits IS NOT NULL;
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {

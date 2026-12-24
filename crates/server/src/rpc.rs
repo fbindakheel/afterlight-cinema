@@ -497,7 +497,7 @@ pub fn sources(c: &Connection, media: &str) -> R<Vec<String>> {
 
 fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limit: u32) -> R<Vec<Media>> {
     let mut q = c.prepare(&format!("SELECT m.id,m.room,m.hash,m.size,m.name,m.kind,m.title,m.season,m.episode,m.year,m.info,m.uploader,m.created,m.intro_a,m.intro_b,m.credits,
-        (SELECT avg(stars) FROM ratings WHERE media=m.id),(SELECT stars FROM ratings WHERE media=m.id AND user=?1) FROM media m WHERE {cond} ORDER BY m.created DESC LIMIT {limit}"))?;
+        (SELECT avg(stars) FROM ratings WHERE media=m.id),(SELECT stars FROM ratings WHERE media=m.id AND user=?1),m.credits_end,m.intro_sure,m.credits_sure,m.intro_hand,m.credits_hand FROM media m WHERE {cond} ORDER BY m.created DESC LIMIT {limit}"))?;
     let rows = q
         .query_map([user, arg], |r| {
             Ok(Media {
@@ -519,6 +519,13 @@ fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limi
                 subs: vec![],
                 intro: r.get::<_, Option<f64>>(13)?.zip(r.get(14)?),
                 credits: r.get(15)?,
+                marks: Marks {
+                    credits_end: r.get(18)?,
+                    intro_sure: r.get(19)?,
+                    credits_sure: r.get(20)?,
+                    intro_by_hand: r.get(21)?,
+                    credits_by_hand: r.get(22)?,
+                },
                 rating: r.get(16)?,
                 my_rating: r.get(17)?,
             })
@@ -1170,12 +1177,44 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 year: Option<u32>,
                 intro: Option<(f64, f64)>,
                 credits: Option<f64>,
+                credits_end: Option<f64>,
             }
-            let a: A = de(v)?;
+            let mut a: A = de(v)?;
+            let good = |x: &f64| x.is_finite() && (0.0..=1e6).contains(x);
+            if a.intro.iter().any(|x| !good(&x.0) || !good(&x.1) || x.1 <= x.0)
+                || a.credits.iter().chain(&a.credits_end).any(|x| !good(x))
+            {
+                return Err(ApiError::bad("Those times don't fit together."));
+            }
             let room = {
                 let c = app.db.lock();
                 let room = media_room(&c, &a.id)?;
                 allow(&c, &room, me, |p| p.upload, "edit details")?;
+                // The form shows whole seconds. What comes back the same was not touched, and stays exact.
+                let old = media_rows(app, &c, me, "m.id=?2", &a.id, 1)?
+                    .into_iter()
+                    .next()
+                    .ok_or(ApiError::bad("That file was removed."))?;
+                let near = |x: f64, y: f64| (x - y).abs() < 1.0;
+                let intro_same = match (a.intro, old.intro) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => near(x.0, y.0) && near(x.1, y.1),
+                    _ => false,
+                };
+                let same = |x: Option<f64>, y: Option<f64>| x == y || x.zip(y).is_some_and(|(x, y)| near(x, y));
+                // An older app doesn't know about the end of the credits, and so doesn't send one.
+                let credits_same =
+                    same(a.credits, old.credits) && (a.credits_end.is_none() || same(a.credits_end, old.marks.credits_end));
+                if intro_same {
+                    a.intro = old.intro;
+                }
+                if credits_same {
+                    (a.credits, a.credits_end) = (old.credits, old.marks.credits_end);
+                }
+                c.execute(
+                    "UPDATE media SET credits_end=?2, intro_hand=intro_hand OR ?3, intro_sure=iif(?3,NULL,intro_sure), credits_hand=credits_hand OR ?4, credits_sure=iif(?4,NULL,credits_sure) WHERE id=?1",
+                    params![a.id, a.credits_end.filter(|e| a.credits.is_some_and(|c| *e > c)), !intro_same, !credits_same],
+                )?;
                 c.execute(
                     "UPDATE media SET title=?,season=?,episode=?,year=?,intro_a=?,intro_b=?,credits=? WHERE id=?",
                     params![
@@ -1193,6 +1232,51 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             };
             app.changed(&room, "media");
             ok()
+        }
+        // Found by the PC of whoever shared the file. What a person set stays.
+        "media.marks" => {
+            #[derive(Deserialize)]
+            struct Found {
+                from: f64,
+                to: f64,
+                sure: u32,
+            }
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                intro: Option<Found>,
+                credits: Option<Found>,
+            }
+            let a: A = de(v)?;
+            let (room, n) = {
+                let c = app.db.lock();
+                let room = media_room(&c, &a.id)?;
+                role(&c, &room, me)?;
+                let (by, info): (String, String) =
+                    c.query_row("SELECT uploader,info FROM media WHERE id=?", [&a.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                if by != me {
+                    return Err(ApiError(StatusCode::FORBIDDEN, "Only whoever shared the file can do that.".into()));
+                }
+                let long = serde_json::from_str::<MediaInfo>(&info).unwrap_or_default().duration;
+                let ok = |f: &Found| f.from >= 0.0 && f.to > f.from + 5.0 && f.to <= long + 1.0 && f.sure <= 100;
+                if a.intro.iter().chain(&a.credits).any(|f| !ok(f)) {
+                    return Err(ApiError::bad("Those times don't fit together."));
+                }
+                let mut n = 0;
+                if let Some(f) = &a.intro {
+                    n += c.execute("UPDATE media SET intro_a=?2,intro_b=?3,intro_sure=?4 WHERE id=?1 AND intro_hand=0 AND coalesce(intro_sure,0)<=?4 AND (intro_a IS NOT ?2 OR intro_b IS NOT ?3 OR intro_sure IS NOT ?4)", params![a.id, f.from, f.to, f.sure])?;
+                }
+                if let Some(f) = &a.credits {
+                    // Whatever comes after is worth staying for.
+                    let after = (f.to < long - 12.0).then_some(f.to);
+                    n += c.execute("UPDATE media SET credits=?2,credits_end=?3,credits_sure=?4 WHERE id=?1 AND credits_hand=0 AND coalesce(credits_sure,0)<=?4 AND (credits IS NOT ?2 OR credits_end IS NOT ?3 OR credits_sure IS NOT ?4)", params![a.id, f.from, after, f.sure])?;
+                }
+                (room, n)
+            };
+            if n > 0 {
+                app.changed(&room, "media");
+            }
+            js(json!({"changed": n > 0}))
         }
         "media.remove" => {
             let a: IdArg = de(v)?;
@@ -2231,6 +2315,53 @@ mod tests {
         call(&a, &own, "member.role", json!({"room": room, "user": m, "role": "owner"})).unwrap();
         assert!(call(&a, &own, "room.delete", json!({"room": room})).is_err(), "ownership moved");
         call(&a, &m, "room.delete", json!({"room": room})).unwrap();
+    }
+    #[test]
+    fn found_openings_never_overrule_a_person() {
+        let (a, own, m, room) = setup();
+        let id = media(&a, &own, &room, 'a', 1400.0);
+        let see = || -> Media { serde_json::from_value(call(&a, &m, "media.get", json!({"id": id})).unwrap()).unwrap() };
+        let found = |who: &str, from: f64, to: f64, sure: u32| {
+            let f = json!({"from": from, "to": to, "sure": sure});
+            call(&a, who, "media.marks", json!({"id": id, "intro": f, "credits": {"from": 1290.0, "to": 1380.0, "sure": sure}}))
+        };
+        let edit = |v: Value| {
+            let mut x = json!({"id": id, "title": "A", "season": 1, "episode": 1, "year": null, "intro": null, "credits": null});
+            v.as_object().unwrap().iter().for_each(|(k, y)| x[k] = y.clone());
+            call(&a, &m, "media.update", x)
+        };
+        assert_eq!(found(&own, 60.4, 150.2, 82).unwrap()["changed"], true);
+        assert_eq!((see().intro, see().marks.intro_sure, see().marks.credits_end), (Some((60.4, 150.2)), Some(82), Some(1380.0)));
+        assert_eq!(found(&own, 10.0, 90.0, 62).unwrap()["changed"], false, "less sure than before");
+        assert_eq!(found(&own, 60.4, 150.2, 82).unwrap()["changed"], false, "nothing new");
+        // Only from whoever has the file, and only what makes sense.
+        assert_eq!(found(&m, 60.0, 150.0, 99).unwrap_err().0, StatusCode::FORBIDDEN);
+        for (x, y) in [(150.0, 60.0), (-5.0, 60.0), (1390.0, 1500.0), (60.0, 61.0)] {
+            assert!(found(&own, x, y, 99).is_err());
+        }
+        // Editing the title keeps the exact times. The form knows only whole seconds, an older app no end of credits.
+        edit(json!({"title": "B", "intro": [60.0, 150.0], "credits": 1290.0})).unwrap();
+        assert_eq!(
+            (see().title.as_str(), see().intro, see().marks.intro_sure, see().marks.credits_end),
+            ("B", Some((60.4, 150.2)), Some(82), Some(1380.0))
+        );
+        // Corrected, and then removed, by a person.
+        edit(json!({"intro": [70.0, 150.0], "credits": 1290.0})).unwrap();
+        assert_eq!((see().intro, see().marks.intro_sure, see().marks.intro_by_hand), (Some((70.0, 150.0)), None, true));
+        found(&own, 60.0, 150.0, 99).unwrap();
+        assert_eq!(see().intro, Some((70.0, 150.0)));
+        edit(json!({"credits": null})).unwrap();
+        found(&own, 60.0, 150.0, 99).unwrap();
+        assert_eq!((see().intro, see().credits, see().marks.credits_end), (None, None, None), "no means no");
+        for bad in [json!({"intro": [90.0, 20.0]}), json!({"intro": [-1.0, 20.0]}), json!({"credits": 1e9})] {
+            assert!(edit(bad).is_err());
+        }
+        let code = {
+            let r2 = call(&a, &own, "room.create", json!({"name": "S"})).unwrap()["id"].as_str().unwrap().to_string();
+            call(&a, &own, "invite.create", json!({"room": r2})).unwrap()["code"].as_str().unwrap().to_string()
+        };
+        let out = reg(&a, "outsider", &code).unwrap();
+        assert_eq!(found(&out, 60.0, 150.0, 99).unwrap_err().0, StatusCode::NOT_FOUND);
     }
     #[test]
     fn shared_subtitles() {

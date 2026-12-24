@@ -4,6 +4,7 @@ import { dragWindow, onEvent, pipClose, pipShape, pipTop, rpc, setFullscreen } f
 import { channel, type Word } from "../lib/pip";
 import { act, defaults, play, playerSet, useApp, useConn, useMedia, useRoom, type Pip, type Prefs } from "../lib/state";
 import { can, episode } from "../lib/format";
+import { skipAt } from "../lib/skip";
 import { IconButton, Slider, cx } from "../components/ui";
 import type { Media, Room } from "../lib/types";
 import { useSubtitles } from "./subtitles";
@@ -47,14 +48,14 @@ function Small({ room, m, ready, back }: { room?: Room; m: Media | undefined; re
     const f = (e: KeyboardEvent) => { if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return; if (e.key === "Escape") { if (full) screen(); else back(); return; } const k = Object.entries(prefs.keys).find(([, c]) => c === e.code)?.[0]; if (k && run[k] && !(e.code === "Space" && (e.target as HTMLElement).tagName === "BUTTON")) { e.preventDefault(); run[k](); poke(); } };
     window.addEventListener("keydown", f); return () => window.removeEventListener("keydown", f);
   });
-  const intro = m?.intro && pos >= m.intro[0] && pos < m.intro[1] - 1, visible = show || paused || waiting || !loaded, note = toasts.at(-1);
+  const jump = skipAt(m, pos, false), visible = show || paused || waiting || !loaded, note = toasts.at(-1);
   return <div className={cx("fixed inset-0 select-none overflow-hidden", !loaded && "bg-black", !visible && "cursor-none")} onMouseMove={poke} onMouseLeave={() => { clearTimeout(hide.current); setShow(false); }} onFocus={poke}>
     {/* Dragging anywhere on the picture moves the window; a double click fills the screen. */}
     <div aria-hidden className="absolute inset-0" onMouseDown={(e) => { if (e.button !== 0) return; if (e.detail === 2) screen(); else if (!full) void dragWindow(); }} />
     {waiting ? <div className="absolute inset-0 grid place-items-center bg-black/70 px-6 text-center text-sm"><div><p>{w.stage === "choosing" ? "Choose how to watch the next film" : "Waiting for everyone"}</p><button className="mt-3 rounded-md bg-white px-3 py-1.5 font-medium text-black" onClick={back}>Open Afterlight</button></div></div> : (!loaded || s.buffering) && <p role="status" className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-soft">{s.error ?? (loaded ? "Buffering" : "Getting the film ready")}</p>}
     {room && !paused && loaded && <Countdown ms={s.starts_in ?? null} />}
     <div className={cx("absolute inset-x-0 top-0 flex items-center gap-1 bg-gradient-to-b from-black/80 to-transparent py-1.5 pr-1.5 pl-3 transition-opacity duration-150", visible ? "opacity-100" : "pointer-events-none opacity-0")}><div dir="auto" className="pointer-events-none min-w-0 flex-1 truncate text-xs">{[m?.title, m && episode(m)].filter(Boolean).join(" · ")}</div><IconButton icon={top ? Pin : PinOff} size={15} className="size-8" side="bottom" label={top ? "Stays on top. Press to let other windows cover it" : "Keep on top of other windows"} active={top} onClick={pin} /><IconButton icon={Maximize2} size={15} className="size-8" side="bottom" label="Back to Afterlight" onClick={back} /><IconButton icon={X} size={16} className="size-8" side="bottom" label="Close the small window" onClick={() => void pipClose(false)} /></div>
-    {intro && <button disabled={!allowed("seek")} className="absolute right-3 bottom-14 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-black disabled:opacity-50" onClick={() => seek(m!.intro![1])}>Skip intro</button>}
+    {jump && allowed("seek") && <button className="absolute right-3 bottom-14 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-black" onClick={() => seek(jump.to!)}>{jump.label}</button>}
     <div className={cx("absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-3 pt-6 pb-1 transition-opacity duration-150", visible && !waiting ? "opacity-100" : "pointer-events-none opacity-0")}><div className="flex"><Timeline dur={dur} pos={pos} cached={s.cached ?? 0} m={m} seek={seek} ok={allowed("seek")} /></div>
       <div className="flex items-center gap-1"><IconButton icon={paused ? Play : Pause} size={18} className="size-8 text-ink" label={paused ? "Play" : "Pause"} disabled={!allowed(paused ? "play" : "pause")} onClick={toggle} /><IconButton icon={s.muted ? VolumeX : Volume2} size={16} className="size-8" label={s.muted ? "Unmute" : "Mute"} onClick={() => void playerSet("mute", !s.muted)} /><Slider label="Volume" className="w-20" max={130} value={prefs.volume} set={vol} /></div></div>
     {note?.bad && <p role="alert" className="absolute inset-x-3 bottom-14 rounded-md bg-lift px-3 py-2 text-xs ring-1 ring-bad/60">{note.text}</p>}</div>;

@@ -1,3 +1,4 @@
+import { skipAt } from "./lib/skip";
 import { demand, netText, standing } from "./features/watch";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -19,7 +20,7 @@ beforeAll(() => {
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", { get(this: HTMLElement) { return this.className.includes?.("overflow-y-auto") ? 800 : 100; } }); Object.defineProperty(HTMLElement.prototype, "offsetWidth", { value: 1200 });
 });
 const user = (id: string, n: string) => ({ id, username: n.toLowerCase(), display_name: n, avatar: null, status: "", online: true });
-const film: Media = { id: "m1", room: "r1", hash: "h1", size: 4_200_000_000, name: "Film.mkv", kind: "video", title: "رحلة الملح", season: null, episode: null, year: 2021, uploader: "u1", created: Date.now(), online_sources: ["u1"], all_sources: ["u1"], subs: [{ id: "s1", lang: "ar", format: "srt", origin: "translated", detail: "", flagged: 3, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null }, { id: "s2", lang: "ar", format: "ass", origin: "embedded", detail: "", flagged: 0, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null }, { id: "s3", lang: "en", format: "srt", origin: "asr", detail: "", flagged: 0, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null }], info: { duration: 7000, width: 3840, height: 2160, vcodec: "hevc", acodec: "eac3", hdr: "HDR10", audio: [], text: [], chapters: 0 }, intro: null, credits: null, rating: null, my_rating: null };
+const film: Media = { id: "m1", room: "r1", hash: "h1", size: 4_200_000_000, name: "Film.mkv", kind: "video", title: "رحلة الملح", season: null, episode: null, year: 2021, uploader: "u1", created: Date.now(), online_sources: ["u1"], all_sources: ["u1"], subs: [{ id: "s1", lang: "ar", format: "srt", origin: "translated", detail: "", flagged: 3, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null }, { id: "s2", lang: "ar", format: "ass", origin: "embedded", detail: "", flagged: 0, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null }, { id: "s3", lang: "en", format: "srt", origin: "asr", detail: "", flagged: 0, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null }], info: { duration: 7000, width: 3840, height: 2160, vcodec: "hevc", acodec: "eac3", hdr: "HDR10", audio: [], text: [], chapters: 0 }, intro: null, credits: null, marks: { intro_sure: null, credits_sure: null, credits_end: null, intro_by_hand: false, credits_by_hand: false }, rating: null, my_rating: null };
 // No "rules" here, as from a host that hasn't been updated: the app fills them in.
 const room = (o: Partial<Room> = {}): Room => ({ id: "r1", name: "Thursday", description: "", artwork: null, temporary: false, has_password: false, member_limit: 20, autoplay: true, smart_pause: true, pause_on_leave: false, my_role: "member", queue: [], server_time: 0, perms: { upload: "member", download: "member", play: "member", pause: "member", seek: "member", queue: "member", delete_media: "moderator", invite: "member", manage: "moderator", voice: "member" }, members: [{ user: user("u1", "Layla"), role: "owner", ready: "ready", progress: 1, in_room: true, in_voice: false, muted: false, deafened: false, watch: { how: null, stage: "", speed: 0, eta: null }, lost: null, net: null }, { user: user("u2", "Omar"), role: "member", ready: "buffering", progress: 1, in_room: true, in_voice: false, muted: false, deafened: false, watch: { how: null, stage: "", speed: 0, eta: null }, lost: null, net: null }], playback: { media: null, position: 0, paused: true, speed: 1, at: 0, rev: 1, host: "u1", holding: [], lobby: false, starters: [], by_hand: false }, ...o } as Room);
 let r: Room, m: Media, signedIn: boolean;
@@ -31,6 +32,14 @@ async function open() { const s = await start(); await userEvent.click(await scr
 describe("formatting", () => {
   it("reads naturally", () => { expect(clock(3725)).toBe("1:02:05"); expect(clock(65)).toBe("1:05"); expect(span(5400)).toBe("1 h 30 min"); expect(fullTitle({ title: "A", season: 2, episode: 5 })).toBe("A · S2 E5"); });
   it("prefers the file's own subtitles over machine translation", () => { expect(bestSub(film, "ar")?.id).toBe("s2"); expect(bestSub(film, "fr")).toBeUndefined(); });
+  it("offers to skip only at the right moment, and admits when it isn't sure", () => {
+    const x: Media = { ...film, intro: [60, 150], credits: 1300 }, at = (v: Media, t: number, next = false) => skipAt(v, t, next)?.label, k = film.marks;
+    expect(at(x, 59)).toBeUndefined(); expect(skipAt(x, 60, false)).toEqual({ label: "Skip intro", to: 150 }); expect(at(x, 149.5)).toBeUndefined();
+    expect(at({ ...x, marks: { ...k, intro_sure: 62 } }, 70)).toBe("Skip intro?"); expect(at({ ...x, marks: { ...k, intro_sure: 82 } }, 70)).toBe("Skip intro"); expect(at({ ...x, marks: { ...k, intro_sure: 62, intro_by_hand: true } }, 70)).toBe("Skip intro");
+    expect(at(x, 1310)).toBeUndefined(); expect(skipAt(x, 1310, true)).toEqual({ label: "Next episode", to: null });
+    const after = { ...x, marks: { ...k, credits_end: 1380, credits_sure: 90 } }; expect(skipAt(after, 1310, true)).toEqual({ label: "Skip credits", to: 1380 }); expect(at(after, 1390, true)).toBeUndefined();
+    expect(at({ ...x, marks: undefined } as unknown as Media, 70)).toBe("Skip intro");
+  });
   it("ranks roles", () => { expect(can("member", "moderator")).toBe(false); expect(can("owner", "moderator")).toBe(true); });
 });
 const net = (kind: string, speed: number | null) => ({ kind, rtt: 18, jitter: 2, speed, drops: 0, at: 0 });

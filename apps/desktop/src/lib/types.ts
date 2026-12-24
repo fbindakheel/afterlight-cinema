@@ -8,6 +8,7 @@ export type { FriendRating } from "../../../../packages/shared-types/FriendRatin
 export type { Mine } from "../../../../packages/shared-types/Mine";
 export type { Person } from "../../../../packages/shared-types/Person";
 export type { TitleInfo } from "../../../../packages/shared-types/TitleInfo";
+export type { Marks } from "../../../../packages/shared-types/Marks";
 export type { Media } from "../../../../packages/shared-types/Media";
 export type { MediaInfo } from "../../../../packages/shared-types/MediaInfo";
 export type { Member } from "../../../../packages/shared-types/Member";

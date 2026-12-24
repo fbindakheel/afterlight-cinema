@@ -13,6 +13,11 @@
 - On NVIDIA, Intel or AMD graphics when they work, otherwise on the processor. Friends at the same quality share one. *Settings*, *Transfers*: how many at once, or never.
 - *Settings*, *Hosting* shows each friend's picture, bitrate, connection and method, what goes out, and how busy the processor and graphics card are.
 
+**Openings found by themselves**
+- After you share two or more episodes of a season, your PC compares their sound, finds the opening and the credits, and everyone in the room gets *Skip intro* and *Skip credits*, or *Next episode*. A scene before the opening doesn't confuse it, and a scene after the credits is not skipped.
+- It works in the background, keeps what it heard, and stops for low-resource mode. When it is less than sure the button says *Skip intro?*, and when it isn't sure at all there is none. Nothing is ever skipped by itself.
+- *Edit details* shows how sure it is. Times you set, or clear, are never replaced, and those you had already set stay. *Settings*, *Transfers* turns it off.
+
 **Picture in picture**
 - The film moves into a small window of its own that floats over everything, or not if you unpin it. Move it by the picture, resize it by its edges, and it comes back where you left it, on the same screen.
 - Play, pause, position, volume, mute, *Skip intro* and your keys work there, with the same permissions as in the player. `I` opens it and brings you back; a double click fills the screen.

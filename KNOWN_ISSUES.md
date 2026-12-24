@@ -18,16 +18,15 @@
 ## Planned, not there yet
 - Progressive subtitles while recognition is still running; subtitles appear when a track is complete.
 - GPU memory limits for models. Low-resource mode stops them entirely instead.
-- Automatic intro detection. Manual markers and a Skip button exist.
 - Group ratings history and a designed yearly recap.
 - MSI installer. Not validated, so not offered.
-- `afterlight://` links must be pasted; clicking one does nothing yet.
 - Push-to-talk works only while Afterlight is the active window.
 - The interface is in English. Arabic content is laid out correctly throughout.
 
 ## Limits to know about
 - Dolby Vision films are offered only at original quality, and smaller versions carry the first four soundtracks in stereo. Both the sharer and the friend need 0.5.
 - A new quality shows once what is already buffered has played, up to about half a minute.
+- Openings are found only between episodes of one season that one person shared, with season and episode numbers. An opening shorter than about 15 seconds, one that is mostly speech, or one that changes every week won't be found. It was tested with made-up music in several formats, not with commercial series; correct it in *Edit details* when it is wrong.
 - A finished download can't be recalled by the host.
 - Your own copy needs a soundtrack in common with the host's, unless it is the identical file. The person who shared the film has to be online for the first comparison.
 - Everyone should update. In rooms that ask before downloads, friends on 0.3 are told to update before they can stream or download.

@@ -44,6 +44,8 @@ jobs:
         run: node tests/ui/find.mjs /tmp/media shots
       - name: Invitations clicked, damaged, revoked and opened from Discord
         run: node tests/ui/invite.mjs shots
+      - name: Openings found by sound, skipped by the room, corrected by a person
+        run: node tests/ui/skip.mjs shots
       - name: Into the small window and back
         run: node tests/ui/pip.mjs /tmp/media shots
       - name: The translator working, running away, out of memory and closed

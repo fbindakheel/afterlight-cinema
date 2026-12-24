@@ -2,6 +2,7 @@
 //! [`Engine::dispatch`] (requests) and [`Engine::subscribe`] (events).
 pub mod check;
 pub mod find;
+mod intro;
 pub mod media;
 pub mod net;
 pub mod ollama;
@@ -59,6 +60,10 @@ pub struct Engine {
     pub updates: update::Updates,
     pub finder: find::Finder,
     clicked: Mutex<Option<String>>,
+    /// Rooms waiting to have their openings looked for, and how long after sharing that starts, in ms.
+    intro_rooms: intro::Rooms,
+    pub intro_wait: std::sync::atomic::AtomicU64,
+    intro_slot: tokio::sync::Mutex<()>,
     #[allow(clippy::type_complexity)]
     pub(crate) offers: Mutex<HashMap<String, (std::time::Instant, Vec<quality::Rung>, bool)>>,
     pub play: session::Playing,
@@ -161,6 +166,9 @@ impl Engine {
             updates: Default::default(),
             finder: Default::default(),
             clicked: Default::default(),
+            intro_rooms: Default::default(),
+            intro_wait: 15_000.into(),
+            intro_slot: Default::default(),
             offers: Default::default(),
             play: Default::default(),
             ev: broadcast::channel(1024).0,
@@ -640,6 +648,9 @@ impl Engine {
             && let Ok(m) = serde_json::from_value::<Media>(link.call("media.get", json!({"id": mid})).await?)
         {
             self.subs_start(m, false);
+        }
+        if kind == "video" {
+            self.intro_soon(room);
         }
         Ok(())
     }
@@ -1139,6 +1150,10 @@ impl Engine {
                     bail!("There are no lines to save.");
                 }
                 self.link()?.call("sub.put", json!({"media": a.media, "lang": a.lang, "format": "srt", "origin": "edited", "detail": a.detail, "flagged": 0, "cues": c.len(), "body": subs::to_srt(&c)})).await
+            }
+            "intro.find" => {
+                let a: RoomA = arg(v)?;
+                self.intro_find(&a.room).await
             }
             m if m.starts_with("subs.find") => self.find_call(m, v).await,
             m if m.starts_with("subs.local")

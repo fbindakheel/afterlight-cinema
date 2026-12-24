@@ -163,6 +163,17 @@ wire! {
         pub members: Vec<Member>, pub playback: Playback, pub queue: Vec<String>,
         #[ts(type = "number")] pub server_time: i64,
     }
+    /// Where the times for the opening and the credits come from.
+    #[derive(Default, PartialEq)]
+    #[serde(default)]
+    pub struct Marks {
+        /// How sure the search was, in percent. Nothing when a person set the times.
+        pub intro_sure: Option<u32>, pub credits_sure: Option<u32>,
+        /// Set when something follows the credits.
+        pub credits_end: Option<f64>,
+        /// A person decided, also when they decided there is none. A search never changes that.
+        pub intro_by_hand: bool, pub credits_by_hand: bool,
+    }
     #[derive(Default)]
     pub struct Media {
         pub id: String, pub room: String, pub hash: String,
@@ -176,6 +187,7 @@ wire! {
         pub all_sources: Vec<String>,
         pub subs: Vec<SubMeta>,
         pub intro: Option<(f64, f64)>, pub credits: Option<f64>,
+        #[serde(default)] pub marks: Marks,
         pub rating: Option<f64>, pub my_rating: Option<u32>,
     }
     #[derive(Default)]

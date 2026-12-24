@@ -111,6 +111,8 @@ pub struct Settings {
     pub ollama_model: String,
     pub ai_device: String,
     pub low_resource: bool,
+    /// Listen to shared episodes for the opening and ending they have in common.
+    pub find_intros: bool,
     pub detached_window: bool,
     /// Days between looking for a new version. 0 means never by itself.
     pub update_every: u32,
@@ -151,6 +153,7 @@ impl Default for Settings {
             ollama_model: String::new(),
             ai_device: "auto".into(),
             low_resource: false,
+            find_intros: true,
             detached_window: false,
             update_every: 1,
             update_channel: String::new(),
