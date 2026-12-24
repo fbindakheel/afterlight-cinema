@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { api, pickFiles, rpc } from "../lib/bridge";
 import { act, playerSet, toast, useApp, useMe, useTracks, type Prefs } from "../lib/state";
-import { bestSub, can, fullTitle, langName, originName } from "../lib/format";
+import { bestSub, can, growing, fullTitle, langName, originName } from "../lib/format";
 import { Avatar, Bar, Button, Dialog, Field, Input, Menu, Pick, Switch, cx, type Item } from "../components/ui";
 import { SubStyleControls } from "./player";
 import { useFind } from "./find";
@@ -24,6 +24,7 @@ export const importFor = async (room: string, media: string) => { const p = awai
 const sec = (s: number) => `${s > 0 ? "+" : "−"}${Math.abs(s) < 10 ? Math.abs(s).toFixed(Math.abs(s * 10) % 1 > 0.01 ? 2 : 1) : Math.abs(s).toFixed(1)} s`;
 /** What has been done to a track's timing, in a few words. */
 export function timingText(t: SubMeta, j?: SyncJob): { text: string; tone: string; note?: string } {
+  if (growing(t)) return { text: `Being made, ${Math.round(t.part! * 100)}% of the film so far`, tone: "text-live", note: "New lines appear while you watch, the scene you are at first." };
   if (busy(j)) return { text: j!.stage === "listening" ? `Listening to the film, ${Math.round(j!.progress * 100)}%` : j!.stage === "queued" ? "Waiting to match" : "Matching", tone: "text-live" };
   if (j?.stage === "failed") return { text: "Couldn't match", tone: "text-bad", note: j.error };
   if (j?.stage === "unsure") return { text: "Not sure it fits", tone: "text-live", note: "The lines don't clearly match this film's speech, so nothing was changed. The file may be for another version." };
@@ -57,11 +58,11 @@ export function useTrackMenu(m: Media, room: Room, on: { edit?: () => void } = {
   return (t: SubMeta): Item[] => {
     const own = isLocal(t.id), ok = own || may, j = jobs?.get(t.id);
     return [
-      busy(j) ? { label: "Stop matching", icon: AudioLines, run: () => void rpc("subs.sync.cancel", { id: t.id }) } : { label: "Match to the film", icon: AudioLines, disabled: !ok, run: () => void sync(m, t) },
+      busy(j) ? { label: "Stop matching", icon: AudioLines, run: () => void rpc("subs.sync.cancel", { id: t.id }) } : { label: "Match to the film", icon: AudioLines, disabled: !ok || growing(t), run: () => void sync(m, t) },
       ...(j?.stage === "unsure" && j.pieces?.length ? [{ label: "Try the uncertain match", disabled: !ok, run: () => { void setTime(m, t, { pieces: j.pieces!, shift: 0 }); void rpc("subs.sync.clear", { id: t.id }); } }] : []),
       ...(t.pieces.length ? [{ label: "Undo the match", icon: Undo2, disabled: !ok, run: () => void setTime(m, t, { pieces: [] }) }] : []),
       ...(t.pieces.length || t.shift ? [{ label: "Restore the original timing", icon: RotateCcw, disabled: !ok, run: () => void setTime(m, t, { pieces: [], shift: 0 }, "Back to the file's own timing.") }] : []), { label: "", sep: true },
-      ...(own ? [{ label: "Share with the room", icon: Users, disabled: !may, run: () => void act(async () => { const r = await rpc<{ id: string }>("subs.share", { id: t.id, media: m.id }); choose(m, { ...t, id: r.id }); }, "Everyone in the room has these subtitles now.") }] : [{ label: "Edit lines", disabled: !may, run: () => { on.edit?.(); useApp.setState({ editing: t.id }); } }, { label: "Save a copy", run: () => void act(async () => { const r = await rpc<{ path: string }>("subs.export", { id: t.id, name: fullTitle(m).replace(" · ", " ") }); toast(`Saved to ${r.path}`); }) }]),
+      ...(own ? [{ label: "Share with the room", icon: Users, disabled: !may, run: () => void act(async () => { const r = await rpc<{ id: string }>("subs.share", { id: t.id, media: m.id }); choose(m, { ...t, id: r.id }); }, "Everyone in the room has these subtitles now.") }] : [{ label: "Edit lines", disabled: !may || growing(t), run: () => { on.edit?.(); useApp.setState({ editing: t.id }); } }, { label: "Save a copy", run: () => void act(async () => { const r = await rpc<{ path: string }>("subs.export", { id: t.id, name: fullTitle(m).replace(" · ", " ") }); toast(`Saved to ${r.path}`); }) }]),
       { label: own ? "Remove from this PC" : "Remove for everyone", danger: true, disabled: !(own || (may && (t.by === me || room.my_role !== "member" || !t.by))), run: () => void act(() => own ? rpc("subs.local.remove", { id: t.id }) : api("sub.remove", { id: t.id }), "Removed.") },
     ];
   };
@@ -83,7 +84,7 @@ function Timing({ m, room, t, nudge }: { m: Media; room: Room; t: SubMeta; nudge
   useEffect(() => { setLocal(null); }, [now]);
   const put = (ms: number) => { const v = Math.max(-600_000, Math.min(600_000, Math.round(ms))); setLocal(v); if (everyone) void setTime(m, t, { shift: v / 1000 }).then((r) => { if (r === undefined) setLocal(null); }); else setPrefs({ subNudge: keep(p.subNudge, t.id, v || undefined) }); };
   return <div><div className="mb-4 flex items-baseline gap-2"><span className="font-medium">{langName(t.lang)}</span><span dir="auto" className="min-w-0 flex-1 truncate text-xs text-faint">{t.detail || originName[t.origin]}</span></div>
-    <div className="mb-5 rounded-md bg-white/5 p-3.5"><div className="flex items-center gap-3"><div className="min-w-0 flex-1"><div className={cx("text-sm", s.tone === "text-faint" ? "text-ink" : s.tone)}>{s.text}</div><div className="mt-0.5 text-xs text-faint">{s.note ?? "Afterlight listens to the film on your PC and lines the subtitles up with the speech."}</div></div>{busy(j) ? <Button size="sm" onClick={() => void rpc("subs.sync.cancel", { id: t.id })}>Cancel</Button> : <Button size="sm" tone={t.pieces.length ? "line" : "solid"} icon={AudioLines} disabled={!may} onClick={() => void sync(m, t)}>{t.pieces.length ? "Match again" : "Match"}</Button>}</div>{busy(j) && <Bar value={j!.stage === "matching" ? 1 : j!.progress} className="mt-3" />}
+    <div className="mb-5 rounded-md bg-white/5 p-3.5"><div className="flex items-center gap-3"><div className="min-w-0 flex-1"><div className={cx("text-sm", s.tone === "text-faint" ? "text-ink" : s.tone)}>{s.text}</div><div className="mt-0.5 text-xs text-faint">{s.note ?? "Afterlight listens to the film on your PC and lines the subtitles up with the speech."}</div></div>{busy(j) ? <Button size="sm" onClick={() => void rpc("subs.sync.cancel", { id: t.id })}>Cancel</Button> : <Button size="sm" tone={t.pieces.length ? "line" : "solid"} icon={AudioLines} disabled={!may || growing(t)} onClick={() => void sync(m, t)}>{t.pieces.length ? "Match again" : "Match"}</Button>}</div>{busy(j) && <Bar value={j!.stage === "matching" ? 1 : j!.progress} className="mt-3" />}
       {!busy(j) && t.pieces.length > 0 && may && <div className="mt-3 flex gap-2"><Button size="sm" icon={Undo2} onClick={() => void setTime(m, t, { pieces: [] })}>Undo the match</Button></div>}</div>
     {shared && <div role="group" aria-label="Who this changes" className="mb-4 grid grid-cols-2 gap-1 rounded-md bg-white/6 p-1 text-sm">{([[false, "Just for me"], [true, "For everyone"]] as const).map(([v, l]) => <button key={l} aria-pressed={all === v} disabled={v && !may} onClick={() => setAll(v)} className={cx("h-8 rounded-sm disabled:opacity-40", all === v ? "bg-white/14 text-ink" : "text-soft enabled:hover:text-ink")}>{l}</button>)}</div>}
     <div className="mb-3 text-center"><div className="num text-3xl font-semibold tracking-tight">{shown > 0 && "+"}{shown < 0 && "−"}{Math.abs(shown)}<span className="ml-1 text-base font-normal text-soft">ms</span></div><div className="text-xs text-faint">{shown === 0 ? "No extra delay" : shown > 0 ? "Shown later" : "Shown earlier"}</div></div>

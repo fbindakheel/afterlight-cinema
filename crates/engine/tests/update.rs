@@ -138,3 +138,14 @@ async fn only_what_the_owner_signed_is_installed() {
     assert!(e.dispatch("update.fetch", json!({})).await.is_err());
     e.shutdown().await;
 }
+
+/// The shell calls these while it opens its window, on a thread that knows nothing of the engine's runtime.
+#[test]
+fn the_app_starts_on_an_ordinary_thread() {
+    let d = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let e = rt.block_on(person(d.path(), "a"));
+    e.clicked(["afterlight://nonsense"]);
+    e.updates_begin(afterlight_engine::update::Kind::Setup, Box::new(|_, _, _| Ok(())));
+    rt.block_on(e.shutdown());
+}

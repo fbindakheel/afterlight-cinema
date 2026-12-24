@@ -3,6 +3,7 @@
 pub mod check;
 pub mod find;
 mod intro;
+mod live;
 pub mod media;
 pub mod net;
 pub mod ollama;
@@ -63,6 +64,9 @@ pub struct Engine {
     /// Rooms waiting to have their openings looked for, and how long after sharing that starts, in ms.
     intro_rooms: intro::Rooms,
     pub intro_wait: std::sync::atomic::AtomicU64,
+    rt: tokio::runtime::Handle,
+    /// Bytes of memory for models, for tests. Zero means what this PC has.
+    pub ai_memory: std::sync::atomic::AtomicU64,
     intro_slot: tokio::sync::Mutex<()>,
     #[allow(clippy::type_complexity)]
     pub(crate) offers: Mutex<HashMap<String, (std::time::Instant, Vec<quality::Rung>, bool)>>,
@@ -82,7 +86,7 @@ pub struct Engine {
     share_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
     share_slot: Semaphore,
     pub(crate) subjobs: Mutex<HashMap<String, Value>>,
-    pub(crate) sub_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub(crate) sub_cancel: Mutex<HashMap<String, Arc<subgen::Flags>>>,
     pub(crate) ai_slot: Semaphore,
     pub(crate) syncs: Mutex<HashMap<String, subshare::Sync>>,
     pub(crate) sync_slot: Semaphore,
@@ -168,6 +172,8 @@ impl Engine {
             clicked: Default::default(),
             intro_rooms: Default::default(),
             intro_wait: 15_000.into(),
+            rt: tokio::runtime::Handle::current(),
+            ai_memory: 0.into(),
             intro_slot: Default::default(),
             offers: Default::default(),
             play: Default::default(),
@@ -1107,7 +1113,19 @@ impl Engine {
             "subs.cancel" => {
                 let a: Id = arg(v)?;
                 if let Some(c) = self.sub_cancel.lock().get(&a.id) {
-                    c.store(true, SeqCst);
+                    c.cancel.store(true, SeqCst);
+                }
+                ok()
+            }
+            "subs.pause" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    on: bool,
+                }
+                let a: A = arg(v)?;
+                if let Some(c) = self.sub_cancel.lock().get(&a.id) {
+                    c.pause.store(a.on, SeqCst);
                 }
                 ok()
             }

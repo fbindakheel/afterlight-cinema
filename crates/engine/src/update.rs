@@ -453,7 +453,8 @@ impl Engine {
         }
         let _ = std::fs::remove_dir_all(self.update_dir());
         let w = Arc::downgrade(self);
-        tokio::spawn(async move {
+        // The window opens on a thread of its own, outside the runtime.
+        self.rt.spawn(async move {
             // Not while the window is still opening.
             tokio::time::sleep(Duration::from_secs(20)).await;
             loop {

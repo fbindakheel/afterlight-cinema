@@ -89,6 +89,10 @@ ALTER TABLE media ADD COLUMN credits_hand INTEGER NOT NULL DEFAULT 0;
 UPDATE media SET intro_hand=1 WHERE intro_a IS NOT NULL;
 UPDATE media SET credits_hand=1 WHERE credits IS NOT NULL;
 "#,
+    r#"
+-- 0.5: how much of the film a track covers while it is being made.
+ALTER TABLE subs ADD COLUMN part REAL;
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {

@@ -16,8 +16,6 @@
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
 
 ## Planned, not there yet
-- Progressive subtitles while recognition is still running; subtitles appear when a track is complete.
-- GPU memory limits for models. Low-resource mode stops them entirely instead.
 - Group ratings history and a designed yearly recap.
 - MSI installer. Not validated, so not offered.
 - Push-to-talk works only while Afterlight is the active window.
@@ -26,6 +24,8 @@
 ## Limits to know about
 - Dolby Vision films are offered only at original quality, and smaller versions carry the first four soundtracks in stereo. Both the sharer and the friend need 0.5.
 - A new quality shows once what is already buffered has played, up to about half a minute.
+- Subtitles that are being made follow the player of the person making them. A friend who watches alone somewhere else in the film doesn't change the order. How soon the first lines come depends on the models and the graphics card; it was measured with stand-ins for both, not with Gemma on a real card. Jobs that were paused by hand go on by themselves after a restart.
+- Whether both models fit in memory is judged from the size of the NVIDIA card, or of the RAM without one. On other cards, and when unsure, they take turns.
 - Openings are found only between episodes of one season that one person shared, with season and episode numbers. An opening shorter than about 15 seconds, one that is mostly speech, or one that changes every week won't be found. It was tested with made-up music in several formats, not with commercial series; correct it in *Edit details* when it is wrong.
 - A finished download can't be recalled by the host.
 - Your own copy needs a soundtrack in common with the host's, unless it is the identical file. The person who shared the film has to be online for the first comparison.

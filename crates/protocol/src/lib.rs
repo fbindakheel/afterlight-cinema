@@ -216,6 +216,8 @@ wire! {
         pub pieces: Vec<Piece>, pub shift: f64,
         /// How certain an automatic match was, out of 100. Absent when nobody matched it.
         pub confidence: Option<u32>,
+        /// How much of the film it covers, from 0 to 1, while it is still being made. Absent when it is complete.
+        #[serde(default)] pub part: Option<f64>,
     }
     /// The authoritative playback anchor: at server time `at`, the position was `position`.
     pub struct Playback {

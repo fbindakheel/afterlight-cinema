@@ -86,13 +86,31 @@ pub const MODELS: &[Model] = &[
     },
 ];
 
-struct Job {
-    eng: Arc<Engine>,
-    media: Media,
-    cancel: Arc<AtomicBool>,
+/// What the person asked of a job that is under way.
+#[derive(Default)]
+pub(crate) struct Flags {
+    pub cancel: AtomicBool,
+    pub pause: AtomicBool,
+}
+/// Not an error: the job waits, with nothing left on the graphics card, until it may go on.
+#[derive(Debug)]
+pub(crate) struct Held;
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Paused.")
+    }
+}
+impl std::error::Error for Held {}
+
+pub(crate) struct Job {
+    pub eng: Arc<Engine>,
+    pub media: Media,
+    flags: Arc<Flags>,
+    /// The tracks this job has added, by language and origin, to be replaced as they grow.
+    ids: parking_lot::Mutex<std::collections::HashMap<(String, String), String>>,
 }
 impl Job {
-    fn say(&self, stage: &str, progress: Option<f64>, extra: Value) {
+    pub fn say(&self, stage: &str, progress: Option<f64>, extra: Value) {
         let v = {
             let mut j = self.eng.subjobs.lock();
             let e = j
@@ -121,7 +139,7 @@ impl Job {
         self.eng.emit(json!({"t":"subjob","job":v}));
     }
     /// Adds to what is shown without touching the stage or its progress.
-    fn note(&self, extra: Value) {
+    pub fn note(&self, extra: Value) {
         let v = {
             let mut j = self.eng.subjobs.lock();
             let Some(e) = j.get_mut(&self.media.id) else { return };
@@ -132,8 +150,21 @@ impl Job {
         };
         self.eng.emit(json!({"t":"subjob","job":v}));
     }
-    fn check(&self) -> Result<()> {
-        if self.cancel.load(SeqCst) { bail!("Cancelled.") } else { Ok(()) }
+    pub fn check(&self) -> Result<()> {
+        if self.flags.cancel.load(SeqCst) {
+            bail!("Cancelled.")
+        }
+        if self.held().is_some() { bail!(Held) } else { Ok(()) }
+    }
+    pub fn cancelled(&self) -> bool {
+        self.flags.cancel.load(SeqCst)
+    }
+    /// Why the job has to wait, if it does: the stage to show.
+    pub fn held(&self) -> Option<&'static str> {
+        if self.flags.pause.load(SeqCst) {
+            return Some("paused");
+        }
+        self.eng.store.settings().low_resource.then_some("held")
     }
 }
 
@@ -146,23 +177,32 @@ pub struct Talked {
     /// Answers stopped because the model would not end them.
     cut: u32,
     /// Where the built-in translator last ran.
-    device: Option<String>,
+    pub(crate) device: Option<String>,
+}
+
+impl Talked {
+    pub(crate) fn worked(&mut self) {
+        (self.ok_at, self.fault) = (Some(now_ms()), None);
+    }
+    pub(crate) fn failed(&mut self, why: String) {
+        self.fault = Some((now_ms(), why));
+    }
 }
 
 /// A conversation with one model in Ollama that survives Ollama being closed, updated or restarted.
-struct Talk<'a> {
-    eng: &'a Engine,
-    http: reqwest::Client,
-    base: String,
-    model: &'a str,
+pub(crate) struct Talk<'a> {
+    pub eng: &'a Engine,
+    pub http: reqwest::Client,
+    pub base: String,
+    pub model: &'a str,
     /// Tells the person what is being waited for, or nothing.
-    doing: &'a (dyn Fn(Option<&str>) + Send + Sync),
-    check: &'a (dyn Fn() -> Result<()> + Send + Sync),
+    pub doing: &'a (dyn Fn(Option<&str>) + Send + Sync),
+    pub check: &'a (dyn Fn() -> Result<()> + Send + Sync),
     /// How long Ollama may be gone before the job stops and keeps what it has.
-    patience: Duration,
+    pub patience: Duration,
     /// What was last told, so an ordinary answer changes nothing on screen.
-    told: Option<&'static str>,
-    warm: Option<Instant>,
+    pub told: Option<&'static str>,
+    pub warm: Option<Instant>,
 }
 impl Talk<'_> {
     fn tell(&mut self, x: Option<&'static str>) {
@@ -228,25 +268,68 @@ impl Talk<'_> {
     }
 }
 /// The model could not be reached or could not run, as opposed to answering badly.
-fn is_fault(e: &anyhow::Error) -> bool {
+pub(crate) fn is_fault(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Fault>().is_some()
+}
+
+/// A running worker. Dropping it ends the process, which is what surely gives the memory back.
+pub(crate) struct Helper {
+    pipe: tokio::process::ChildStdin,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    _child: tokio::process::Child,
+}
+impl Helper {
+    pub async fn send(&mut self, v: &Value) -> Result<()> {
+        self.pipe.write_all(format!("{v}\n").as_bytes()).await.context("The subtitle engine stopped unexpectedly.")
+    }
+    /// Passes on what the worker says until it says `last`.
+    pub async fn until(
+        &mut self,
+        last: &str,
+        silence: Duration,
+        check: &(dyn Fn() -> Result<()> + Send + Sync),
+        mut on: impl FnMut(&Value),
+    ) -> Result<()> {
+        let mut heard = Instant::now();
+        loop {
+            // Short waits so cancelling, pausing or entering low-resource mode frees the GPU promptly.
+            if let Ok(l) = tokio::time::timeout(Duration::from_millis(400), self.lines.next_line()).await {
+                let Some(l) = l? else {
+                    bail!("The subtitle engine stopped unexpectedly. It may have run out of memory; try a smaller model.")
+                };
+                heard = Instant::now();
+                let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+                if v["e"] == "error" {
+                    bail!("{}", v["text"].as_str().unwrap_or("The subtitle engine stopped."));
+                }
+                if v["e"] == last {
+                    return Ok(());
+                }
+                on(&v);
+            }
+            check()?;
+            if heard.elapsed() > silence {
+                bail!("The subtitle engine stopped answering. Try again; what is done is kept.");
+            }
+        }
+    }
 }
 
 impl Engine {
     fn ai_dir(&self) -> PathBuf {
         self.dirs.data.join("ai")
     }
-    fn model_dir(&self, id: &str) -> PathBuf {
+    pub(crate) fn model_dir(&self, id: &str) -> PathBuf {
         self.ai_dir().join("models").join(id)
     }
-    fn python(&self) -> Option<PathBuf> {
+    pub(crate) fn python(&self) -> Option<PathBuf> {
         if let Ok(p) = std::env::var("AFTERLIGHT_PYTHON") {
             return Some(p.into());
         }
         let p = self.ai_dir().join("venv").join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
         (p.exists() && self.ai_dir().join("venv/.ready").exists()).then_some(p)
     }
-    fn has_model(&self, id: &str) -> bool {
+    pub(crate) fn has_model(&self, id: &str) -> bool {
         self.model_dir(id).join(".complete").exists()
     }
     pub async fn ai_status(&self) -> Value {
@@ -400,7 +483,8 @@ impl Engine {
         Ok(())
     }
 
-    async fn worker(&self, req: Value, cancel: &AtomicBool, mut on: impl FnMut(&Value)) -> Result<()> {
+    /// Starts the Python worker. It holds a model for as long as the returned handle lives.
+    pub(crate) async fn helper(&self, req: Value) -> Result<Helper> {
         let py = self
             .python()
             .ok_or_else(|| anyhow!("The subtitle engine isn't installed yet. Install it in Settings, under Subtitles."))?;
@@ -412,43 +496,18 @@ impl Engine {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .env("PYTHONUTF8", "1");
-        let mut p = c.spawn().context("The subtitle engine couldn't start.")?;
-        p.stdin.take().unwrap().write_all(format!("{req}\n").as_bytes()).await?;
-        let mut lines = BufReader::new(p.stdout.take().unwrap()).lines();
-        let mut done = false;
-        let mut heard = Instant::now();
-        loop {
-            // Short waits so cancelling or entering low-resource mode frees the GPU promptly.
-            match tokio::time::timeout(Duration::from_millis(400), lines.next_line()).await {
-                Err(_) => {}
-                Ok(l) => {
-                    let Some(l) = l? else { break };
-                    heard = Instant::now();
-                    let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
-                    if v["e"] == "error" {
-                        bail!("{}", v["text"].as_str().unwrap_or("The subtitle engine stopped."));
-                    }
-                    if v["e"] == "done" {
-                        done = true;
-                        break;
-                    }
-                    on(&v);
-                }
-            }
-            if cancel.load(SeqCst) {
-                bail!("Cancelled.");
-            }
-            if req["cmd"] != "download" && self.store.settings().low_resource {
-                bail!("Paused for low-resource mode.");
-            }
-            if req["cmd"] == "translate" && heard.elapsed() > Duration::from_secs(600) {
-                bail!("The translator stopped answering. Try again; the lines already translated are kept.");
-            }
-        }
-        if !done {
-            bail!("The subtitle engine stopped unexpectedly. It may have run out of memory; try a smaller model.");
-        }
-        Ok(())
+        let mut child = c.spawn().context("The subtitle engine couldn't start.")?;
+        let mut h = Helper {
+            pipe: child.stdin.take().unwrap(),
+            lines: BufReader::new(child.stdout.take().unwrap()).lines(),
+            _child: child,
+        };
+        h.send(&req).await?;
+        Ok(h)
+    }
+    async fn worker(&self, req: Value, cancel: &AtomicBool, on: impl FnMut(&Value)) -> Result<()> {
+        let check = || if cancel.load(SeqCst) { bail!("Cancelled.") } else { Ok(()) };
+        self.helper(req).await?.until("done", Duration::MAX, &check, on).await
     }
 
     pub fn subs_start(self: &Arc<Self>, media: Media, force: bool) {
@@ -458,10 +517,15 @@ impl Engine {
         if self.sub_cancel.lock().contains_key(&media.id) {
             return;
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.sub_cancel.lock().insert(media.id.clone(), cancel.clone());
-        let j = Job { eng: self.clone(), media, cancel };
-        j.say("queued", None, json!({"error": null, "tracks": []}));
+        let flags = Arc::new(Flags::default());
+        self.sub_cancel.lock().insert(media.id.clone(), flags.clone());
+        let ids = media.subs.iter().map(|s| ((s.lang.clone(), s.origin.clone()), s.id.clone())).collect();
+        let j = Job { eng: self.clone(), media, flags, ids: parking_lot::Mutex::new(ids) };
+        j.say(
+            "queued",
+            None,
+            json!({"error": null, "note": null, "report": null, "heard": null, "translated": null, "tracks": []}),
+        );
         tokio::spawn(async move {
             let r = j.eng.clone().subs_run(&j, force).await;
             j.eng.sub_cancel.lock().remove(&j.media.id);
@@ -476,8 +540,10 @@ impl Engine {
         });
     }
 
+    /// Adds a track to the room, or replaces what this job added before. `part` is how much of the film
+    /// it covers while it is being made. Answers whether the host understands unfinished tracks.
     #[allow(clippy::too_many_arguments)]
-    async fn put_track(
+    pub(crate) async fn put_track(
         self: &Arc<Self>,
         j: &Job,
         lang: &str,
@@ -486,23 +552,43 @@ impl Engine {
         detail: &str,
         body: &str,
         cues: &[Cue],
-    ) -> Result<()> {
+        part: Option<f64>,
+    ) -> Result<bool> {
         let flagged = cues.iter().filter(|c| c.flag.is_some()).count();
-        let old = j.media.subs.iter().find(|s| s.lang == lang && s.origin == origin).map(|s| s.id.clone());
-        let r = self.link()?.call("sub.put", json!({"media": j.media.id, "lang": lang, "format": format, "origin": origin, "detail": detail, "flagged": flagged, "cues": cues.len(), "body": body, "replace": old})).await?;
+        let slot = (lang.to_string(), origin.to_string());
+        let old = j.ids.lock().get(&slot).cloned();
+        let mut v = json!({"media": j.media.id, "lang": lang, "format": format, "origin": origin, "detail": detail, "flagged": flagged, "cues": cues.len(), "body": body, "replace": old, "part": part});
+        let r = match self.link()?.call("sub.put", v.clone()).await {
+            // Someone corrected it in the meantime. Theirs stays, and this one goes beside it.
+            Err(e) if old.is_some() && e.to_string().contains("someone else") => {
+                v["replace"] = Value::Null;
+                self.link()?.call("sub.put", v).await?
+            }
+            r => r?,
+        };
         // Reasons stay with whoever generated the track; the count travels with it.
         let f: Vec<Value> =
             cues.iter().enumerate().filter_map(|(i, c)| c.flag.as_ref().map(|f| json!({"i": i, "why": f}))).collect();
         if let Some(id) = r["id"].as_str() {
             let _ = self.store.put_kv(&format!("flags:{id}"), &serde_json::to_string(&f)?);
+            j.ids.lock().insert(slot, id.into());
+            if part.is_some() && r.get("part").is_none() {
+                // An older host would show it as finished.
+                let _ = self.link()?.call("sub.remove", json!({"id": id})).await;
+                j.ids.lock().retain(|_, x| x != id);
+                return Ok(false);
+            }
         }
         {
             let mut m = self.subjobs.lock();
             if let Some(t) = m.get_mut(&j.media.id).and_then(|e| e["tracks"].as_array_mut()) {
-                t.push(json!({"lang": lang, "origin": origin}));
+                let new = json!({"lang": lang, "origin": origin});
+                if !t.contains(&new) {
+                    t.push(new);
+                }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn subs_run(self: Arc<Self>, j: &Job, force: bool) -> Result<String> {
@@ -517,7 +603,7 @@ impl Engine {
         // Never translate a translation: errors would compound. Those fill a slot but are not a source.
         let mut derived = std::collections::HashSet::new();
         if !force {
-            for s in j.media.subs.iter().filter(|s| s.lang == "ar" || s.lang == "en") {
+            for s in j.media.subs.iter().filter(|s| (s.lang == "ar" || s.lang == "en") && s.part.is_none()) {
                 if let Ok(v) = self.link()?.call("sub.get", json!({"id": s.id})).await {
                     if s.origin == "translated" {
                         if have.contains_key(&s.lang) {
@@ -531,7 +617,6 @@ impl Engine {
                 }
             }
         }
-        let dur = j.media.info.duration;
 
         // 1. Embedded tracks: full dialogue first, forced or signs-only tracks never count as subtitles.
         j.say("embedded", None, json!({}));
@@ -582,7 +667,7 @@ impl Engine {
                     .copied()
                     .collect::<Vec<_>>()
                     .join(" · ");
-                self.put_track(j, &lang, if ass { "ass" } else { "srt" }, "embedded", &detail, &body, &cues).await?;
+                self.put_track(j, &lang, if ass { "ass" } else { "srt" }, "embedded", &detail, &body, &cues, None).await?;
                 have.insert(lang, cues);
             } else if !lang.is_empty() {
                 other = Some((lang, cues));
@@ -600,18 +685,29 @@ impl Engine {
             if cues.is_empty() || !["ar", "en"].contains(&lang.as_str()) || have.contains_key(&lang) {
                 continue;
             }
-            self.put_track(j, &lang, &format, "sidecar", &f.file_name().unwrap_or_default().to_string_lossy(), &body, &cues)
-                .await?;
+            self.put_track(
+                j,
+                &lang,
+                &format,
+                "sidecar",
+                &f.file_name().unwrap_or_default().to_string_lossy(),
+                &body,
+                &cues,
+                None,
+            )
+            .await?;
             have.insert(lang, cues);
         }
         if have.contains_key("ar") && have.contains_key("en") {
             return Ok("Arabic and English are ready.".into());
         }
         let _ai = loop {
-            j.check()?;
-            if self.store.settings().low_resource {
-                j.say("held", None, json!({}));
-                tokio::time::sleep(Duration::from_secs(2)).await;
+            if j.cancelled() {
+                bail!("Cancelled.");
+            }
+            if let Some(why) = j.held() {
+                j.say(why, None, json!({}));
+                tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;
             }
             match tokio::time::timeout(Duration::from_secs(1), self.ai_slot.acquire()).await {
@@ -619,17 +715,17 @@ impl Engine {
                 Err(_) => j.say("queued", None, json!({})),
             }
         };
-        let st = self.store.settings();
-
-        // 3. Speech recognition, only when there is no text in any language to work from.
-        let (src_lang, src) = if let Some(c) = have.get("en").filter(|_| !derived.contains("en")) {
-            ("en".to_string(), c.clone())
-        } else if let Some((l, c)) = other {
-            (l, c)
-        } else if let Some(c) = have.get("ar").filter(|_| !derived.contains("ar")) {
-            ("ar".to_string(), c.clone())
+        // 3. Recognize speech, only when there is no text in any language to work from, and 4. translate
+        // whatever is still missing. Both from the scene being watched onwards: see `live.rs`.
+        let text = if let Some(c) = have.get("en").filter(|_| !derived.contains("en")) {
+            Some(("en".to_string(), c.clone()))
+        } else if let Some(x) = other {
+            Some(x)
         } else {
-            let m = MODELS.iter().find(|m| m.id == st.asr_model && m.kind == "asr").unwrap_or(&MODELS[0]);
+            have.get("ar").filter(|_| !derived.contains("ar")).map(|c| ("ar".to_string(), c.clone()))
+        };
+        if text.is_none() {
+            let m = self.asr_model();
             if self.python().is_none() || (!self.has_model(m.id) && std::env::var("AFTERLIGHT_FAKE_MODELS").is_err()) {
                 bail!(
                     "{}No subtitles were found in this file. To create them from speech, install {} in Settings, under Subtitles.",
@@ -637,116 +733,17 @@ impl Engine {
                     m.name
                 );
             }
-            let key = blake3::hash(format!("{}|a0|{}|v2|beam5", j.media.hash, m.id).as_bytes()).to_hex()[..24].to_string();
-            let cached = work.join(format!("asr-{key}.json"));
-            let (lang, cues): (String, Vec<Cue>) =
-                match std::fs::read(&cached).ok().filter(|_| !force).and_then(|b| serde_json::from_slice(&b).ok()) {
-                    Some(x) => x,
-                    None => {
-                        j.say("audio", None, json!({"model": m.name}));
-                        let wav = work.join("audio.wav");
-                        let o = command(&self.tool("ffmpeg"))
-                            .args(["-v", "error", "-y", "-i"])
-                            .arg(&path)
-                            .args(["-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
-                            .arg(&wav)
-                            .output()
-                            .await?;
-                        if !o.status.success() {
-                            bail!("This file has no audio that can be transcribed.");
-                        }
-                        let (mut lang, mut cues, mut gaps) = (String::new(), vec![], 0);
-                        let r = self
-                        .worker(
-                            json!({"cmd": "transcribe", "audio": wav, "model_dir": self.model_dir(m.id), "device": st.ai_device}),
-                            &j.cancel,
-                            |v| match v["e"].as_str() {
-                                Some("stage") => j.say("loading", None, json!({"device": v["device"]})),
-                                Some("info") => {
-                                    lang = normalize_lang(v["language"].as_str().unwrap_or(""));
-                                    j.say("transcribing", Some(0.0), json!({"language": lang, "device": v["device"]}));
-                                }
-                                Some("gap") => gaps += 1,
-                                Some("restart") => {
-                                    cues.clear();
-                                    gaps = 0;
-                                    j.say("loading", None, json!({"note": v["text"]}));
-                                }
-                                Some("segment") => {
-                                    let mut c = Cue::new(
-                                        v["start"].as_f64().unwrap_or(0.0),
-                                        v["end"].as_f64().unwrap_or(0.0),
-                                        v["text"].as_str().unwrap_or(""),
-                                    );
-                                    if v["confidence"].as_f64().unwrap_or(1.0) < 0.45 {
-                                        c.flag = Some("Low confidence".into());
-                                    }
-                                    cues.push(c);
-                                }
-                                Some("progress") => j.say("transcribing", v["p"].as_f64(), json!({})),
-                                _ => {}
-                            },
-                        )
-                        .await;
-                        let _ = std::fs::remove_file(&wav);
-                        r?;
-                        if cues.is_empty() {
-                            return Ok("No speech was found, so there is nothing to subtitle.".into());
-                        }
-                        cues.sort_by(|a: &Cue, b| a.start.total_cmp(&b.start));
-                        let (cues, mut rep) = subs::validate(subs::join_fragments(cues), &lang, dur);
-                        if gaps > 0 {
-                            rep.issues.push(format!("{gaps} stretches of speech have no subtitle"));
-                        }
-                        j.say("checking", None, json!({"report": rep}));
-                        atomic_write(&cached, &serde_json::to_vec(&(&lang, &cues))?)?;
-                        (lang, cues)
-                    }
-                };
-            self.put_track(j, &lang, "srt", "asr", m.name, &subs::to_srt(&cues), &cues).await?;
-            if lang == "ar" || lang == "en" {
-                have.insert(lang.clone(), cues.clone());
-            }
-            (lang, cues)
-        };
-
-        // 4. Translate whatever is still missing.
-        let mut missing = vec![];
-        for target in ["en", "ar"] {
-            if have.contains_key(target) {
-                continue;
-            }
-            j.check()?;
-            match self.translate(j, &src, &src_lang, target).await {
-                Ok((cues, by)) => {
-                    let (mut cues, rep) = subs::validate(cues, target, dur);
-                    for c in &mut cues {
-                        c.text = c.text.trim().into();
-                    }
-                    j.say("checking", None, json!({"report": rep}));
-                    self.put_track(
-                        j,
-                        target,
-                        "srt",
-                        "translated",
-                        &format!("from {} · {by}", src_lang.to_uppercase()),
-                        &subs::to_srt(&cues),
-                        &cues,
-                    )
-                    .await?;
-                }
-                Err(e) if self.sub_cancel.lock().get(&j.media.id).is_some_and(|c| c.load(SeqCst)) => return Err(e),
-                Err(e) => missing.push(format!("{}: {e}", if target == "ar" { "Arabic" } else { "English" })),
-            }
         }
-        if !missing.is_empty() {
-            bail!("{}", missing.join(" "));
-        }
-        Ok("Arabic and English are ready.".into())
+        self.unfinished(&j.media.id, true);
+        self.subs_live(j, &path, &work, text, have.into_keys().collect(), force).await
+    }
+    pub(crate) fn asr_model(&self) -> &'static Model {
+        let st = self.store.settings();
+        MODELS.iter().find(|m| m.id == st.asr_model && m.kind == "asr").unwrap_or(&MODELS[0])
     }
 
     /// The model to translate with in Ollama, or nothing for the built-in MADLAD-400.
-    async fn pick_translator(&self) -> Result<Option<(String, String)>> {
+    pub(crate) async fn pick_translator(&self) -> Result<Option<(String, String)>> {
         let st = self.store.settings();
         if st.translator == "madlad" {
             return Ok(None);
@@ -786,7 +783,7 @@ impl Engine {
     }
 
     /// Remembers which films were being translated, so closing the app doesn't abandon them.
-    fn unfinished(&self, id: &str, add: bool) {
+    pub(crate) fn unfinished(&self, id: &str, add: bool) {
         let mut l: Vec<(String, String)> =
             self.store.kv("subs-unfinished").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let n = l.len();
@@ -818,135 +815,6 @@ impl Engine {
                 }
             }
         }
-    }
-
-    async fn translate(self: &Arc<Self>, j: &Job, src: &[Cue], from: &str, to: &str) -> Result<(Vec<Cue>, String)> {
-        let st = self.store.settings();
-        let llm = self.pick_translator().await?;
-        let label = match &llm {
-            Some((_, t)) => MODELS.iter().find(|m| m.repo == t).map(|m| m.name.to_string()).unwrap_or_else(|| t.clone()),
-            None => "MADLAD-400 3B".into(),
-        };
-        let key = blake3::hash(
-            format!("{}|{from}|{to}|{label}|v2", src.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join("\n")).as_bytes(),
-        )
-        .to_hex()[..24]
-            .to_string();
-        let work = self.dirs.cache.join("subs").join(&j.media.hash);
-        let (cache, part) = (work.join(format!("mt-{key}.json")), work.join(format!("mt-{key}.part.json")));
-        if let Some(c) = std::fs::read(&cache).ok().and_then(|b| serde_json::from_slice::<Vec<Cue>>(&b).ok()) {
-            return Ok((c, label));
-        }
-        self.unfinished(&j.media.id, true);
-        // Every line tried so far, by its number: the translation, or nothing where the model had none.
-        let mut done: std::collections::BTreeMap<usize, Option<String>> =
-            std::fs::read(&part).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        done.retain(|i, _| *i < src.len());
-        let keep = |d: &std::collections::BTreeMap<usize, Option<String>>| {
-            if let Err(e) = serde_json::to_vec(d).map_err(Into::into).and_then(|b| atomic_write(&part, &b)) {
-                tracing::warn!("couldn't save the translation so far: {e:#}");
-            }
-        };
-        let stage = if to == "ar" { "translating-ar" } else { "translating-en" };
-        let share = |n: usize| Some(n as f64 / src.len().max(1) as f64);
-        j.say(stage, share(done.len()), json!({"model": label, "device": null}));
-        if let Some((base, m)) = &llm {
-            const GROUP: usize = 20;
-            let check = || {
-                j.check()?;
-                if self.store.settings().low_resource { bail!("Paused for low-resource mode.") } else { Ok(()) }
-            };
-            let doing = |x: Option<&str>| j.note(json!({"doing": x}));
-            let mut talk = Talk {
-                eng: self,
-                http: ollama::client()?,
-                base: base.clone(),
-                model: m,
-                doing: &doing,
-                check: &check,
-                patience: Duration::from_secs(180),
-                told: None,
-                warm: None,
-            };
-            let mut seen = false;
-            for g in 0..src.len().div_ceil(GROUP) {
-                let r = g * GROUP..((g + 1) * GROUP).min(src.len());
-                if r.clone().all(|i| done.contains_key(&i)) {
-                    continue;
-                }
-                check()?;
-                let flat = |i: usize| src[i].text.replace('\n', " ");
-                let lines: Vec<String> = r.clone().map(flat).collect();
-                let before = r.start.saturating_sub(GROUP)..r.start;
-                let mut prev: Vec<(String, String)> =
-                    before.rev().filter_map(|i| Some((flat(i), done.get(&i)?.clone()?))).take(6).collect();
-                prev.reverse();
-                let got = if m.to_lowercase().contains("hy-mt2") {
-                    self.ask_specialist(&mut talk, to, &prev, &lines).await
-                } else {
-                    let next = src[r.end..].first().map(|c| c.text.as_str());
-                    self.ask_llm(&mut talk, &j.media.title, from, to, &prev, &lines, next).await
-                };
-                let got = match got {
-                    Err(e) if is_fault(&e) && !done.is_empty() => bail!(
-                        "{e} {} of {} lines are done and kept. Choose \"Create what's missing\" to go on from there.",
-                        done.len(),
-                        src.len()
-                    ),
-                    x => x?,
-                };
-                done.extend(r.clone().zip(got));
-                keep(&done);
-                if !seen {
-                    seen = true;
-                    if let Some((all, gpu)) = ollama::loaded(&talk.base, m).await {
-                        j.note(json!({"device": if gpu == 0 { "cpu" } else if gpu < all / 100 * 95 { "part" } else { "cuda" }}));
-                    }
-                }
-                j.say(stage, share(r.end), json!({}));
-            }
-            ollama::unload(&talk.base, m).await;
-        } else {
-            if self.python().is_none() || !self.has_model("madlad-3b") {
-                bail!("no translator is available. Start Ollama with a multilingual model, or install MADLAD-400 in Settings.");
-            }
-            let todo: Vec<usize> = (0..src.len()).filter(|i| !done.contains_key(i)).collect();
-            let had = done.len();
-            if !todo.is_empty() {
-                self.worker(json!({"cmd": "translate", "model_dir": self.model_dir("madlad-3b"), "target": to, "device": st.ai_device, "lines": todo.iter().map(|i| src[*i].text.replace('\n', " ")).collect::<Vec<_>>()}), &j.cancel, |v| match v["e"].as_str() {
-                    Some("line") => if let Some(i) = v["i"].as_u64().and_then(|i| todo.get(i as usize)) {
-                        done.insert(*i, v["text"].as_str().filter(|t| !t.trim().is_empty()).map(String::from));
-                    }
-                    Some("progress") => {
-                        keep(&done);
-                        j.say(stage, share(had + (v["p"].as_f64().unwrap_or(0.0) * todo.len() as f64) as usize), json!({}));
-                    }
-                    Some("stage") => {
-                        self.talked.lock().device = v["device"].as_str().map(String::from);
-                        j.say(stage, share(had), json!({"device": v["device"]}));
-                    }
-                    _ => {}
-                }).await.inspect_err(|e| self.talked.lock().fault = Some((now_ms(), e.to_string())))?;
-                let mut t = self.talked.lock();
-                (t.ok_at, t.fault) = (Some(now_ms()), None);
-            }
-        }
-        let mut out = src.to_vec();
-        for (i, c) in out.iter_mut().enumerate() {
-            match done.remove(&i).flatten() {
-                Some(t) => (c.text, c.flag) = (t, None),
-                None => c.flag = Some("Not translated".into()),
-            }
-        }
-        // Finished or useless, the working copy has served its purpose: trying again should ask again.
-        let lost = out.iter().filter(|c| c.flag.is_some()).count();
-        if lost * 5 > out.len() {
-            let _ = std::fs::remove_file(&part);
-            bail!("{label} left {lost} of {} lines untranslated. Try a stronger multilingual model.", out.len());
-        }
-        atomic_write(&cache, &serde_json::to_vec(&out)?)?;
-        let _ = std::fs::remove_file(&part);
-        Ok((out, label))
     }
 
     /// Everything the translator needs, looked at without starting or changing anything.
@@ -1087,7 +955,7 @@ impl Engine {
     /// Translates one scene-sized group. Ids are matched back exactly, so an omitted or merged line
     /// is detected and retried instead of silently shifting every later line.
     #[allow(clippy::too_many_arguments)]
-    async fn ask_llm(
+    pub(crate) async fn ask_llm(
         &self,
         talk: &mut Talk<'_>,
         title: &str,
@@ -1146,7 +1014,7 @@ impl Engine {
 
     /// Hy-MT2 is trained on plain translation requests, not on instructions about JSON, so each line is its own
     /// request, with the dialogue just before it as background. Settings are the ones its authors recommend.
-    async fn ask_specialist(
+    pub(crate) async fn ask_specialist(
         &self,
         talk: &mut Talk<'_>,
         to: &str,

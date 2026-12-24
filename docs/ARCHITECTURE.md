@@ -30,6 +30,8 @@ The server stores an anchor `{media, position, at, paused, speed, rev, holding}`
 ## Subtitles
 The host stores each shared file as it was, with `pieces` (from, scale, offset), a room `shift` and a revision. Every player builds its own corrected copy, so a change of timing is a small message. Personal delay is only a player setting. Private tracks stay in `data/my-subs`.
 
+Making them (`live.rs`): a scheduler picks the next step, hearing one piece or translating up to 20 lines, by how soon it is needed at the player's position. The Python worker holds a model and answers one JSON line at a time; ending it frees the memory. What is done lies in `cache/subs/<hash>`, and the growing track is replaced in the room every 5 to 30 seconds with `part` set, which is empty once it is complete.
+
 Matching: 16 kHz audio through a voice detector in 10 ms steps, one best shift for the file at each usual frame rate, then a dynamic-programming pass in which slow drift is cheap and a jump must earn its place. Nothing is applied under a confidence of 35.
 
 ## Ratings

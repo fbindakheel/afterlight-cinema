@@ -531,7 +531,7 @@ fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limi
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut bq = c.prepare_cached("SELECT id,lang,format,origin,detail,flagged,cues,by_user,rev,pieces,shift,confidence FROM subs WHERE media=? ORDER BY created")?;
+    let mut bq = c.prepare_cached("SELECT id,lang,format,origin,detail,flagged,cues,by_user,rev,pieces,shift,confidence,part FROM subs WHERE media=? ORDER BY created")?;
     rows.into_iter()
         .map(|mut m| {
             m.all_sources = sources(c, &m.id)?;
@@ -551,6 +551,7 @@ fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limi
                         pieces: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
                         shift: r.get(10)?,
                         confidence: r.get(11)?,
+                        part: r.get(12)?,
                     })
                 })?
                 .collect::<Result<_, _>>()?;
@@ -1617,8 +1618,10 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 #[serde(default)]
                 shift: f64,
                 confidence: Option<u32>,
+                part: Option<f64>,
             }
             let a: A = de(v)?;
+            let part = a.part.filter(|p| p.is_finite()).map(|p| p.clamp(0.0, 1.0));
             if a.body.len() > 4_000_000
                 || a.body.trim().is_empty()
                 || !["srt", "ass"].contains(&a.format.as_str())
@@ -1645,7 +1648,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 let twin: Option<String> = c
                     .query_row("SELECT id FROM subs WHERE media=? AND hash=? AND lang=?", [&a.media, &hash, &lang], |r| r.get(0))
                     .optional()?;
-                if let Some(t) = twin {
+                if let Some(t) = twin.filter(|t| a.replace.as_ref() != Some(t)) {
                     return js(json!({"id": t, "same": true}));
                 }
                 let old: Option<(String, String)> = match &a.replace {
@@ -1664,8 +1667,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         if made(&a.origin) != made(&was) || !(made(&was) || by == me || r >= Role::Moderator) {
                             return Err(ApiError::denied("replace subtitles that someone else added"));
                         }
-                        c.execute("UPDATE subs SET lang=?,format=?,origin=?,detail=?,flagged=?,cues=?,body=?,hash=?,by_user=?,pieces=?,shift=?,confidence=?,rev=rev+1 WHERE id=?",
-                            params![lang, a.format, a.origin, detail, a.flagged, a.cues, a.body, hash, me, pieces, shift, sure, x])?;
+                        c.execute("UPDATE subs SET lang=?,format=?,origin=?,detail=?,flagged=?,cues=?,body=?,hash=?,by_user=?,pieces=?,shift=?,confidence=?,part=?,rev=rev+1 WHERE id=?",
+                            params![lang, a.format, a.origin, detail, a.flagged, a.cues, a.body, hash, me, pieces, shift, sure, part, x])?;
                         (room, x)
                     }
                     _ => {
@@ -1673,14 +1676,14 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         if n >= 40 {
                             return Err(ApiError::bad("This video already has 40 subtitle tracks. Remove one first."));
                         }
-                        c.execute("INSERT INTO subs(id,media,lang,format,origin,detail,flagged,cues,body,created,hash,by_user,pieces,shift,confidence) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                            params![id, a.media, lang, a.format, a.origin, detail, a.flagged, a.cues, a.body, now_ms(), hash, me, pieces, shift, sure])?;
+                        c.execute("INSERT INTO subs(id,media,lang,format,origin,detail,flagged,cues,body,created,hash,by_user,pieces,shift,confidence,part) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            params![id, a.media, lang, a.format, a.origin, detail, a.flagged, a.cues, a.body, now_ms(), hash, me, pieces, shift, sure, part])?;
                         (room, id)
                     }
                 }
             };
             app.changed(&room, "media");
-            js(json!({"id": id}))
+            js(json!({"id": id, "part": part}))
         }
         // Timing for the whole room. Only what is sent changes; an empty list of pieces is the original timing.
         "sub.time" => {

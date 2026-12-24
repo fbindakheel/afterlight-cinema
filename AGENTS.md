@@ -12,7 +12,7 @@ Rust engine and server, Tauri 2 shell, React and TypeScript interface, libmpv fo
 |---|---|
 | `apps/desktop/src` | Interface. Pages in `features/`, shared parts in `components/`, engine calls in `lib/bridge.ts` |
 | `apps/desktop/src-tauri` | Thin Windows shell: IPC, the window, the video surface |
-| `crates/engine` | Everything on a user's PC. `lib.rs` dispatches calls; `session` playback, `transfer` streaming and downloads, `quality` smaller versions, `paths` and `net` connections, `check` own-copy comparison, `subgen`, `ollama`, `subs`, `timing`, `subshare`, `find` subtitles; `intro` openings and credits |
+| `crates/engine` | Everything on a user's PC. `lib.rs` dispatches calls; `session` playback, `transfer` streaming and downloads, `quality` smaller versions, `paths` and `net` connections, `check` own-copy comparison, `subgen`, `ollama`, `subs`, `timing`, `subshare`, `find` subtitles; `live` making them piece by piece; `intro` openings and credits |
 | `crates/server` | The host: accounts, rooms, permissions, chat, ratings. Calls in `rpc.rs`, migrations in `db.rs` |
 | `crates/protocol` | Types sent over the network. `cargo test` regenerates `packages/shared-types`; never edit those by hand |
 | `crates/synchronization` | Pure timing maths, no I/O |
@@ -54,6 +54,7 @@ Then the interface tests for what you touched. They need Linux with Google Chrom
 | Ratings | `node tests/ui/ratings.mjs /tmp/media /tmp/shots` |
 | Invitation links | `node tests/ui/invite.mjs /tmp/shots` |
 | The small window | `node tests/ui/pip.mjs /tmp/media /tmp/shots`; its looks only on Windows |
+| Making subtitles | `node tests/ui/live.mjs /tmp/shots`; the worker: `python3 tests/subtitle_worker.py` with its packages |
 | Openings and Skip buttons | `node tests/ui/skip.mjs /tmp/shots` |
 | Subtitles found online | `node tests/ui/find.mjs /tmp/media /tmp/shots` |
 | Subtitles | `node tests/ui/subtitles.mjs` (its film: see `CONTRIBUTING.md`) |

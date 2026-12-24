@@ -35,7 +35,9 @@ export interface PlayerTick {
   /** Milliseconds until everyone starts together, by the room's clock; null when no start is ahead. */
   starts_in?: number | null; rev?: number;
 }
-export interface SubJob { media: string; title: string; stage: string; progress: number | null; eta: number | null; model?: string; language?: string; device?: string | null; error?: string | null; note?: string; doing?: "loading" | "reconnecting" | null; tracks: { lang: string; origin: string }[]; report?: { issues: string[]; flagged: number } }
+export interface SubJob { media: string; title: string; stage: string; progress: number | null; eta: number | null; model?: string; language?: string; device?: string | null; error?: string | null; note?: string; doing?: "loading" | "reconnecting" | null; tracks: { lang: string; origin: string }[]; report?: { issues: string[]; flagged: number } | null;
+  /** How much of the film has been heard, and translated into each language, from 0 to 1. */
+  heard?: number | null; translated?: Partial<Record<"ar" | "en", number>> | null }
 
 export async function rpc<T = unknown>(method: string, params: unknown = {}): Promise<T> {
   if (native) {

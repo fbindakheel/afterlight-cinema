@@ -13,6 +13,12 @@
 - On NVIDIA, Intel or AMD graphics when they work, otherwise on the processor. Friends at the same quality share one. *Settings*, *Transfers*: how many at once, or never.
 - *Settings*, *Hosting* shows each friend's picture, bitrate, connection and method, what goes out, and how busy the processor and graphics card are.
 
+**Subtitles while they are being made**
+- You no longer wait for the whole film. Speech is recognized in pieces and translated a few lines at a time, starting with the scene being watched, and everyone in the room sees each line as soon as it is ready, in Arabic, English or both. Jump ahead, and that scene comes next.
+- *Subtitles* shows how much has been heard and translated, and how long the rest will take. *Pause* frees the memory of both models at once; *Resume* goes on from there. So does low-resource mode, a crash, or closing the app.
+- When the speech model and the translator don't fit in memory together, they take turns: short ones at first, so the first lines come soon.
+- Long films no longer need half a gigabyte of memory for their soundtrack.
+
 **Openings found by themselves**
 - After you share two or more episodes of a season, your PC compares their sound, finds the opening and the credits, and everyone in the room gets *Skip intro* and *Skip credits*, or *Next episode*. A scene before the opening doesn't confuse it, and a scene after the credits is not skipped.
 - It works in the background, keeps what it heard, and stops for low-resource mode. When it is less than sure the button says *Skip intro?*, and when it isn't sure at all there is none. Nothing is ever skipped by itself.

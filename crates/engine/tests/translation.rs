@@ -126,7 +126,11 @@ async fn arabic(e: &Arc<Engine>, room: &str) -> Vec<afterlight_engine::subs::Cue
     let t = until("Arabic", 60, || async {
         let j = job(e).await;
         assert_ne!(j["stage"], "failed", "{j}");
-        api(e, "media.list", json!({"room": room})).await[0]["subs"].as_array()?.iter().find(|s| s["lang"] == "ar").cloned()
+        api(e, "media.list", json!({"room": room})).await[0]["subs"]
+            .as_array()?
+            .iter()
+            .find(|s| s["lang"] == "ar" && s["part"].is_null())
+            .cloned()
     })
     .await;
     let c: Vec<afterlight_engine::subs::Cue> =
@@ -246,22 +250,27 @@ fn a_whole_film_survives_everything_ollama_does() {
         let j = until("it dies", 60, || async { Some(job(&e).await).filter(|j| j["stage"] == "failed") }).await;
         go(&e, "subs.start", json!({"id": j["media"]})).await;
         arabic(&e, &room).await;
-        assert_eq!(std::fs::read_to_string(d.path().join("died")).unwrap(), "130 82 ", "only the missing lines are asked again");
+        // It died in the third group, eight lines in; only the other twelve were asked for twice.
+        let asked = std::fs::read_to_string(d.path().join("died")).unwrap();
+        assert_eq!(asked.split_whitespace().map(|n| n.parse::<usize>().unwrap()).sum::<usize>(), LINES + 12, "{asked}");
         e.shutdown().await;
     });
 }
 const FAKE_WORKER: &str = r#"#!/usr/bin/env python3
 import json, os, sys
-r = json.loads(sys.stdin.readline())
+json.loads(sys.stdin.readline())
 first = not os.path.exists("DIED")
-with open("DIED", "a") as f:
-    f.write(f"{len(r['lines'])} ")
-print(json.dumps({"e": "stage", "device": "cpu"}))
-for i in range(len(r["lines"])):
-    if first and i == 48:
-        sys.exit(1)
-    print(json.dumps({"e": "line", "i": i, "text": "ترجمة: " + "مرحبا " * (1 + i % 3)}))
-    if i % 24 == 23:
-        print(json.dumps({"e": "progress", "p": (i + 1) / len(r["lines"])}))
-print(json.dumps({"e": "done"}))
+say = lambda e, **k: print(json.dumps({"e": e, **k}), flush=True)
+say("stage", device="cpu")
+say("ready", device="cpu")
+n = 0
+for q in map(json.loads, sys.stdin):
+    with open("DIED", "a") as f:
+        f.write(f"{len(q['lines'])} ")
+    for i in range(len(q["lines"])):
+        if first and n == 48:
+            sys.exit(1)
+        n += 1
+        say("line", i=i, text="ترجمة: " + "مرحبا " * (1 + i % 3))
+    say("answered")
 "#;

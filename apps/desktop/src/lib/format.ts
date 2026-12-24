@@ -1,4 +1,4 @@
-import type { Media, Role } from "./types";
+import type { Media, Role, SubMeta } from "./types";
 export const bytes = (n: number) => { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${u[i]}`; };
 export const clock = (s: number) => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`; };
 export const span = (s: number) => { const m = Math.round(s / 60); return m < 1 ? `${Math.round(s)} s` : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`; };
@@ -13,5 +13,7 @@ const rank: Record<Role, number> = { member: 0, moderator: 1, owner: 2 };
 export const can = (mine: Role, need: Role) => rank[mine] >= rank[need];
 /** Prefer human-made tracks; machine-made ones fill the gaps. */
 const order = ["edited", "embedded", "sidecar", "imported", "translated", "asr"];
-export const bestSub = (m: Media, lang: string) => m.subs.filter((s) => s.lang === lang).sort((a, b) => order.indexOf(a.origin) - order.indexOf(b.origin))[0];
+/** Still being made: it covers a part of the film and grows while people watch. */
+export const growing = (s: SubMeta) => s.part != null;
+export const bestSub = (m: Media, lang: string) => m.subs.filter((s) => s.lang === lang).sort((a, b) => (order.indexOf(a.origin) - order.indexOf(b.origin)) || Number(growing(a)) - Number(growing(b)))[0];
 export const originName: Record<string, string> = { embedded: "From the file", sidecar: "Subtitle file", asr: "Generated from speech", translated: "Machine translation", edited: "Corrected by hand", imported: "Imported" };
