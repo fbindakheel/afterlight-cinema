@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { QueryClient, useQuery } from "@tanstack/react-query";
-import { api, onEvent, rpc, type PlayerTick, type SubJob } from "./bridge";
-import type { Conn, HistoryItem, Media, Message, Party, Room, RoomSummary, Share, Track, Transfer, User, WatchItem } from "./types";
+import { api, onEvent, rpc, type PlayerTick, type SubJob, type WatchState } from "./bridge";
+export type { WatchState } from "./bridge";
+import type { Shelved, Conn, HistoryItem, Media, Message, Party, Room, RoomSummary, Share, Track, Transfer, User, WatchItem } from "./types";
 
 export type Page = { p: "home" } | { p: "rooms" } | { p: "room"; id: string } | { p: "downloads" } | { p: "history" } | { p: "watchlist" } | { p: "friends" } | { p: "ratings" } | { p: "title"; key: string } | { p: "settings"; tab?: string };
 export interface SubStyle { font: string; size: number; color: string; outline: number; background: number }
@@ -26,13 +27,13 @@ export const defaults: Prefs = {
 export const useFinished = create<{ queue: { media: string; room: string }[] }>(() => ({ queue: [] }));
 interface Toast { id: number; text: string; bad: boolean }
 interface S {
-  page: Page; trail: { page: Page; scroll: number }[]; restore: number; prefs: Prefs; up: boolean; player: PlayerTick; watching: boolean; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
+  page: Page; trail: { page: Page; scroll: number }[]; restore: number; prefs: Prefs; up: boolean; player: PlayerTick; watch: WatchState; watching: boolean; solo: Shelved | null; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
   go: (page: Page) => void; back: () => void; setPrefs: (p: Partial<Prefs>) => void; toast: (text: string, bad?: boolean) => void;
 }
 let n = 0, saver: ReturnType<typeof setTimeout> | undefined;
 export const useApp = create<S>((set, get) => ({
-  page: { p: "home" }, trail: [], restore: 0, prefs: defaults, up: false, player: { media: null }, watching: false, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
-  go: (page) => set((s) => ({ page, watching: false, restore: 0, trail: [...s.trail.slice(-19), { page: s.page, scroll: document.querySelector("[data-scroller]")?.scrollTop ?? 0 }] })),
+  page: { p: "home" }, trail: [], restore: 0, prefs: defaults, up: false, player: { media: null }, watch: { media: null }, watching: false, solo: null, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
+  go: (page) => set((s) => ({ page, watching: false, solo: null, restore: 0, trail: [...s.trail.slice(-19), { page: s.page, scroll: document.querySelector("[data-scroller]")?.scrollTop ?? 0 }] })),
   back: () => set((s) => { const t = s.trail.at(-1); return t ? { page: t.page, restore: t.scroll, trail: s.trail.slice(0, -1), watching: false } : { page: { p: "home" }, restore: 0 }; }),
   setPrefs: (p) => { const prefs = { ...get().prefs, ...p }; set({ prefs }); clearTimeout(saver); saver = setTimeout(() => void rpc("settings.set", { ui: prefs }), 300); },
   toast: (text, bad = false) => { const id = ++n; set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, bad }] })); setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), bad ? 7000 : 3500); },
@@ -47,7 +48,9 @@ export const useConn = () => useQuery({ queryKey: ["conn"], queryFn: () => rpc<C
 export const useMe = () => { const { data } = useConn(); return data?.current?.user ?? ""; };
 const useApi = <T,>(key: unknown[], method: string, params: unknown = {}, enabled = true) => { useApp((s) => s.up); return useQuery({ queryKey: key, queryFn: () => api<T>(method, params), enabled: enabled && on() }); };
 export const useRooms = () => useApi<RoomSummary[]>(["rooms"], "room.list");
-export const useRoom = (id: string) => useApi<Room>(["room", id], "room.get", { room: id }, !!id);
+/** A host that hasn't been updated yet leaves out what it doesn't know. Those rooms work as they always did. */
+const anyHost = (r: Room): Room => ({ ...r, rules: { stream: true, download: true, progressive: true, local: true, approve: false, max_downloads: 0, share_copies: true, wait_ready: false, ...(r.rules as Partial<Room["rules"]> | undefined) }, members: r.members.map((m) => ({ ...m, watch: m.watch ?? { how: null, stage: "", speed: 0, eta: null }, lost: m.lost ?? null, net: m.net ?? null })) });
+export const useRoom = (id: string) => { const up = useApp((s) => s.up); return useQuery({ queryKey: ["room", id], queryFn: async () => anyHost(await api<Room>("room.get", { room: id })), enabled: !!id && up }); };
 export const useMedia = (room: string) => useApi<Media[]>(["media", room], "media.list", { room }, !!room);
 export const useOne = (id: string | null | undefined) => useApi<Media>(["one", id], "media.get", { id }, !!id);
 export const useRecent = () => useApi<Media[]>(["recent"], "media.recent");
@@ -58,6 +61,7 @@ export const useFriends = () => useApi<{ user: User; rooms: { id: string; name: 
 export const useThumb = (id: string | null | undefined) => useQuery({ queryKey: ["thumb", id], queryFn: () => api<string | null>("media.thumb", { id }), enabled: !!id && on(), staleTime: Infinity, gcTime: 10 * 60_000 });
 export const useDownloads = () => useQuery({ queryKey: ["dl"], queryFn: () => rpc<{ items: Transfer[]; dir: string; free: number | null }>("dl.list") });
 export const useLocal = () => useQuery({ queryKey: ["local"], queryFn: async () => new Map((await rpc<{ hash: string; path: string; origin: string; serve: boolean }[]>("local.files")).map((f) => [f.hash, f])) });
+export const useShelf = () => useQuery({ queryKey: ["shelf"], queryFn: async () => { const l = await rpc<Shelved[]>("library.list"); for (const x of l) if (x.thumb) qc.setQueryData(["thumb", x.media.id], (v: unknown) => v ?? x.thumb); return l; } });
 export const useShares = () => useQuery({ queryKey: ["shares"], queryFn: () => rpc<Share[]>("share.list") });
 export const useTracks = () => useQuery({ queryKey: ["tracks"], queryFn: () => rpc<{ tracks: Track[]; chapters: { title: string | null; time: number }[] }>("player.tracks") });
 export const messagesKey = (room: string) => ["chat", room];
@@ -79,6 +83,7 @@ export function startEvents() {
         if (e.part === "all") { void qc.invalidateQueries(); break; }
         if (e.part === "deleted") { const p = useApp.getState().page; if (p.p === "room" && p.id === e.room) set({ page: { p: "rooms" }, watching: false }); inv("rooms"); break; }
         if (e.part === "members" || e.part === "room") { inv("room", e.room); inv("rooms"); inv("friends"); }
+        if (e.part === "downloads") { inv("asks", e.room); inv("ways"); }
         if (e.part === "media") { inv("media", e.room); inv("one"); inv("recent"); }
         if (e.part === "watchlist") inv("watchlist", e.room);
         if (e.part === "parties") inv("parties");
@@ -89,13 +94,21 @@ export function startEvents() {
         break;
       }
       case "playback": {
+        const was = qc.getQueryData<Room>(["room", e.room])?.playback.media ?? null;
         patch<Room>(["room", e.room], (r) => ({ ...r, playback: e.playback })); inv("rooms");
         const p = useApp.getState().page;
         // The room started something new: bring everyone who is in it to the screen.
-        if (p.p === "room" && p.id === e.room) { const cur = useApp.getState().player.media; if (e.playback.media && e.playback.media !== cur) set({ watching: true }); if (!e.playback.media) set({ watching: false }); }
+        if (p.p === "room" && p.id === e.room) { if (e.playback.media && e.playback.media !== was) set({ watching: true }); if (!e.playback.media) set({ watching: false }); }
         break;
       }
-      case "ready": patch<Room>(["room", e.room], (r) => ({ ...r, members: r.members.map((m) => (m.user.id === e.user ? { ...m, ready: e.state, progress: e.progress } : m)) })); break;
+      case "ready": patch<Room>(["room", e.room], (r) => ({ ...r, members: r.members.map((m) => (m.user.id === e.user ? { ...m, ready: e.state, progress: e.progress, watch: e.watch ?? m.watch } : m)) })); break;
+      case "net": if (e.room) patch<Room>(["room", e.room], (r) => ({ ...r, members: r.members.map((m) => (m.user.id === e.user ? { ...m, net: e.net } : m)) })); else inv("net"); break;
+      case "watch": set({ watch: e }); break;
+      case "watch.probe": inv("ways"); break;
+      case "library": inv("shelf"); inv("local"); break;
+      case "grant": inv("ways"); if (e.state === "granted") toast("The host allowed your download."); else if (e.state === "denied") toast("The host didn't allow this download.", true); break;
+      case "ask": inv("asks"); break;
+      case "toast": toast(e.text, true); break;
       case "voice": patch<Room>(["room", e.room], (r) => ({ ...r, members: r.members.map((m) => (m.user.id === e.user ? { ...m, in_voice: e.on, muted: e.muted, deafened: e.deafened } : m)) })); break;
       case "message": {
         patch<Message[]>(messagesKey(e.room), (l) => (l.some((m) => m.id === e.message.id) ? l.map((m) => (m.id === e.message.id ? e.message : m)) : [...l, e.message]));
@@ -127,5 +140,7 @@ export function startEvents() {
     }
   });
 }
+/** Plays a film from this PC's own library, with nobody else and without the host. */
+export async function watchAlone(x: Shelved) { if (await act(() => rpc("watch.solo", { hash: x.hash }))) useApp.setState({ solo: x, watching: true }); }
 export const play = (action: string, args: Record<string, unknown> = {}) => act(() => rpc("play", { action, args }));
 export const playerSet = (key: string, value: unknown) => act(() => rpc("player.set", { key, value }));

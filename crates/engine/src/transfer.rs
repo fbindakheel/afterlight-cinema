@@ -1010,7 +1010,6 @@ impl Engine {
         let s = &sources[(i + fails as usize) % sources.len()];
         let (route, label) = self.route(&link, s, &t.media, &v).await;
         let (a, n) = (i as u64 * CHUNK, t.len(i));
-        self.transfers.down.take(n as usize).await;
         let req = file_request(&route, &link, &t.media, s, &v, *t.kind.lock() == Kind::Download, need);
         let keep = *t.kind.lock() == Kind::Download;
         let res = async {
@@ -1019,6 +1018,8 @@ impl Engine {
             let mut got = bytes::BytesMut::with_capacity(n as usize);
             while let Some(b) = body.next().await {
                 let b = b?;
+                // Piece by piece, so a changed limit takes effect at once.
+                self.transfers.down.take(b.len()).await;
                 t.flow.fetch_add(b.len() as u64, SeqCst);
                 got.extend_from_slice(&b);
                 // More than was asked for, or no longer allowed: the check below throws it out.

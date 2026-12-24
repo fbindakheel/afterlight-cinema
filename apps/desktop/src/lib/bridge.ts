@@ -1,4 +1,4 @@
-import type { Message, Playback, Ready } from "./types";
+import type { How, Message, Net, Playback, Ready, Watching } from "./types";
 /** Talks to the Rust engine: over Tauri IPC in the app, over the loopback test bridge in a browser. */
 export const native = "__TAURI_INTERNALS__" in window;
 
@@ -7,7 +7,10 @@ export type EngineEvent =
   | { t: "message"; room: string; message: Message }
   | { t: "unsend"; room: string; id: string }
   | { t: "playback"; room: string; playback: Playback }
-  | { t: "ready"; room: string; user: string; state: Ready; progress: number }
+  | { t: "ready"; room: string; user: string; state: Ready; progress: number; watch?: Watching }
+  | { t: "net"; room?: string; user?: string; net: Net }
+  | ({ t: "watch" } & WatchState) | { t: "watch.probe" } | { t: "library" } | { t: "grant"; media: string; state: string } | { t: "toast"; text: string }
+  | { t: "ask"; room: string; user: string; media: string; title: string }
   | { t: "typing"; room: string; user: string }
   | { t: "voice"; room: string; user: string; on: boolean; muted: boolean; deafened: boolean }
   | { t: "signal"; room: string; from: string; data: { sdp?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit } }
@@ -19,6 +22,11 @@ export type EngineEvent =
   | { t: "subs.local" } | { t: "subsync"; job?: { id: string; stage: string; moved?: number; error?: string } | null }
   | { t: "finished"; media: string; room: string }
   | { t: "link"; up: boolean } | { t: "host"; error?: string };
+/** How this PC is getting the current film. There even while there is no player yet. */
+export interface WatchState {
+  media: string | null; room?: string | null; solo?: boolean; how?: How | null; stage?: string; note?: string | null; asked?: boolean; done?: number | null; size?: number | null; speed?: number | null; eta?: number | null; kind?: string | null; status?: string | null; shift?: number; struggling?: boolean;
+  check?: { busy: boolean; stage: string; progress?: number; name?: string; note?: string; exact?: boolean } | null;
+}
 export interface PlayerTick {
   media: string | null; position?: number | null; duration?: number | null; paused?: boolean; ready?: boolean; buffering?: boolean; cached?: number | null; drift?: number;
   detached?: boolean; error?: string | null; volume?: number; muted?: boolean; speed?: number; hwdec?: string | null; stream?: number | null; at?: number;

@@ -40,6 +40,8 @@ pub struct Session {
     sent: bool,
     /// Enough is buffered to start without stopping again at once.
     primed: bool,
+    /// Times the film stopped for want of data, lately.
+    stalls: Vec<Instant>,
     stage: &'static str,
     note: Option<String>,
     /// How much later this person's own copy runs than the room's film.
@@ -688,6 +690,12 @@ impl Engine {
                 s.primed = true;
                 s.loading_since = None;
             }
+            if stalled && s.ready && s.primed && s.seek_at.is_none() && s.stage == "ready" {
+                s.stalls.retain(|t| t.elapsed() < Duration::from_secs(300));
+                s.stalls.push(Instant::now());
+                // Each stop buys a longer head start for the next stretch, up to a quarter of a minute.
+                p.set("cache-pause-wait", (2 + 3 * s.stalls.len()).min(15))?;
+            }
             if !s.ready || !s.primed || stalled || s.error.is_some() {
                 let since = *s.buffering_since.get_or_insert_with(Instant::now);
                 // Ignore blips shorter than a second; smart pause should not flicker.
@@ -828,7 +836,8 @@ impl Engine {
         let get = |k: &str| v.as_ref().map_or(Value::Null, |v| v[k].clone());
         let asked = s.media.as_ref().is_some_and(|m| self.transfers.asked.lock().contains_key(&m.hash));
         json!({"t":"watch","room":s.room,"solo":s.solo,"media":s.loaded,"how":s.how,"stage":s.stage,"note":s.note.clone().or_else(|| s.error.clone()),"asked":asked,
-            "done":get("done"),"size":get("size"),"speed":get("speed"),"eta":get("eta"),"kind":get("kind"),"status":get("status"),"check":s.check,"shift":s.shift})
+            "done":get("done"),"size":get("size"),"speed":get("speed"),"eta":get("eta"),"kind":get("kind"),"status":get("status"),"check":s.check,"shift":s.shift,
+            "struggling":s.stalls.iter().filter(|t| t.elapsed() < Duration::from_secs(300)).count() >= 2})
     }
     /// The interface needs this even when there is no player yet. Sent only when something changed.
     pub fn tick_watch(&self) {

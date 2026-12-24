@@ -38,6 +38,8 @@ export function Context({ items, children }: { items: Item[]; children: ReactNod
 export function Popover({ trigger, children, side = "top", wide, onOpenChange }: { trigger: ReactNode; children: ReactNode; side?: "top" | "bottom"; wide?: boolean; onOpenChange?: (o: boolean) => void }) {
   return <P.Root onOpenChange={onOpenChange}><P.Trigger asChild>{trigger}</P.Trigger><P.Portal><P.Content side={side} sideOffset={10} collisionPadding={12} className={cx("pop z-[70] max-h-[76vh] overflow-y-auto rounded-lg bg-lift p-4 shadow-2xl ring-1 ring-line outline-none", wide ? "w-[400px]" : "w-80")}>{children}</P.Content></P.Portal></P.Root>;
 }
+/** Wraps the button that finishes what a popover is for. */
+export const PopClose = P.Close;
 export function Tabs({ value, onChange, tabs, className }: { value: string; onChange: (v: string) => void; tabs: { id: string; label: string; count?: number }[]; className?: string }) {
   return <T.Root value={value} onValueChange={onChange}><T.List className={cx("flex gap-5", className)}>{tabs.map((t) => <T.Trigger key={t.id} value={t.id} className="relative h-10 text-sm text-soft transition-colors hover:text-ink data-[state=active]:font-medium data-[state=active]:text-ink data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:bottom-0 data-[state=active]:after:h-0.5 data-[state=active]:after:rounded-full data-[state=active]:after:bg-glow">{t.label}{!!t.count && " "}{!!t.count && <span className="num ml-1.5 text-xs text-faint">{t.count}</span>}</T.Trigger>)}</T.List></T.Root>;
 }

@@ -1389,6 +1389,32 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             app.changed(&room, "downloads");
             ok()
         }
+        // Who is connected and how, for the person whose PC this is.
+        "host.people" => {
+            let c = app.db.lock();
+            let first: String = c.query_row("SELECT id FROM users ORDER BY created LIMIT 1", [], |r| r.get(0))?;
+            if first != me {
+                return Err(ApiError::denied("see this"));
+            }
+            let l: Vec<(String, Option<String>, Option<Net>, Watching, f64)> = {
+                let live = app.live.lock();
+                live.conns
+                    .iter()
+                    .filter(|x| !x.1.is_empty())
+                    .map(|(u, v)| {
+                        let room = v.iter().rev().find_map(|x| x.room.clone());
+                        let s = room.as_ref().and_then(|r| live.seats.get(&(r.clone(), u.clone()))).cloned().unwrap_or_default();
+                        (u.clone(), room, v.iter().rev().find_map(|x| x.net.clone()), s.watch, s.progress)
+                    })
+                    .collect()
+            };
+            let mut out = vec![];
+            for (u, room, net, watch, progress) in l {
+                let media = room.as_ref().and_then(|r| playback(&c, r).ok()).and_then(|p| p.media);
+                out.push(json!({"user": user(app, &c, &u)?, "room": room, "media": media, "net": net, "watch": watch, "progress": progress}));
+            }
+            js(out)
+        }
         // A sketch of a film's sound, so a different file of the same film can be recognised.
         "print.get" => {
             let a: IdArg = de(v)?;
