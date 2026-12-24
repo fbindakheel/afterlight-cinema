@@ -65,6 +65,16 @@ impl Engine {
         if let Some(x) = self.sub_bodies.lock().iter().find(|x| x.0 == key) {
             return Ok((x.1.clone(), x.2.clone()));
         }
+        // Kept with the film, for watching without its host.
+        if self.play.s.lock().solo {
+            for x in self.store.shelf() {
+                let l: Vec<Value> = serde_json::from_str(&x.subs).unwrap_or_default();
+                if let Some(s) = l.iter().find(|s| s["id"] == id) {
+                    let get = |k: &str| s[k].as_str().unwrap_or("").to_string();
+                    return Ok((get("format"), get("body")));
+                }
+            }
+        }
         let v = self.link()?.call("sub.get", json!({"id": id})).await?;
         let (f, b) = (v["format"].as_str().unwrap_or("srt").to_string(), v["body"].as_str().unwrap_or("").to_string());
         let mut c = self.sub_bodies.lock();

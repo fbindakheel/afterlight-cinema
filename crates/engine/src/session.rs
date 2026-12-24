@@ -28,9 +28,28 @@ pub struct Session {
     ctl: DriftController,
     drift: f64,
     buffering_since: Option<Instant>,
-    reported: Option<(Ready, u32)>,
+    reported: Option<Ready>,
     pub error: Option<String>,
     ended_rev: Option<u64>,
+    /// How this person gets the film, once they (or a default) decided.
+    how: Option<How>,
+    pick: Option<How>,
+    /// The player has been given something to play.
+    opened: bool,
+    /// The request to keep a copy went out.
+    sent: bool,
+    /// Enough is buffered to start without stopping again at once.
+    primed: bool,
+    stage: &'static str,
+    note: Option<String>,
+    /// How much later this person's own copy runs than the room's film.
+    pub shift: f64,
+    rules: Rules,
+    boss: bool,
+    pub solo: bool,
+    check: Value,
+    told: String,
+    told_at: Option<Instant>,
     watched: f64,
     last_tick: Option<Instant>,
     seek_at: Option<Instant>,
@@ -40,6 +59,7 @@ pub struct Playing {
     pub player: Mutex<Option<Arc<Player>>>,
     pub volume: Mutex<(f64, f64, bool)>,
     pub wid: Mutex<Option<i64>>,
+    last: Mutex<Value>,
 }
 impl Default for Playing {
     fn default() -> Self {
@@ -48,8 +68,59 @@ impl Default for Playing {
             player: Default::default(),
             volume: Mutex::new((100.0, 1.0, false)),
             wid: Default::default(),
+            last: Default::default(),
         }
     }
+}
+
+fn asked_note(state: &str) -> Option<String> {
+    Some(
+        match state {
+            "asked" => "Waiting for the host to allow this download.",
+            "denied" => "The host didn't allow this download.",
+            "paused" => "The host paused this download.",
+            _ => return None,
+        }
+        .into(),
+    )
+}
+/// Compares a measured connection with the film's own data rate. Films vary around their average, so a
+/// connection that only just matches it will stop now and then.
+/// Returns the way to suggest, how good the connection is for this film, and why, in words.
+pub fn advise(
+    rate: f64,
+    speed: Option<f64>,
+    own: bool,
+    stream: bool,
+    progressive: bool,
+    download: bool,
+) -> (Option<How>, &'static str, String) {
+    let pick = |l: &[(bool, How)]| l.iter().find(|x| x.0).map(|x| x.1);
+    let ratio = speed.map(|s| s / rate.max(1.0));
+    let level = match ratio {
+        None => "",
+        Some(r) if r >= 3.0 => "excellent",
+        Some(r) if r >= 1.5 => "good",
+        Some(r) if r >= 1.0 => "limited",
+        _ => "insufficient",
+    };
+    if own {
+        return (Some(How::Local), level, "You already have this movie. Watch your own file without downloading.".into());
+    }
+    let (s, p, d) = ((stream, How::Stream), (progressive, How::Progressive), (download, How::Download));
+    let (best, text) = match level {
+        "excellent" => (pick(&[s, p, d]), "Your connection can comfortably stream this movie at original quality."),
+        "good" => (pick(&[s, p, d]), "Your connection is fast enough for this movie at original quality."),
+        "limited" => (
+            pick(&[d, p, s]),
+            "Your connection only just keeps up with this movie, so it may stop to buffer. Downloading before watching is recommended.",
+        ),
+        "insufficient" => {
+            (pick(&[d, p, s]), "Your connection is slower than this movie needs. Downloading before watching is recommended.")
+        }
+        _ => (None, ""),
+    };
+    (best, level, text.into())
 }
 
 impl Engine {
@@ -93,8 +164,7 @@ impl Engine {
                 self.emit(json!({"t":"tracks"}));
             }
             Event::Failed(m) => {
-                self.play.s.lock().error =
-                    Some(format!("This file can't be played here ({m}). Try downloading it, or ask for a different version."));
+                self.play.s.lock().error = Some(format!("This can't be played this way ({m}). Choose another way to watch."));
                 self.tick_player();
             }
             _ => {}
@@ -105,12 +175,28 @@ impl Engine {
     pub async fn watch_open(self: &Arc<Self>, room: &str) -> Result<Value> {
         let link = self.link()?;
         let r: Room = serde_json::from_value(link.call("room.get", json!({"room": room})).await?)?;
-        {
+        let solo = {
             let mut s = self.play.s.lock();
+            let solo = s.solo;
             if s.room.as_deref() != Some(room) {
                 *s = Session { room: Some(room.into()), speed: 1.0, ..Default::default() };
             }
-            s.playback = r.playback.clone();
+            if r.playback.rev >= s.playback.rev {
+                s.playback = r.playback.clone();
+            }
+            s.boss = r.my_role >= r.perms.manage;
+            // Someone waiting for a way that was just turned on, or stuck on one that was turned off.
+            if s.rules != r.rules && !s.opened {
+                s.sent = false;
+            }
+            s.rules = r.rules.clone();
+            // After a dropped connection the host has forgotten how we were getting on.
+            s.reported = None;
+            s.told.clear();
+            solo
+        };
+        if solo {
+            self.close_player();
         }
         if link.active.lock().as_deref() != Some(room) {
             link.set_active(Some(room.into()));
@@ -118,16 +204,332 @@ impl Engine {
         self.tick.notify_one();
         Ok(serde_json::to_value(r)?)
     }
-    pub fn watch_close(self: &Arc<Self>) {
-        *self.play.s.lock() = Session::default();
+    fn close_player(&self) {
         // Frees the decoder, video memory and native window: idle rooms cost nothing.
-        if let Some(p) = self.play.player.lock().take() {
+        let p = self.play.player.lock().take();
+        if let Some(p) = p {
             p.quit();
+            self.emit(json!({"t":"player","media":null}));
         }
+    }
+    pub fn watch_close(self: &Arc<Self>) {
+        self.save_place();
+        *self.play.s.lock() = Session::default();
+        self.close_player();
+        self.idle_streams(None);
         if let Ok(l) = self.link() {
             l.set_active(None);
         }
         self.emit(json!({"t":"player","media":null}));
+        self.emit(json!({"t":"watch","media":null}));
+    }
+
+    /// Plays something from this PC's own library. Nobody else is involved, not even the host.
+    pub fn watch_solo(self: &Arc<Self>, hash: &str) -> Result<Value> {
+        let row =
+            self.store.shelf().into_iter().find(|x| x.hash == hash).ok_or_else(|| anyhow!("That film isn't in your library."))?;
+        if self.store.file(hash).is_none() {
+            bail!("The file was moved or changed since it was downloaded.");
+        }
+        let m: Media = serde_json::from_str(&row.media)?;
+        self.watch_close();
+        let from = if row.completed && row.position > m.info.duration * 0.9 { 0.0 } else { row.position };
+        *self.play.s.lock() = Session {
+            room: Some("solo".into()),
+            solo: true,
+            speed: 1.0,
+            playback: Playback { media: Some(m.id.clone()), position: from, at: now_ms(), rev: 1, ..Default::default() },
+            ..Default::default()
+        };
+        self.play.s.lock().playback.paused = false;
+        self.tick.notify_one();
+        Ok(json!({"media": m}))
+    }
+    fn save_place(&self) {
+        let pos = self.play.player.lock().as_ref().and_then(|p| p.num("time-pos"));
+        let s = self.play.s.lock();
+        if let (Some(m), Some(pos), true) = (&s.media, pos, s.ready) {
+            let done = m.info.duration > 0.0 && (pos - s.shift) / m.info.duration > 0.9;
+            let _ = self.store.shelf_watched(&m.hash, pos - s.shift, if s.solo { s.watched } else { 0.0 }, done);
+        }
+    }
+    /// Tells the host about watching done while it was away.
+    pub async fn flush_history(self: &Arc<Self>) {
+        let Ok(l) = self.link() else { return };
+        let fp = l.fp();
+        for x in self.store.shelf().into_iter().filter(|x| x.host == fp && x.pending >= 5.0) {
+            let Ok(m) = serde_json::from_str::<Media>(&x.media) else { continue };
+            let mut left = x.pending;
+            while left >= 1.0 {
+                let n = left.min(120.0);
+                let v = json!({"media": m.id, "seconds": n, "position": x.position, "completed": x.completed});
+                if l.call("history.add", v).await.is_err() {
+                    break;
+                }
+                let _ = self.store.shelf_told(&x.hash, n);
+                left -= n;
+            }
+        }
+    }
+
+    /// Chooses, or changes, how this person watches. The room and its clock are untouched.
+    pub async fn watch_how(self: &Arc<Self>, how: How, remember: bool) -> Result<Value> {
+        let m = self.play.s.lock().media.clone().ok_or_else(|| anyhow!("There is nothing to watch yet."))?;
+        if how == How::Local && self.store.linked(&m.hash).is_none() && self.store.file(&m.hash).is_none() {
+            bail!("Choose your file first.");
+        }
+        if let Some(w) = self.barred(how, &m) {
+            bail!("{w}");
+        }
+        if remember {
+            let mut s = self.store.settings();
+            s.watch_how = serde_json::to_value(how)?.as_str().unwrap_or("").into();
+            self.store.save_settings(&s)?;
+            self.emit(json!({"t":"settings"}));
+        }
+        let (was, opened) = {
+            let mut s = self.play.s.lock();
+            let was = (s.how, s.opened && s.error.is_none());
+            s.pick = Some(how);
+            s.note = None;
+            was
+        };
+        // Between these two the player reads from the same place, so nothing has to stop.
+        if opened && matches!(was, Some(How::Stream | How::Progressive)) && matches!(how, How::Stream | How::Progressive) {
+            if how == How::Progressive {
+                let st = self.keep(&m.id, how).await?;
+                self.play.s.lock().note = asked_note(st);
+            }
+            self.play.s.lock().how = Some(how);
+        } else {
+            let mut s = self.play.s.lock();
+            (s.opened, s.sent, s.primed, s.ready) = (false, false, false, false);
+            s.error = None;
+        }
+        self.tick.notify_one();
+        Ok(json!({}))
+    }
+    /// Why a way isn't open here, if it isn't.
+    fn barred(&self, how: How, m: &Media) -> Option<String> {
+        let s = self.play.s.lock();
+        let (r, boss) = (&s.rules, s.boss || self.link().is_ok_and(|l| l.me() == m.uploader));
+        let (fits, why) = crate::check::playable(&m.name);
+        let no = |t: &str| Some(t.to_string());
+        match how {
+            How::Stream if !r.stream && !boss => no("The host turned streaming off in this room."),
+            How::Progressive | How::Download if !r.download && !boss => no("The host turned downloads off in this room."),
+            How::Progressive if !r.progressive && !boss => no("The host turned this off in this room."),
+            How::Local if !r.local && !boss => no("The host turned this off in this room."),
+            How::Stream | How::Progressive if !fits => Some(format!("{why} Download it first instead.")),
+            _ => None,
+        }
+    }
+    /// Everything the "Choose how to watch" screen shows. Only measured or known values.
+    pub async fn watch_options(self: &Arc<Self>) -> Result<Value> {
+        let m = self.play.s.lock().media.clone().ok_or_else(|| anyhow!("There is nothing to watch yet."))?;
+        let boss = self.play.s.lock().boss;
+        let link = self.link()?;
+        let (me, room) = (link.me(), m.room.clone());
+        // Taken fresh: who is online changes while people decide.
+        let m: Media = serde_json::from_value(link.call("media.get", json!({"id": m.id})).await?)?;
+        let asked = link.call("dl.asks", json!({"room": room})).await.unwrap_or(Value::Null);
+        let asked = asked.as_array().into_iter().flatten().find(|a| a["user"] == me.as_str() && a["media"] == m.id.as_str());
+        let rules = self.play.s.lock().rules.clone();
+        let free_to = boss || m.uploader == me || !rules.approve;
+        let approval = match asked.and_then(|a| a["state"].as_str()) {
+            Some("done" | "granted") => "granted",
+            Some(x) if !free_to => x,
+            _ if free_to => "none",
+            _ => "needed",
+        };
+        let online = m.online_sources.iter().any(|u| *u != me);
+        let barred = |h| self.barred(h, &m);
+        if online {
+            let (st, dl) = (barred(How::Stream).is_none(), barred(How::Download).is_none() && approval != "needed");
+            if st || dl {
+                self.probe(&m, !st);
+            }
+        }
+        let p = self.transfers.probes.lock().get(&m.hash).cloned().unwrap_or_default();
+        let have = self.transfers.map.lock().get(&m.hash).map_or(0, |t| (t.progress() * m.size as f64) as u64);
+        let speed = p.speed.filter(|s| *s > 0.0);
+        let (eng, m2) = (self.clone(), m.clone());
+        let found = if self.store.linked(&m.hash).is_some() {
+            vec![]
+        } else {
+            tokio::task::spawn_blocking(move || eng.look_for(&m2)).await.unwrap_or_default()
+        };
+        let dir = self.download_dir();
+        let free = crate::transfer::free_space(&dir);
+        let room_for = free.is_none_or(|f| f > (m.size - have) + 512 * 1024 * 1024);
+        let one = |h: How| {
+            let mut why = barred(h);
+            if why.is_none() && h != How::Local && !online && have < m.size {
+                why = Some("Nobody who has this film is online right now.".into());
+            }
+            if why.is_none() && matches!(h, How::Download | How::Progressive) && !room_for {
+                why = Some("There isn't enough free space on your PC.".into());
+            }
+            if why.is_none() && matches!(h, How::Download | How::Progressive) && approval == "denied" {
+                why = Some("The host didn't allow this download.".into());
+            }
+            json!({"ok": why.is_none(), "why": why})
+        };
+        let ways = json!({"stream": one(How::Stream), "download": one(How::Download), "progressive": one(How::Progressive), "local": one(How::Local)});
+        let ok = |k: &str| ways[k]["ok"] == true;
+        let rate = m.size as f64 / m.info.duration.max(1.0);
+        let own = self.store.linked(&m.hash).is_some() || found.iter().any(|f| f["exact"] == true);
+        let (best, level, text) = advise(rate, speed, own && ok("local"), ok("stream"), ok("progressive"), ok("download"));
+        let s = self.play.s.lock();
+        Ok(
+            json!({"media": m, "ways": ways, "rate": rate, "speed": speed, "measuring": online && p.speed.is_none(), "speed_note": p.note, "direct": p.direct,
+            "eta": speed.map(|s| (m.size - have) as f64 / s), "have": have, "free": free, "dir": dir, "approval": approval, "found": found, "best": best, "level": level, "advice": text, "current": s.how, "online": online}),
+        )
+    }
+    /// Checks a file this person says is the same film, then watches it if it is.
+    pub fn watch_local(self: &Arc<Self>, path: std::path::PathBuf) -> Result<Value> {
+        let m = self.play.s.lock().media.clone().ok_or_else(|| anyhow!("There is nothing to watch yet."))?;
+        if let Some(w) = self.barred(How::Local, &m) {
+            bail!("{w}");
+        }
+        if self.play.s.lock().check["busy"] == true {
+            bail!("Still checking the last file you chose.");
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let say = {
+            let (e, id, name) = (self.clone(), m.id.clone(), name);
+            move |v: Value| {
+                let mut s = e.play.s.lock();
+                if s.media.as_ref().is_some_and(|m| m.id == id) {
+                    s.check = v;
+                    s.check["name"] = json!(name);
+                }
+                drop(s);
+                e.tick_watch();
+                e.tick.notify_one();
+            }
+        };
+        say(json!({"busy": true, "stage": "comparing", "progress": 0.0}));
+        let e = self.clone();
+        tokio::spawn(async move {
+            let r = e.check_local(&m, &path, |stage, p| say(json!({"busy": true, "stage": stage, "progress": p}))).await;
+            match r {
+                Ok(crate::check::Verdict::Same(shift)) => {
+                    let exact = e.store.linked(&m.hash).is_some_and(|x| x.2);
+                    say(json!({"busy": false, "stage": "same", "exact": exact, "shift": shift}));
+                    // Only if they are still on this film.
+                    if e.play.s.lock().media.as_ref().is_some_and(|x| x.id == m.id) {
+                        let _ = e.watch_how(How::Local, false).await;
+                    }
+                }
+                Ok(crate::check::Verdict::Different(why)) => say(json!({"busy": false, "stage": "different", "note": why})),
+                Err(x) => say(json!({"busy": false, "stage": "failed", "note": x.to_string()})),
+            }
+        });
+        Ok(json!({}))
+    }
+
+    /// Decides what the player should open now, or what this person is still waiting for.
+    async fn prepare(self: &Arc<Self>, m: &Media) -> Result<Option<(String, How, f64)>> {
+        let (pick, sent, solo) = {
+            let s = self.play.s.lock();
+            (s.pick, s.sent, s.solo)
+        };
+        let wait = |stage: &'static str, note: Option<String>, how: Option<How>| {
+            let mut s = self.play.s.lock();
+            (s.stage, s.note, s.how) = (stage, note, how);
+            Ok(None)
+        };
+        if let Some(f) = self.store.file(&m.hash) {
+            let how = match f.origin.as_str() {
+                "cache" => How::Stream,
+                "download" => pick.filter(|p| *p != How::Stream).unwrap_or(How::Download),
+                _ => How::Local,
+            };
+            if pick.is_some_and(|p| matches!(p, How::Download | How::Progressive)) && f.origin == "cache" && !sent {
+                self.play.s.lock().sent = true;
+                self.keep(&m.id, How::Download).await?;
+                if let Some(f) = self.store.file(&m.hash) {
+                    return Ok(Some((f.path.to_string_lossy().into(), How::Download, 0.0)));
+                }
+            }
+            return Ok(Some((f.path.to_string_lossy().into(), how, 0.0)));
+        }
+        if solo {
+            bail!("The file was moved or changed since it was downloaded.");
+        }
+        if let Some((p, shift, _)) = self.store.linked(&m.hash).filter(|_| pick.is_none_or(|p| p == How::Local))
+            && self.barred(How::Local, m).is_none()
+        {
+            return Ok(Some((p.to_string_lossy().into(), How::Local, shift)));
+        }
+        let usual = || {
+            let w: How = serde_json::from_value(json!(self.store.settings().watch_how)).ok()?;
+            (w != How::Local && self.barred(w, m).is_none()).then_some(w)
+        };
+        let Some(how) = pick.filter(|p| *p != How::Local).or_else(usual) else { return wait("choosing", None, None) };
+        if let Some(w) = self.barred(how, m) {
+            self.play.s.lock().pick = None;
+            return wait("choosing", Some(w), None);
+        }
+        let mut note = None;
+        if how != How::Stream && !sent {
+            self.play.s.lock().sent = true;
+            match self.keep(&m.id, how).await {
+                Ok(st) => note = asked_note(st),
+                Err(e) => {
+                    self.play.s.lock().pick = None;
+                    return wait("choosing", Some(e.to_string()), None);
+                }
+            }
+        }
+        let t = self.transfers.map.lock().get(&m.hash).cloned();
+        match how {
+            How::Download => {
+                let Some(t) = t else {
+                    // Streamed to the end while the question was open, refused, or cancelled in Downloads.
+                    if self.transfers.asked.lock().contains_key(&m.hash) {
+                        return wait("asking", note.or_else(|| asked_note("asked")), Some(how));
+                    }
+                    let mut s = self.play.s.lock();
+                    (s.pick, s.sent) = (None, false);
+                    drop(s);
+                    return wait("choosing", note, None);
+                };
+                let v = t.view();
+                let hold = v["hold"].as_str().unwrap_or("");
+                use crate::transfer::Status as S;
+                let stage = match t.status() {
+                    S::Failed => "failed",
+                    S::Verifying => "verifying",
+                    _ if hold == "asked" => "asking",
+                    S::Waiting if v["done"] == 0 => "connecting",
+                    _ => "downloading",
+                };
+                wait(stage, v["error"].as_str().map(String::from), Some(how))
+            }
+            _ => {
+                // While the host thinks about it, the film can already be streamed.
+                let kept = t.as_ref().is_some_and(|t| *t.kind.lock() == crate::transfer::Kind::Download);
+                if how == How::Progressive && !kept {
+                    if self.barred(How::Stream, m).is_some() {
+                        let on = self.transfers.asked.lock().contains_key(&m.hash);
+                        return wait(if on { "asking" } else { "failed" }, note.or_else(|| asked_note("denied")), Some(how));
+                    }
+                }
+                if !kept
+                    || t.is_some_and(|t| matches!(t.status(), crate::transfer::Status::Paused | crate::transfer::Status::Failed))
+                {
+                    let k = if kept { crate::transfer::Kind::Download } else { crate::transfer::Kind::Stream };
+                    self.transfer_start(&m.id, k).await?;
+                }
+                let mut s = self.play.s.lock();
+                if note.is_some() {
+                    s.note = note;
+                }
+                Ok(Some((self.loopback(&m.hash), how, 0.0)))
+            }
+        }
     }
     pub fn on_playback(self: &Arc<Self>, room: &str, p: Playback) {
         let mut s = self.play.s.lock();
@@ -146,6 +548,7 @@ impl Engine {
                 Duration::from_secs(2)
             });
             self.tick_player();
+            self.tick_watch();
             tokio::select! { _ = tokio::time::sleep(wait) => {}, _ = self.tick.notified() => {} }
         }
     }
@@ -158,74 +561,128 @@ impl Engine {
             (s.playback.clone(), s.room.clone(), s.loaded.clone(), s.detached)
         };
         let Some(room) = room else { return Ok(IDLE) };
-        let link = self.link()?;
+        let (solo, opened) = {
+            let s = self.play.s.lock();
+            (s.solo, s.opened)
+        };
+        let link = if solo { self.link().ok() } else { Some(self.link()?) };
+        let clock = || if solo { now_ms() as f64 } else { link.as_ref().map_or(now_ms() as f64, |l| l.server_now()) };
 
         if pb.media != loaded {
+            self.save_place();
             let Some(id) = &pb.media else {
-                if let Some(p) = self.play.player.lock().take() {
-                    p.quit();
+                self.close_player();
+                self.idle_streams(None);
+                {
+                    let mut s = self.play.s.lock();
+                    let keep = (s.rules.clone(), s.boss);
+                    *s = Session { room: s.room.take(), speed: 1.0, playback: s.playback.clone(), solo, ..Default::default() };
+                    (s.rules, s.boss) = keep;
                 }
-                let mut s = self.play.s.lock();
-                s.loaded = None;
-                s.media = None;
-                s.ready = false;
-                s.error = None;
-                s.reported = None;
-                drop(s);
                 self.emit(json!({"t":"player","media":null}));
                 return Ok(IDLE);
             };
-            let m: Media = serde_json::from_value(link.call("media.get", json!({"id": id})).await?)?;
+            let m: Media = if solo {
+                let hit = self
+                    .store
+                    .shelf()
+                    .into_iter()
+                    .filter_map(|x| serde_json::from_str::<Media>(&x.media).ok())
+                    .find(|m| m.id == *id);
+                hit.ok_or_else(|| anyhow!("That film isn't in your library."))?
+            } else {
+                serde_json::from_value(link.as_ref().unwrap().call("media.get", json!({"id": id})).await?)?
+            };
+            self.idle_streams(Some(&m.hash));
             {
                 let mut s = self.play.s.lock();
-                s.loaded = Some(id.clone());
-                s.media = Some(m.clone());
-                s.ready = false;
-                s.error = None;
-                s.applied_rev = 0;
-                s.detached = false;
-                s.reported = None;
-                s.loading_since = Some(Instant::now());
-                s.ended_rev = None;
-                s.watched = 0.0;
-            }
-            let start = expected(&pb, link.server_now());
-            let src = match self.open_media(&m).await {
-                Ok(s) => s,
-                Err(e) => {
-                    self.play.s.lock().loaded = Some(id.clone());
-                    bail!("{e}");
+                if s.playback.media != pb.media {
+                    return Ok(Duration::ZERO); // changed again meanwhile
                 }
+                let keep = (s.rules.clone(), s.boss);
+                *s = Session {
+                    room: s.room.take(),
+                    speed: s.speed,
+                    playback: s.playback.clone(),
+                    loaded: Some(id.clone()),
+                    media: Some(m.clone()),
+                    solo,
+                    ..Default::default()
+                };
+                (s.rules, s.boss) = keep;
+            }
+            self.emit(json!({"t":"player.media","media":m}));
+            return Ok(Duration::ZERO);
+        }
+        if loaded.is_none() {
+            return Ok(IDLE);
+        }
+        if !opened {
+            let m = self.play.s.lock().media.clone().unwrap();
+            let Some((src, how, shift)) = self.prepare(&m).await? else {
+                self.close_player();
+                let stage = self.play.s.lock().stage;
+                if stage == "choosing" && !self.store.settings().watch_how.is_empty() {
+                    tracing::debug!("the usual way to watch isn't open here");
+                }
+                self.report(match stage {
+                    "downloading" => Ready::Downloading,
+                    "failed" => Ready::Missing,
+                    "choosing" | "asking" => Ready::Idle,
+                    _ => Ready::Buffering,
+                });
+                return Ok(if stage == "choosing" { IDLE } else { Duration::from_millis(500) });
             };
             let p = self.player()?;
+            {
+                let mut s = self.play.s.lock();
+                if s.loaded.as_deref() != Some(&m.id) {
+                    return Ok(Duration::ZERO);
+                }
+                (s.opened, s.how, s.shift, s.ready, s.primed) = (true, Some(how), shift, false, false);
+                (s.applied_rev, s.stage, s.error) = (0, "connecting", None);
+                s.loading_since = Some(Instant::now());
+                s.seek_at = None;
+            }
             p.set("pause", "yes")?;
             // A file on this disk needs little read-ahead; a stream benefits from a deep buffer.
             let (ahead, behind) = if src.starts_with("http://") { ("150MiB", "50MiB") } else { ("48MiB", "16MiB") };
             p.set("demuxer-max-bytes", ahead)?;
             p.set("demuxer-max-back-bytes", behind)?;
-            p.set("start", format!("{start:.3}"))?;
+            p.set("start", format!("{:.3}", (expected(&pb, clock()) + shift).max(0.0)))?;
             p.cmd(&["loadfile", &src, "replace"])?;
             self.apply_volume();
             self.emit(json!({"t":"player.media","media":m}));
             return Ok(TICK);
         }
-        if loaded.is_none() {
-            return Ok(IDLE);
-        }
         let Some(p) = self.play.player.lock().clone() else { return Ok(IDLE) };
-        let now = link.server_now();
+        let now = clock();
         let want = expected(&pb, now);
-        let pos = p.num("time-pos").unwrap_or(0.0);
+        let shift = self.play.s.lock().shift;
+        let pos = p.num("time-pos").unwrap_or(0.0) - shift;
         let stalled = p.flag("paused-for-cache");
         let eof = p.flag("eof-reached");
-        let dur = p.num("duration").unwrap_or(0.0);
+        let dur = p.num("duration").map_or(0.0, |d| d - shift);
+        // Starting on an empty buffer would only stop again a second later.
+        let filled = self.play.s.lock().primed || {
+            let s = self.play.s.lock();
+            let enough = if pb.lobby { 8.0 } else { 3.0 };
+            matches!(s.how, Some(How::Local | How::Download))
+                || p.num("demuxer-cache-duration").is_some_and(|x| x >= enough)
+                || p.flag("demuxer-cache-idle")
+                || s.loading_since.is_some_and(|t| t.elapsed() > Duration::from_secs(25))
+        };
 
         let (mut next, mut state) = (TICK, Ready::Ready);
         {
             let mut s = self.play.s.lock();
             s.drift = pos - want;
             let dt = s.last_tick.replace(Instant::now()).map_or(0.0, |t| t.elapsed().as_secs_f64().min(1.0));
-            if !s.ready || stalled || s.error.is_some() {
+            if s.ready && filled && !s.primed {
+                s.primed = true;
+                s.loading_since = None;
+            }
+            if !s.ready || !s.primed || stalled || s.error.is_some() {
                 let since = *s.buffering_since.get_or_insert_with(Instant::now);
                 // Ignore blips shorter than a second; smart pause should not flicker.
                 state = if s.error.is_some() {
@@ -233,11 +690,17 @@ impl Engine {
                 } else if since.elapsed() > Duration::from_secs(1) {
                     Ready::Buffering
                 } else {
-                    s.reported.map_or(Ready::Buffering, |r| r.0)
+                    s.reported.unwrap_or(Ready::Buffering)
                 };
             } else {
                 s.buffering_since = None;
             }
+            s.stage = match state {
+                Ready::Missing => "failed",
+                Ready::Ready => "ready",
+                _ if !s.ready => "connecting",
+                _ => "buffering",
+            };
             if s.ready && s.error.is_none() && !detached {
                 let fresh = s.applied_rev != pb.rev;
                 let seeking = s.seek_at.is_some_and(|t| t.elapsed() < Duration::from_secs(4));
@@ -247,7 +710,7 @@ impl Engine {
                     }
                     // Line up on the exact frame before the scheduled start.
                     if (pos - want).abs() > 0.06 && !seeking && (fresh || !eof) {
-                        p.cmd(&["seek", &format!("{want:.3}"), "absolute+exact"])?;
+                        p.cmd(&["seek", &format!("{:.3}", want + shift), "absolute+exact"])?;
                         s.seek_at = Some(Instant::now());
                     }
                     s.applied_rev = pb.rev;
@@ -261,10 +724,15 @@ impl Engine {
                 } else if eof && want >= dur - 0.5 {
                     if s.ended_rev != Some(pb.rev) {
                         s.ended_rev = Some(pb.rev);
-                        let (l, r, rev) = (link.clone(), room.clone(), pb.rev);
-                        tokio::spawn(async move {
-                            let _ = l.call("play", json!({"room": r, "action": "ended", "expect_rev": rev})).await;
-                        });
+                        if let (Some(l), false) = (link.clone(), solo) {
+                            let (r, rev) = (room.clone(), pb.rev);
+                            tokio::spawn(async move {
+                                let _ = l.call("play", json!({"room": r, "action": "ended", "expect_rev": rev})).await;
+                            });
+                        } else {
+                            s.playback.position = dur;
+                            s.playback.paused = true;
+                        }
                     }
                 } else {
                     s.applied_rev = pb.rev;
@@ -278,7 +746,7 @@ impl Engine {
                             Correction::Speed(x) => x,
                             Correction::Seek(t) => {
                                 let t = if dur > 0.0 { t.min(dur - 0.1) } else { t };
-                                p.cmd(&["seek", &format!("{t:.3}"), "absolute+exact"])?;
+                                p.cmd(&["seek", &format!("{:.3}", t + shift), "absolute+exact"])?;
                                 s.seek_at = Some(Instant::now());
                                 pb.speed
                             }
@@ -294,41 +762,89 @@ impl Engine {
                 s.watched += dt;
             }
             if s.watched >= 30.0 {
-                let (sec, id) = (std::mem::take(&mut s.watched), s.loaded.clone());
-                let l = link.clone();
-                tokio::spawn(async move {
-                    let _ = l
-                        .call(
-                            "history.add",
-                            json!({"media": id, "seconds": sec, "position": pos, "completed": dur > 0.0 && pos / dur > 0.9}),
-                        )
-                        .await;
-                });
-            }
-            let prog =
-                (s.media.as_ref().and_then(|m| self.transfers.map.lock().get(&m.hash).map(|t| t.progress())).unwrap_or(1.0)
-                    * 100.0) as u32;
-            if s.reported != Some((state, prog)) && (s.reported.map(|r| r.0) != Some(state) || prog.is_multiple_of(5)) {
-                s.reported = Some((state, prog));
-                link.send(json!({"t":"ready","room":room,"state":state,"progress":prog as f64 / 100.0}));
+                let (sec, id, done) = (std::mem::take(&mut s.watched), s.loaded.clone(), dur > 0.0 && pos / dur > 0.9);
+                if let Some(m) = &s.media {
+                    let _ = self.store.shelf_watched(&m.hash, pos, if solo { sec } else { 0.0 }, done);
+                }
+                if solo {
+                    let e = self.clone();
+                    tokio::spawn(async move { e.flush_history().await });
+                } else if let Some(l) = link.clone() {
+                    tokio::spawn(async move {
+                        let v = json!({"media": id, "seconds": sec, "position": pos, "completed": done});
+                        let _ = l.call("history.add", v).await;
+                    });
+                }
             }
         }
+        self.report(state);
         if halted(&pb) && state == Ready::Ready && !detached {
             next = Duration::from_secs(1);
         }
         Ok(next)
+    }
+    fn arriving(&self, s: &Session) -> Option<Value> {
+        let t = self.transfers.map.lock().get(&s.media.as_ref()?.hash).cloned()?;
+        (t.status() != crate::transfer::Status::Done).then(|| t.view())
+    }
+    /// Tells the room how this person is getting on, when it changed enough to matter.
+    fn report(&self, state: Ready) {
+        let mut s = self.play.s.lock();
+        let was = s.reported.replace(state);
+        if s.solo {
+            return;
+        }
+        let v = self.arriving(&s);
+        let part = v.as_ref().map_or(1.0, |v| v["done"].as_f64().unwrap_or(0.0) / v["size"].as_f64().unwrap_or(1.0).max(1.0));
+        let part = (part * 100.0).floor() / 100.0;
+        let on = v.as_ref().filter(|v| v["kind"] == "download" || state == Ready::Downloading);
+        let told = format!("{state:?} {} {:?} {part}", s.stage, s.how);
+        let due = s.told_at.is_none_or(|t| t.elapsed() > Duration::from_millis(1500));
+        if s.told == told && !(on.is_some() && s.told_at.is_none_or(|t| t.elapsed() > Duration::from_secs(4)))
+            || (was == Some(state) && !due)
+        {
+            return;
+        }
+        (s.told, s.told_at) = (told, Some(Instant::now()));
+        let watch = Watching {
+            how: s.how,
+            stage: s.stage.into(),
+            speed: on.and_then(|v| v["speed"].as_f64()).unwrap_or(0.0),
+            eta: on.and_then(|v| v["eta"].as_f64()),
+        };
+        if let Ok(l) = self.link() {
+            l.send(json!({"t":"ready","room":s.room,"state":state,"progress":part,"watch":watch,"media":s.loaded}));
+        }
+    }
+    pub fn watch_view(&self) -> Value {
+        let s = self.play.s.lock();
+        let v = self.arriving(&s);
+        let get = |k: &str| v.as_ref().map_or(Value::Null, |v| v[k].clone());
+        let asked = s.media.as_ref().is_some_and(|m| self.transfers.asked.lock().contains_key(&m.hash));
+        json!({"t":"watch","room":s.room,"solo":s.solo,"media":s.loaded,"how":s.how,"stage":s.stage,"note":s.note.clone().or_else(|| s.error.clone()),"asked":asked,
+            "done":get("done"),"size":get("size"),"speed":get("speed"),"eta":get("eta"),"kind":get("kind"),"status":get("status"),"check":s.check,"shift":s.shift})
+    }
+    /// The interface needs this even when there is no player yet. Sent only when something changed.
+    pub fn tick_watch(&self) {
+        let v = self.watch_view();
+        let mut last = self.play.last.lock();
+        if *last != v {
+            *last = v.clone();
+            drop(last);
+            self.emit(v);
+        }
     }
 
     /// Pushes a compact snapshot to the interface.
     fn tick_player(&self) {
         let Some(p) = self.play.player.lock().clone() else { return };
         let s = self.play.s.lock();
-        if s.loaded.is_none() {
+        if s.loaded.is_none() || !s.opened {
             return;
         }
         let v = self.play.volume.lock();
-        self.emit(json!({"t":"player","media":s.loaded,"position":p.num("time-pos"),"duration":p.num("duration"),"paused":p.flag("pause"),"ready":s.ready,"buffering":!s.ready || p.flag("paused-for-cache"),
-            "cached":p.num("demuxer-cache-time"),"drift":s.drift,"detached":s.detached,"error":s.error,"volume":v.0,"muted":v.2,"speed":s.playback.speed,"hwdec":p.get("hwdec-current"),
+        self.emit(json!({"t":"player","media":s.loaded,"position":p.num("time-pos").map(|x| x - s.shift),"duration":p.num("duration").map(|x| x - s.shift),"paused":p.flag("pause"),"ready":s.ready,"buffering":!s.ready || p.flag("paused-for-cache"),
+            "cached":p.num("demuxer-cache-time").map(|x| x - s.shift),"drift":s.drift,"detached":s.detached,"error":s.error,"volume":v.0,"muted":v.2,"speed":s.playback.speed,"hwdec":p.get("hwdec-current"),
             "stream": s.media.as_ref().and_then(|m| self.transfers.map.lock().get(&m.hash).map(|t| t.progress())), "at": now_ms()}));
     }
     pub fn apply_volume(&self) {
@@ -346,15 +862,19 @@ impl Engine {
             (s.room.clone(), s.detached, s.playback.rev)
         };
         let room = room.ok_or_else(|| anyhow!("Open a room first."))?;
+        let shift = self.play.s.lock().shift;
         if detached && matches!(action, "play" | "pause" | "seek") {
             let p = self.player()?;
             match action {
                 "play" => p.set("pause", "no")?,
                 "pause" => p.set("pause", "yes")?,
-                _ => p.cmd(&["seek", &v["position"].as_f64().unwrap_or(0.0).to_string(), "absolute+exact"])?,
+                _ => p.cmd(&["seek", &(v["position"].as_f64().unwrap_or(0.0) + shift).to_string(), "absolute+exact"])?,
             }
             self.tick.notify_one();
             return Ok(json!({}));
+        }
+        if room == "solo" {
+            return self.control_solo(action, &v);
         }
         let mut q = json!({"room": room, "action": action});
         for (k, x) in v.as_object().into_iter().flatten() {
@@ -364,10 +884,33 @@ impl Engine {
             q["expect_rev"] = json!(rev);
         }
         if action == "pause" {
-            q["position"] = json!(self.play.player.lock().as_ref().and_then(|p| p.num("time-pos")));
+            q["position"] = json!(self.play.player.lock().as_ref().and_then(|p| p.num("time-pos")).map(|x| x - shift));
         }
         let pb: Playback = serde_json::from_value(self.link()?.call("play", q).await?)?;
         self.on_playback(&room, pb);
+        Ok(json!({}))
+    }
+
+    fn control_solo(self: &Arc<Self>, action: &str, v: &Value) -> Result<Value> {
+        {
+            let mut s = self.play.s.lock();
+            let p = &mut s.playback;
+            afterlight_sync::rebase(p, now_ms());
+            match action {
+                "play" => p.paused = false,
+                "pause" => p.paused = true,
+                "seek" => p.position = v["position"].as_f64().unwrap_or(0.0).max(0.0),
+                "speed" => p.speed = v["speed"].as_f64().unwrap_or(1.0).clamp(0.25, 3.0),
+                "stop" => {
+                    drop(s);
+                    self.watch_close();
+                    return Ok(json!({}));
+                }
+                _ => bail!("That's only for watching together."),
+            }
+            p.rev += 1;
+        }
+        self.tick.notify_one();
         Ok(json!({}))
     }
 
@@ -467,7 +1010,28 @@ impl Engine {
                 |i| json!({"title": p.get(&format!("chapter-list/{i}/title")), "time": p.num(&format!("chapter-list/{i}/time"))}),
             )
             .collect();
-        let line = json!({"text": p.get("sub-text"), "delay": p.num("sub-delay"), "at": p.num("time-pos")});
+        let line = json!({"text": p.get("sub-text"), "delay": p.num("sub-delay"), "at": p.num("time-pos").map(|x| x - self.play.s.lock().shift)});
         json!({"tracks": tracks, "chapters": ch, "line": line})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn advice_follows_the_measurement() {
+        let mbit = |x: f64| x * 125_000.0;
+        let a = |rate: f64, speed: Option<f64>| {
+            let (h, l, _) = advise(mbit(rate), speed.map(mbit), false, true, true, true);
+            (h, l)
+        };
+        assert_eq!(a(8.0, Some(65.0)), (Some(How::Stream), "excellent"));
+        assert_eq!(a(40.0, Some(65.0)), (Some(How::Stream), "good"));
+        assert_eq!(a(60.0, Some(65.0)), (Some(How::Download), "limited"));
+        assert_eq!(a(8.0, Some(3.0)), (Some(How::Download), "insufficient"));
+        assert_eq!(a(8.0, None), (None, ""), "nothing is claimed before it is measured");
+        assert_eq!(advise(1.0, Some(0.1), true, true, true, true).0, Some(How::Local));
+        assert_eq!(advise(1.0, Some(0.1), false, true, true, false).0, Some(How::Progressive), "only what is allowed");
+        assert_eq!(advise(1.0, Some(9.0), false, false, false, false).0, None);
     }
 }

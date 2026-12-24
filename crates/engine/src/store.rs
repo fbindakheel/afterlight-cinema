@@ -5,14 +5,22 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE hosts(fp TEXT PRIMARY KEY, name TEXT NOT NULL, addrs TEXT NOT NULL, username TEXT NOT NULL, user TEXT NOT NULL, ticket_key TEXT NOT NULL, own INTEGER NOT NULL, used INTEGER NOT NULL);
 CREATE TABLE files(hash TEXT NOT NULL, host TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
   origin TEXT NOT NULL, serve INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(hash,host));
 CREATE TABLE transfers(hash TEXT PRIMARY KEY, host TEXT NOT NULL, media TEXT NOT NULL, kind TEXT NOT NULL, dest TEXT NOT NULL,
   have BLOB NOT NULL, manifest BLOB NOT NULL, status TEXT NOT NULL, error TEXT, priority INTEGER NOT NULL, created INTEGER NOT NULL);
-"#];
+"#,
+    r#"
+-- 0.4: a person's own copies used in a watch party, and what is needed to watch a download without its host.
+CREATE TABLE links(hash TEXT PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, shift REAL NOT NULL, exact INTEGER NOT NULL);
+CREATE TABLE library(hash TEXT PRIMARY KEY, host TEXT NOT NULL, media TEXT NOT NULL, thumb BLOB, subs TEXT NOT NULL DEFAULT '[]', position REAL NOT NULL DEFAULT 0,
+  pending REAL NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0, last INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL);
+"#,
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Host {
@@ -45,6 +53,21 @@ pub fn stat(p: &Path) -> Option<(u64, i64)> {
     Some((m.len(), m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64))
 }
 
+/// A film this person keeps, with everything needed to play it without its host.
+pub struct Shelved {
+    pub hash: String,
+    pub host: String,
+    pub media: String,
+    pub thumb: Option<Vec<u8>>,
+    /// `[{meta, format, body}]`
+    pub subs: String,
+    pub position: f64,
+    pub pending: f64,
+    pub completed: bool,
+    pub last: i64,
+    pub added: i64,
+}
+
 pub struct Row {
     pub host: String,
     pub media: String,
@@ -64,6 +87,10 @@ pub struct Settings {
     pub download_dir: Option<PathBuf>,
     pub down_limit_kbps: u32,
     pub up_limit_kbps: u32,
+    /// The most any one person may take from this PC's upload. 0 means no limit.
+    pub person_up_kbps: u32,
+    /// How this person usually watches: a `How` in lower case, or empty to be asked every time.
+    pub watch_how: String,
     pub parallel_downloads: u32,
     /// Off by default: serving copies you downloaded uses your upload bandwidth.
     pub serve_downloads: bool,
@@ -88,6 +115,8 @@ impl Default for Settings {
             download_dir: None,
             down_limit_kbps: 0,
             up_limit_kbps: 0,
+            person_up_kbps: 0,
+            watch_how: String::new(),
             parallel_downloads: 2,
             serve_downloads: false,
             cache_gb: 30,
@@ -318,6 +347,78 @@ impl Store {
         .map(|r| r.flatten().collect())
         .unwrap_or_default()
     }
+    /// A person's own copy that was checked against this film, with how far its time is shifted.
+    pub fn linked(&self, hash: &str) -> Option<(PathBuf, f64, bool)> {
+        let (p, size, mtime, shift, exact): (String, i64, i64, f64, bool) = self
+            .db
+            .lock()
+            .query_row("SELECT path,size,mtime,shift,exact FROM links WHERE hash=?", [hash], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .ok()?;
+        (stat(Path::new(&p)) == Some((size as u64, mtime))).then(|| (p.into(), shift, exact))
+    }
+    pub fn link_file(&self, hash: &str, p: &Path, shift: f64, exact: bool) -> Result<()> {
+        let (size, mtime) = stat(p).ok_or_else(|| anyhow::anyhow!("{} is no longer there", p.display()))?;
+        self.db.lock().execute(
+            "INSERT OR REPLACE INTO links VALUES(?,?,?,?,?,?)",
+            params![hash, p.to_string_lossy(), size as i64, mtime, shift, exact],
+        )?;
+        Ok(())
+    }
+    pub fn unlink_file(&self, hash: &str) -> Result<()> {
+        self.db.lock().execute("DELETE FROM links WHERE hash=?", [hash])?;
+        Ok(())
+    }
+
+    pub fn shelve(&self, hash: &str, host: &str, media: &str, thumb: Option<&[u8]>, subs: &str) -> Result<()> {
+        self.db.lock().execute(
+            "INSERT INTO library(hash,host,media,thumb,subs,added) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(hash) DO UPDATE SET host=?2,media=?3,thumb=coalesce(?4,thumb),subs=?5",
+            params![hash, host, media, thumb, subs, afterlight_protocol::now_ms()],
+        )?;
+        Ok(())
+    }
+    pub fn shelf(&self) -> Vec<Shelved> {
+        let c = self.db.lock();
+        let mut q = c
+            .prepare_cached(
+                "SELECT hash,host,media,thumb,subs,position,pending,completed,last,added FROM library ORDER BY added DESC",
+            )
+            .unwrap();
+        q.query_map([], |r| {
+            Ok(Shelved {
+                hash: r.get(0)?,
+                host: r.get(1)?,
+                media: r.get(2)?,
+                thumb: r.get(3)?,
+                subs: r.get(4)?,
+                position: r.get(5)?,
+                pending: r.get(6)?,
+                completed: r.get(7)?,
+                last: r.get(8)?,
+                added: r.get(9)?,
+            })
+        })
+        .map(|r| r.flatten().collect())
+        .unwrap_or_default()
+    }
+    /// Adds watching done away from the host. It waits here until the host can hear about it.
+    pub fn shelf_watched(&self, hash: &str, position: f64, seconds: f64, completed: bool) -> Result<()> {
+        self.db.lock().execute(
+            "UPDATE library SET position=?,pending=pending+?,completed=max(completed,?),last=? WHERE hash=?",
+            params![position, seconds, completed, afterlight_protocol::now_ms(), hash],
+        )?;
+        Ok(())
+    }
+    pub fn shelf_told(&self, hash: &str, seconds: f64) -> Result<()> {
+        self.db.lock().execute("UPDATE library SET pending=max(0,pending-?) WHERE hash=?", params![seconds, hash])?;
+        Ok(())
+    }
+    pub fn unshelve(&self, hash: &str) -> Result<()> {
+        self.db.lock().execute("DELETE FROM library WHERE hash=?", [hash])?;
+        Ok(())
+    }
+
     pub fn drop_transfer(&self, hash: &str) -> Result<()> {
         self.db.lock().execute("DELETE FROM transfers WHERE hash=?", [hash])?;
         Ok(())

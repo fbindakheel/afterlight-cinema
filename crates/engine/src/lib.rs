@@ -1,5 +1,6 @@
 //! The Afterlight desktop engine. The Tauri shell and the test bridge are thin layers over
 //! [`Engine::dispatch`] (requests) and [`Engine::subscribe`] (events).
+pub mod check;
 pub mod media;
 pub mod net;
 pub mod player;
@@ -31,7 +32,7 @@ use std::{
 };
 use store::{Host, Settings, Store};
 use tokio::sync::{Notify, Semaphore, broadcast};
-use transfer::{Kind, Transfers};
+use transfer::Transfers;
 
 #[derive(Clone)]
 pub struct Dirs {
@@ -69,6 +70,7 @@ pub struct Engine {
     pub(crate) sub_bodies: Mutex<Vec<(String, String, String)>>,
     pub(crate) runtime_lock: tokio::sync::Mutex<()>,
     pub(crate) installs: Mutex<HashMap<String, Value>>,
+    pub(crate) busy: Mutex<HashSet<String>>,
 }
 
 fn arg<T: DeserializeOwned>(v: Value) -> Result<T> {
@@ -153,6 +155,7 @@ impl Engine {
             ai_slot: Semaphore::new(1),
             runtime_lock: Default::default(),
             installs: Default::default(),
+            busy: Default::default(),
         });
         e.loopback_port.store(transfer::serve_loopback(e.clone()).await?, SeqCst);
         e.apply_limits();
@@ -216,6 +219,7 @@ impl Engine {
         let cap = |x: u32| if s.low_resource { if x == 0 { 8000 } else { x.min(8000) } } else { x };
         self.transfers.down.set(cap(s.down_limit_kbps));
         self.transfers.up.set(cap(s.up_limit_kbps));
+        self.person_limit(s.person_up_kbps);
     }
 
     // ── Connecting ─────────────────────────────────────────────────────────────
@@ -287,6 +291,18 @@ impl Engine {
                 }
             }
             self.emit(json!({"t":"changed","part":"all"}));
+            self.flush_history().await;
+            // Films kept by an earlier version join the library too.
+            let (fp, known) = (self.link().map(|l| l.fp()).unwrap_or_default(), self.store.shelf());
+            for (hash, r) in self.store.transfers() {
+                if r.status == "done"
+                    && r.host == fp
+                    && !known.iter().any(|x| x.hash == hash)
+                    && let Ok(m) = serde_json::from_str::<Media>(&r.media)
+                {
+                    self.shelve(m).await;
+                }
+            }
         });
     }
     pub fn on_event(self: &Arc<Self>, v: Value) {
@@ -309,6 +325,24 @@ impl Engine {
                 if self.play.s.lock().room.as_deref() == v["room"].as_str() {
                     self.watch_close();
                 }
+            }
+            Some("changed") if v["part"] == "room" => {
+                let room = v["room"].as_str().unwrap_or("").to_string();
+                if self.play.s.lock().room.as_deref() == Some(&room) {
+                    let e = self.clone();
+                    tokio::spawn(async move { e.watch_open(&room).await });
+                }
+            }
+            Some("grant") => self.on_grant(v["media"].as_str().unwrap_or(""), v["state"].as_str().unwrap_or("")),
+            Some("print") => {
+                let (e, get) = (self.clone(), |k: &str| v[k].as_str().unwrap_or("").to_string());
+                let (m, h) = (get("media"), get("hash"));
+                tokio::spawn(async move {
+                    if let Err(x) = e.print_answer(m, h).await {
+                        tracing::info!("sound comparison: {x}");
+                    }
+                });
+                return;
             }
             Some("changed") if v["part"] == "media" => {
                 for t in self.transfers.map.lock().values() {
@@ -382,7 +416,7 @@ impl Engine {
         } else {
             "lan"
         };
-        json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "reach": reach, "uploads": self.transfers.uploads.lock().values().cloned().collect::<Vec<_>>(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.0)})
+        json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "reach": reach, "uploads": self.uploads_view(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.0)})
     }
     /// Runs only when the user presses the button: asks the router to forward the two ports.
     async fn open_ports(&self) -> Result<Value> {
@@ -798,12 +832,12 @@ impl Engine {
 
             "dl.start" => {
                 let a: Id = arg(v)?;
-                let m: Media = serde_json::from_value(self.link()?.call("media.get", json!({"id": a.id})).await?)?;
-                if let Some(f) = self.store.file(&m.hash).filter(|f| f.origin != "cache") {
-                    return Ok(json!({"already": f.path}));
+                let st = self.keep(&a.id, How::Download).await?;
+                if st == "have" {
+                    let m: Media = serde_json::from_value(self.link()?.call("media.get", json!({"id": a.id})).await?)?;
+                    return Ok(json!({"already": self.store.file(&m.hash).map(|f| f.path)}));
                 }
-                self.transfer_start(&a.id, Kind::Download).await?;
-                ok()
+                Ok(json!({"state": st}))
             }
             "dl.list" => {
                 let mut t: Vec<Value> = self.transfers.map.lock().values().map(|t| t.view()).collect();
@@ -819,6 +853,80 @@ impl Engine {
                 let a: A = arg(v)?;
                 self.transfer_control(&a.hash, &a.action)?;
                 ok()
+            }
+            "library.list" => {
+                let files = self.store.files();
+                Ok(json!(
+                    self.store
+                        .shelf()
+                        .into_iter()
+                        .filter_map(|x| {
+                            let f = files.iter().find(|f| f.hash == x.hash && f.origin != "cache")?;
+                            let m: Media = serde_json::from_str(&x.media).ok()?;
+                            Some(json!({"hash": x.hash, "media": m, "path": f.path, "there": f.intact(), "serve": f.serve, "position": x.position, "completed": x.completed, "last": x.last, "added": x.added,
+                                "thumb": x.thumb.map(|t| format!("data:image/jpeg;base64,{}", B64.encode(t)))}))
+                        })
+                        .collect::<Vec<_>>()
+                ))
+            }
+            // Forgets the entry. The file stays unless they asked for it to go too, in so many words.
+            "library.remove" => {
+                #[derive(Deserialize)]
+                struct A {
+                    hash: String,
+                    #[serde(default)]
+                    delete_file: bool,
+                }
+                let a: A = arg(v)?;
+                if self.playing_hash().as_deref() == Some(&a.hash) {
+                    bail!("It's playing right now. Close it first.");
+                }
+                if a.delete_file {
+                    // Only a file this app downloaded. Never someone's original.
+                    let f = self.store.files().into_iter().find(|f| f.hash == a.hash && f.origin == "download");
+                    let f = f.ok_or_else(|| anyhow!("Only films downloaded with Afterlight can be deleted here."))?;
+                    if let Ok(l) = self.link() {
+                        let _ = l.call("source.set", json!({"hash": a.hash, "on": false})).await;
+                    }
+                    if f.path.exists() {
+                        std::fs::remove_file(&f.path).context("Windows wouldn't delete the file. It may be open somewhere.")?;
+                    }
+                    self.store.drop_file(&a.hash)?;
+                }
+                self.store.unshelve(&a.hash)?;
+                if self.transfers.map.lock().get(&a.hash).is_some_and(|t| t.status() == transfer::Status::Done) {
+                    self.transfer_control(&a.hash, "clear")?;
+                }
+                self.emit(json!({"t":"library"}));
+                ok()
+            }
+            "watch.state" => Ok(self.watch_view()),
+            "watch.options" => self.watch_options().await,
+            "watch.how" => {
+                #[derive(Deserialize)]
+                struct A {
+                    how: How,
+                    #[serde(default)]
+                    remember: bool,
+                }
+                let a: A = arg(v)?;
+                self.watch_how(a.how, a.remember).await
+            }
+            "watch.local" => {
+                #[derive(Deserialize)]
+                struct A {
+                    path: PathBuf,
+                }
+                let a: A = arg(v)?;
+                self.watch_local(a.path)
+            }
+            "watch.solo" => {
+                #[derive(Deserialize)]
+                struct A {
+                    hash: String,
+                }
+                let a: A = arg(v)?;
+                self.watch_solo(&a.hash)
             }
             "local.files" => {
                 let mut seen = HashSet::new();
@@ -1048,6 +1156,8 @@ impl Engine {
             margin: u32,
         }
         let a: A = arg(v)?;
+        // A person's own copy may start a little earlier or later than the room's.
+        let own = self.play.s.lock().shift;
         // One at a time and in order, so the last choice is the one that stays.
         let _turn = self.sub_turn.lock().await;
         let p = self.player()?;
@@ -1067,11 +1177,11 @@ impl Engine {
         let dir = self.dirs.cache.join("active-subs");
         std::fs::create_dir_all(&dir)?;
         let (fmt, body) = self.sub_body(&first.id, first.rev).await?;
-        let body = timing::apply(&fmt, &body, &first.pieces, first.shift);
+        let body = timing::apply(&fmt, &body, &first.pieces, first.shift + own);
         let (ext, text) = match a.secondary {
             Some(s) => {
                 let (f2, two) = self.sub_body(&s.id, s.rev).await?;
-                let two = timing::apply(&f2, &two, &s.pieces, s.shift);
+                let two = timing::apply(&f2, &two, &s.pieces, s.shift + own);
                 let both = subs::dual(&subs::parse(&body), &subs::parse(&two), &a.style, &a.second_style, a.margin.max(20));
                 ("ass".to_string(), both)
             }

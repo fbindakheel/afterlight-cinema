@@ -32,6 +32,10 @@ use tokio::sync::{Notify, Semaphore};
 const WORKERS: usize = 3;
 /// Streaming stays this many chunks (192 MB) ahead of the playhead.
 const AHEAD: usize = 48;
+/// And this many behind it (64 MB) when the disk can't hold everything.
+const BEHIND: usize = 16;
+/// Free space needed for that, with room to spare.
+const WINDOW: u64 = 1_000_000_000;
 
 #[cfg(unix)]
 fn read_at(f: &File, b: &mut [u8], o: u64) -> std::io::Result<()> {
@@ -79,6 +83,78 @@ fn make_sparse(_f: &File) {
             std::ptr::null_mut(),
         );
     }
+}
+
+/// Gives watched parts of the disk back while a stream moves on. Only ever used on the cache's own files.
+fn punch(_f: &File, _from: u64, _len: u64) {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        use std::os::fd::AsRawFd;
+        libc::fallocate(
+            _f.as_raw_fd(),
+            libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
+            _from as libc::off_t,
+            _len as libc::off_t,
+        );
+    }
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::AsRawHandle;
+        let (range, mut n) = ([_from as i64, (_from + _len) as i64], 0u32);
+        windows_sys::Win32::System::IO::DeviceIoControl(
+            _f.as_raw_handle() as _,
+            windows_sys::Win32::System::Ioctl::FSCTL_SET_ZERO_DATA,
+            range.as_ptr() as _,
+            16,
+            std::ptr::null_mut(),
+            0,
+            &mut n,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+/// How badly a piece is needed. Sources send lower numbers first.
+pub const NOW: usize = 0; // a player is waiting for it
+pub const SOON: usize = 1; // it will be on screen within half a minute
+pub const LATER: usize = 2; // everything else, downloads included
+
+/// Upload order: while anything urgent is on its way out, the rest slows to a trickle that keeps
+/// connections alive without getting in the way.
+#[derive(Default)]
+pub struct Order {
+    busy: [std::sync::atomic::AtomicUsize; 3],
+    trickle: tokio::sync::Mutex<()>,
+}
+const TRICKLE: usize = 64 * 1024;
+impl Order {
+    fn behind(&self, need: usize) -> bool {
+        self.busy[..need].iter().any(|n| n.load(SeqCst) > 0)
+    }
+    /// Waits for its turn and says how much may be sent.
+    async fn turn(&self, need: usize, want: usize) -> usize {
+        if !self.behind(need) {
+            return want;
+        }
+        let _one = self.trickle.lock().await;
+        for _ in 0..10 {
+            if !self.behind(need) {
+                return want;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        want.min(TRICKLE)
+    }
+}
+/// What one person is taking from this PC.
+pub struct Upload {
+    pub name: String,
+    pub hash: String,
+    pub need: usize,
+    pub keep: bool,
+    live: usize,
+    bytes: u64,
+    meter: (Instant, u64, f64),
 }
 
 /// Shared byte budget. 0 means unlimited.
@@ -143,6 +219,8 @@ pub struct Transfer {
     pub media: Media,
     host: String,
     pub kind: Mutex<Kind>,
+    /// Too big for the disk or the cache: only the part around the playhead is kept.
+    window: AtomicBool,
     dest: Mutex<PathBuf>,
     part: PathBuf,
     file: Mutex<Option<Arc<File>>>,
@@ -160,9 +238,12 @@ struct St {
     busy: HashSet<usize>,
     wants: BTreeMap<usize, u32>,
     cursor: usize,
+    watched: bool,
     status: Status,
     error: Option<String>,
     route: String,
+    /// Why the host isn't handing it out: asked | denied | paused | full | off | update.
+    hold: String,
     bytes: u64,
     meter: (Instant, u64, f64),
     rejected: u32,
@@ -184,6 +265,11 @@ impl Transfer {
         self.changed.notify_waiters();
         self.wake.notify_waiters();
     }
+    /// Whether a player is blocked right now.
+    fn hungry(&self) -> bool {
+        let s = self.st.lock();
+        s.wants.keys().any(|i| !s.have[*i])
+    }
     pub fn progress(&self) -> f64 {
         let s = self.st.lock();
         s.bytes as f64 / self.media.size as f64
@@ -198,8 +284,19 @@ impl Transfer {
     fn complete(&self) -> bool {
         self.st.lock().have.iter().all(|x| *x)
     }
+    /// Chunks that make up the next half minute.
+    fn near(&self) -> usize {
+        let rate = self.media.size as f64 / self.media.info.duration.max(1.0);
+        ((rate * 30.0 / CHUNK as f64).ceil() as usize).clamp(2, AHEAD)
+    }
+    /// How much of what comes next is already here, in seconds of film.
+    pub fn ahead(&self) -> f64 {
+        let s = self.st.lock();
+        let n = s.have[s.cursor.min(s.have.len() - 1)..].iter().take_while(|x| **x).count();
+        n as f64 * CHUNK as f64 / (self.media.size as f64 / self.media.info.duration.max(1.0))
+    }
     /// Next chunk: something a player is blocked on, then ahead of the playhead, then the rest.
-    fn pick(&self) -> Option<usize> {
+    fn pick(&self) -> Option<(usize, usize)> {
         let mut s = self.st.lock();
         let free = |s: &St, i: usize| !s.have[i] && !s.busy.contains(&i);
         let n = s.have.len();
@@ -209,7 +306,31 @@ impl Transfer {
             Kind::Download => (c..n).chain(0..c).find(|i| free(&s, *i)),
         })?;
         s.busy.insert(i);
-        Some(i)
+        let need = if s.wants.contains_key(&i) {
+            NOW
+        } else if s.watched && (c..c + self.near()).contains(&i) {
+            SOON
+        } else {
+            LATER
+        };
+        Some((i, need))
+    }
+    /// Frees what has been watched when the whole film doesn't fit.
+    fn slide(&self) {
+        if !self.window.load(SeqCst) || *self.kind.lock() != Kind::Stream {
+            return;
+        }
+        let Ok(f) = self.handle() else { return };
+        let mut s = self.st.lock();
+        let (c, n) = (s.cursor, s.have.len());
+        // The ends hold the index of most films and are wanted again at every seek.
+        for i in 2..n.saturating_sub(2) {
+            if s.have[i] && !s.wants.contains_key(&i) && !(c.saturating_sub(BEHIND)..c + AHEAD).contains(&i) {
+                s.have[i] = false;
+                s.bytes -= self.len(i);
+                punch(&f, i as u64 * CHUNK, self.len(i));
+            }
+        }
     }
     fn handle(&self) -> Result<Arc<File>> {
         let mut f = self.file.lock();
@@ -235,7 +356,7 @@ impl Transfer {
         }
         let speed = if s.status == Status::Active { s.meter.2 } else { 0.0 };
         json!({"hash": self.media.hash, "media": self.media.id, "room": self.media.room, "title": self.media.title, "name": self.media.name, "size": self.media.size, "done": s.bytes, "speed": speed,
-            "eta": if speed > 1.0 { Some((self.media.size - s.bytes) as f64 / speed) } else { None }, "status": s.status.s(), "error": s.error, "route": s.route, "rejected": s.rejected,
+            "eta": if speed > 1.0 { Some((self.media.size - s.bytes) as f64 / speed) } else { None }, "status": s.status.s(), "error": s.error, "route": s.route, "hold": s.hold, "rejected": s.rejected,
             "kind": if *self.kind.lock() == Kind::Stream { "stream" } else { "download" }, "dest": self.dest.lock().to_string_lossy(), "priority": self.priority.load(SeqCst), "created": self.created})
     }
     fn row(&self) -> Row {
@@ -253,29 +374,16 @@ impl Transfer {
             created: self.created,
         }
     }
-    /// Waits for a chunk, asking for it first. Errors if the transfer stops for good.
-    async fn chunk(&self, i: usize) -> Result<()> {
-        struct Want<'a>(&'a Transfer, usize);
-        impl Drop for Want<'_> {
-            fn drop(&mut self) {
-                let mut s = self.0.st.lock();
-                if let Some(n) = s.wants.get_mut(&self.1) {
-                    *n -= 1;
-                    if *n == 0 {
-                        s.wants.remove(&self.1);
-                    }
-                }
-            }
-        }
+    /// Waits for a chunk, asking for it first. Errors if the transfer stops for good. While the returned
+    /// guard lives, the chunk stays on disk.
+    async fn chunk(self: &Arc<Self>, i: usize) -> Result<Want> {
         {
             let mut s = self.st.lock();
             s.cursor = i;
-            if s.have[i] {
-                return Ok(());
-            }
+            s.watched = true;
             *s.wants.entry(i).or_default() += 1;
         }
-        let _w = Want(self, i);
+        let w = Want(self.clone(), i);
         loop {
             let n = self.changed.notified();
             tokio::pin!(n);
@@ -283,7 +391,7 @@ impl Transfer {
             {
                 let s = self.st.lock();
                 if s.have[i] {
-                    return Ok(());
+                    return Ok(w);
                 }
                 if s.status == Status::Failed {
                     bail!("transfer failed");
@@ -293,6 +401,44 @@ impl Transfer {
             let _ = tokio::time::timeout(Duration::from_secs(2), n).await;
         }
     }
+    /// The player let go of it.
+    pub fn unwatched(&self) {
+        self.st.lock().watched = false;
+    }
+}
+struct Want(Arc<Transfer>, usize);
+impl Drop for Want {
+    fn drop(&mut self) {
+        let mut s = self.0.st.lock();
+        if let Some(n) = s.wants.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                s.wants.remove(&self.1);
+            }
+        }
+    }
+}
+
+fn file_request(
+    route: &Route,
+    link: &Link,
+    m: &Media,
+    s: &Source,
+    v: &Value,
+    keep: bool,
+    need: usize,
+) -> reqwest::RequestBuilder {
+    match route {
+        Route::Direct(c, addr) => {
+            c.get(format!("https://{addr}/f/{}", m.hash)).header("x-afterlight-ticket", v["ticket"].as_str().unwrap_or(""))
+        }
+        Route::Relay => link
+            .http
+            .get(format!("https://{}/relay/{}/{}", link.addr(), m.id, s.user))
+            .bearer_auth(&link.token)
+            .header("x-afterlight-keep", if keep { "1" } else { "0" }),
+    }
+    .header("x-afterlight-need", need.to_string())
 }
 
 enum Route {
@@ -306,11 +452,36 @@ pub struct Transfers {
     clients: Mutex<HashMap<String, reqwest::Client>>,
     pub down: Throttle,
     pub up: Throttle,
-    pub uploads: Mutex<HashMap<u64, Value>>,
+    order: Order,
+    /// Per person, under the shared limit.
+    person: Mutex<HashMap<String, Arc<Throttle>>>,
+    person_kbps: AtomicU64,
+    /// By person and file.
+    pub uploads: Mutex<HashMap<(String, String), Upload>>,
+    /// Media ids someone wants to keep once the host says yes, by hash.
+    pub asked: Mutex<HashMap<String, String>>,
+    /// First piece of a film, timed before anything is chosen, by hash.
+    pub probes: Mutex<HashMap<String, Probe>>,
     /// Skips direct routes; used to exercise the relay in tests.
     pub relay_only: AtomicBool,
-    next: AtomicU64,
 }
+#[derive(Clone, Default)]
+pub struct Probe {
+    /// Bytes per second. `None` while measuring, 0 when it couldn't be measured.
+    pub speed: Option<f64>,
+    pub note: String,
+    pub direct: bool,
+    chunk: Option<Bytes>,
+}
+/// The host said "not now", with the reason in words for the person waiting.
+#[derive(Debug)]
+struct Held(String, String);
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+impl std::error::Error for Held {}
 
 pub fn free_space(p: &Path) -> Option<u64> {
     let p = p.ancestors().find(|p| p.exists())?.canonicalize().ok()?;
@@ -352,6 +523,15 @@ pub fn safe_name(n: &str) -> String {
     }
     s
 }
+fn same_disk(a: &Path, b: &Path) -> bool {
+    let d = sysinfo::Disks::new_with_refreshed_list();
+    let on = |p: &Path| {
+        let p = p.ancestors().find(|p| p.exists()).and_then(|p| p.canonicalize().ok())?;
+        let p = PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+        d.iter().map(|d| d.mount_point().to_path_buf()).filter(|m| p.starts_with(m)).max_by_key(|m| m.as_os_str().len())
+    };
+    on(a).is_some() && on(a) == on(b)
+}
 fn unique(p: PathBuf) -> PathBuf {
     if !p.exists() {
         return p;
@@ -385,9 +565,27 @@ impl Engine {
     pub async fn transfer_start(self: &Arc<Self>, media_id: &str, kind: Kind) -> Result<Arc<Transfer>> {
         let link = self.link()?;
         let media: Media = serde_json::from_value(link.call("media.get", json!({"id": media_id})).await?)?;
+        let short = |dir: &Path, need: u64| free_space(dir).filter(|f| *f < need + 512 * 1024 * 1024);
+        let full = |free: u64| {
+            anyhow!(
+                "Not enough disk space. This file needs {:.1} GB and {:.1} GB is free.",
+                media.size as f64 / 1e9,
+                free as f64 / 1e9
+            )
+        };
         if let Some(t) = self.transfers.map.lock().get(&media.hash).cloned() {
             // Asking to keep something that is being streamed upgrades it in place.
             if kind == Kind::Download && *t.kind.lock() == Kind::Stream {
+                // Moving to another drive needs all of it there; staying on this one needs what is still missing.
+                let (dir, here) = (self.download_dir(), self.dirs.cache.join("media"));
+                std::fs::create_dir_all(&dir).context("Can't create the download folder.")?;
+                let left = media.size - t.st.lock().bytes;
+                if let Some(free) =
+                    short(&here, left).or_else(|| short(&dir, if same_disk(&here, &dir) { 0 } else { media.size }))
+                {
+                    return Err(full(free));
+                }
+                t.window.store(false, SeqCst);
                 *t.dest.lock() = unique(self.download_dir().join(safe_name(&media.name)));
                 *t.kind.lock() = Kind::Download;
             }
@@ -408,17 +606,24 @@ impl Engine {
         }
         let dir = if kind == Kind::Download { self.download_dir() } else { self.dirs.cache.join("media") };
         std::fs::create_dir_all(&dir).context("Can't create the download folder.")?;
-        if let Some(free) = free_space(&dir)
-            && free < media.size + 512 * 1024 * 1024
-        {
-            bail!(
-                "Not enough disk space. This file needs {:.1} GB and {:.1} GB is free.",
-                media.size as f64 / 1e9,
-                free as f64 / 1e9
-            );
+        let tight = short(&dir, media.size);
+        if let Some(free) = tight.filter(|f| kind == Kind::Download || *f < WINDOW) {
+            return Err(full(free));
         }
+        let window =
+            kind == Kind::Stream && (tight.is_some() || media.size > self.store.settings().cache_gb as u64 * 1_000_000_000);
         let dest = if kind == Kind::Download { unique(dir.join(safe_name(&media.name))) } else { dir.join(&media.hash) };
         let t = self.make_transfer(media, link.fp(), kind, dest, manifest, None, Status::Queued, None, 0, now_ms());
+        t.window.store(window, SeqCst);
+        // The piece used to measure the connection counts too.
+        let probe = self.transfers.probes.lock().get_mut(&t.media.hash).and_then(|p| p.chunk.take());
+        if let Some(b) = probe.filter(|b| b.len() as u64 == t.len(0) && blake3::hash(b).as_bytes() == &t.manifest[0])
+            && t.handle().is_ok_and(|f| write_at(&f, &b, 0).is_ok())
+        {
+            let mut s = t.st.lock();
+            s.have[0] = true;
+            s.bytes += b.len() as u64;
+        }
         self.store.save_transfer(&t.media.hash, &t.row())?;
         self.schedule();
         Ok(t)
@@ -447,9 +652,11 @@ impl Engine {
                 busy: Default::default(),
                 wants: Default::default(),
                 cursor: 0,
+                watched: false,
                 status,
                 error,
                 route: String::new(),
+                hold: String::new(),
                 bytes,
                 meter: (Instant::now(), bytes, 0.0),
                 rejected: 0,
@@ -457,6 +664,7 @@ impl Engine {
             media,
             host,
             kind: Mutex::new(kind),
+            window: false.into(),
             dest: Mutex::new(dest),
             part,
             file: Mutex::new(None),
@@ -622,18 +830,27 @@ impl Engine {
         moved.context("The file finished downloading but couldn't be moved into place.")?;
         let kept = *t.kind.lock() == Kind::Download;
         let serve = self.store.settings().serve_downloads;
-        self.store.add_file(&t.media.hash, &t.host, &dest, if kept { "download" } else { "cache" }, serve)?;
+        self.store.add_file(&t.media.hash, &t.host, &dest, if kept { "download" } else { "cache" }, serve && kept)?;
         if serve
+            && kept
             && let Ok(l) = self.link()
             && l.fp() == t.host
         {
             let _ = l.call("source.set", json!({"hash": t.media.hash, "on": true})).await;
         }
         t.set(Status::Done, None);
-        if !kept {
+        self.tick.notify_one();
+        if kept {
+            self.kept(t.media.clone());
+        } else {
             self.transfers.map.lock().remove(&t.media.hash);
             let _ = self.store.drop_transfer(&t.media.hash);
             self.trim_cache();
+            // Someone asked to keep it while it was still streaming.
+            let ask = self.transfers.asked.lock().get(&t.media.hash).cloned();
+            if let Some(id) = ask {
+                let _ = self.keep(&id, How::Progressive).await;
+            }
         }
         Ok(())
     }
@@ -645,14 +862,24 @@ impl Engine {
             if !matches!(t.status(), Status::Active | Status::Waiting) {
                 return Ok(());
             }
-            let Some(i) = t.pick() else {
+            // Another film is being watched and is waiting for data: this one can wait.
+            let mine = t.st.lock().watched;
+            if !mine {
+                let all: Vec<_> = self.transfers.map.lock().values().cloned().collect();
+                if all.iter().any(|o| !Arc::ptr_eq(o, t) && o.status() == Status::Active && o.hungry()) {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    continue;
+                }
+            }
+            t.slide();
+            let Some((i, need)) = t.pick() else {
                 if t.complete() {
                     return Ok(());
                 }
                 let _ = tokio::time::timeout(Duration::from_millis(500), t.wake.notified()).await;
                 continue;
             };
-            let r = self.fetch_chunk(t, i, fails).await;
+            let r = self.fetch_chunk(t, i, need, fails).await;
             t.st.lock().busy.remove(&i);
             match r {
                 Ok(route) => {
@@ -664,6 +891,7 @@ impl Engine {
                             s.bytes += t.len(i);
                         }
                         s.route = route;
+                        s.hold.clear();
                         if s.status == Status::Waiting {
                             s.status = Status::Active;
                             s.error = None;
@@ -682,6 +910,18 @@ impl Engine {
                 Err(e) if e.downcast_ref::<std::io::Error>().is_some() => {
                     return Err(e.context("Couldn't write to disk. It may be full or disconnected."));
                 }
+                Err(e) if e.downcast_ref::<Held>().is_some_and(|h| h.0 == "denied" || h.0 == "off" || h.0 == "update") => {
+                    t.st.lock().hold = e.downcast_ref::<Held>().map(|h| h.0.clone()).unwrap_or_default();
+                    return Err(e);
+                }
+                Err(e) if e.downcast_ref::<Held>().is_some() => {
+                    let h = e.downcast_ref::<Held>().unwrap();
+                    t.st.lock().hold = h.0.clone();
+                    if matches!(t.status(), Status::Active | Status::Waiting) {
+                        t.set(Status::Waiting, Some(h.1.clone()));
+                    }
+                    let _ = tokio::time::timeout(Duration::from_secs(8), t.wake.notified()).await;
+                }
                 Err(e) => {
                     fails += 1;
                     if t.status() == Status::Active {
@@ -695,7 +935,7 @@ impl Engine {
         }
     }
 
-    async fn fetch_chunk(self: &Arc<Self>, t: &Arc<Transfer>, i: usize, fails: u32) -> Result<String> {
+    async fn fetch_chunk(self: &Arc<Self>, t: &Arc<Transfer>, i: usize, need: usize, fails: u32) -> Result<String> {
         let link = self.link()?;
         if link.fp() != t.host {
             bail!("Sign in to the host this file came from to continue.");
@@ -704,7 +944,12 @@ impl Engine {
         let v = match cached {
             Some(v) => v,
             None => {
-                let v = link.call("source.list", json!({"id": t.media.id})).await?;
+                let keep = *t.kind.lock() == Kind::Download;
+                let (done, speed) = (t.progress(), t.st.lock().meter.2);
+                let v = link.call("source.list", json!({"id": t.media.id, "keep": keep, "done": done, "speed": speed})).await?;
+                if let Some(h) = v["hold"].as_str() {
+                    return Err(Held(h.into(), v["note"].as_str().unwrap_or("Waiting for the host.").into()).into());
+                }
                 *t.sources.lock() = Some((Instant::now(), v.clone()));
                 v
             }
@@ -718,14 +963,7 @@ impl Engine {
         let (route, label) = self.route(&link, s).await;
         let (a, n) = (i as u64 * CHUNK, t.len(i));
         self.transfers.down.take(n as usize).await;
-        let req = match &*route {
-            Route::Direct(c, addr) => c
-                .get(format!("https://{addr}/f/{}", t.media.hash))
-                .header("x-afterlight-ticket", v["ticket"].as_str().unwrap_or("")),
-            Route::Relay => {
-                link.http.get(format!("https://{}/relay/{}/{}", link.addr(), t.media.id, s.user)).bearer_auth(&link.token)
-            }
-        };
+        let req = file_request(&route, &link, &t.media, s, &v, *t.kind.lock() == Kind::Download, need);
         let res =
             async { req.header("range", format!("bytes={a}-{}", a + n - 1)).send().await?.error_for_status()?.bytes().await }
                 .await;
@@ -826,6 +1064,8 @@ impl Engine {
             "first" => t.priority.store(now_ms(), SeqCst),
             "cancel" => {
                 t.set(Status::Paused, None);
+                self.transfers.asked.lock().remove(hash);
+                self.tell_end(&t.media.id, false);
                 self.transfers.map.lock().remove(hash);
                 self.store.drop_transfer(hash)?;
                 *t.file.lock() = None;
@@ -870,15 +1110,229 @@ impl Engine {
             }
         }
     }
-    /// Path or loopback URL the player should open, starting a stream if needed.
-    pub async fn open_media(self: &Arc<Self>, m: &Media) -> Result<String> {
-        if let Some(f) = self.store.file(&m.hash) {
-            return Ok(f.path.to_string_lossy().into());
+    /// Where the player reads a film that is still arriving.
+    pub fn loopback(&self, hash: &str) -> String {
+        format!("http://127.0.0.1:{}/v/{}/{hash}", self.loopback_port.load(SeqCst), self.secret)
+    }
+    /// Stops streams nobody here is watching any more. What they fetched stays for a while, in case of a return.
+    pub fn idle_streams(self: &Arc<Self>, except: Option<&str>) {
+        let l: Vec<_> = self.transfers.map.lock().values().cloned().collect();
+        for t in l.into_iter().filter(|t| Some(t.media.hash.as_str()) != except) {
+            t.unwatched();
+            if *t.kind.lock() == Kind::Stream && matches!(t.status(), Status::Active | Status::Waiting | Status::Queued) {
+                t.set(Status::Paused, None);
+            }
         }
-        self.transfer_start(&m.id, Kind::Stream).await?;
-        Ok(format!("http://127.0.0.1:{}/v/{}/{}", self.loopback_port.load(SeqCst), self.secret, m.hash))
+    }
+    fn tell_end(self: &Arc<Self>, media: &str, done: bool) {
+        if let Ok(l) = self.link() {
+            let id = media.to_string();
+            tokio::spawn(async move { l.call("dl.end", json!({"media": id, "done": done})).await });
+        }
+    }
+    /// Keeps a film for good. The host may need to say yes first; until then nothing is kept, but a stream
+    /// carries on. Returns granted | asked | denied | paused | have.
+    pub async fn keep(self: &Arc<Self>, media_id: &str, how: How) -> Result<&'static str> {
+        let link = self.link()?;
+        let m: Media = serde_json::from_value(link.call("media.get", json!({"id": media_id})).await?)?;
+        let held = self.store.file(&m.hash);
+        if held.as_ref().is_some_and(|f| f.origin != "cache") {
+            return Ok("have");
+        }
+        // Hosts from before 0.4 have no such question: anyone who may download, may.
+        let state = match link.call("dl.ask", json!({"media": m.id, "how": how})).await {
+            Ok(v) => v["state"].as_str().unwrap_or("asked").to_string(),
+            Err(e) if e.to_string().starts_with("Unknown method") => "granted".into(),
+            Err(e) => return Err(e),
+        };
+        let state = match state.as_str() {
+            "granted" => "granted",
+            "denied" => "denied",
+            "paused" => "paused",
+            _ => "asked",
+        };
+        if state != "granted" {
+            self.transfers.asked.lock().insert(m.hash.clone(), m.id.clone());
+            let streaming = self.transfers.map.lock().get(&m.hash).is_some_and(|t| *t.kind.lock() == Kind::Stream);
+            if how == How::Download && held.is_none() && !streaming && state == "asked" {
+                self.transfer_start(media_id, Kind::Download).await?;
+            }
+            return Ok(state);
+        }
+        self.transfers.asked.lock().remove(&m.hash);
+        let Some(f) = held else {
+            self.transfer_start(media_id, Kind::Download).await?;
+            return Ok(state);
+        };
+        // It was streamed to the end earlier. Every byte is here and checked, so it only has to move.
+        let dir = self.download_dir();
+        std::fs::create_dir_all(&dir).context("Can't create the download folder.")?;
+        let dest = unique(dir.join(safe_name(&m.name)));
+        let (from, to) = (f.path.clone(), dest.clone());
+        let moved = tokio::task::spawn_blocking(move || {
+            std::fs::rename(&from, &to).or_else(|_| {
+                let tmp = to.with_extension("moving");
+                std::fs::copy(&from, &tmp).and_then(|_| std::fs::rename(&tmp, &to))
+            })
+        })
+        .await?;
+        moved.context("Couldn't put the film in the download folder.")?;
+        let serve = self.store.settings().serve_downloads;
+        self.store.add_file(&m.hash, &link.fp(), &dest, "download", serve)?;
+        if f.path.exists() {
+            let _ = std::fs::remove_file(&f.path);
+        }
+        if serve {
+            let _ = link.call("source.set", json!({"hash": m.hash, "on": true})).await;
+        }
+        let t = self.make_transfer(
+            m.clone(),
+            link.fp(),
+            Kind::Download,
+            dest,
+            vec![[0; 32]; m.size.div_ceil(CHUNK) as usize],
+            None,
+            Status::Done,
+            None,
+            0,
+            now_ms(),
+        );
+        {
+            let mut s = t.st.lock();
+            s.have.fill(true);
+            s.bytes = m.size;
+        }
+        self.store.save_transfer(&m.hash, &t.row())?;
+        self.kept(m);
+        self.emit(json!({"t":"transfers"}));
+        Ok("granted")
+    }
+    /// The host answered, or changed their mind.
+    pub fn on_grant(self: &Arc<Self>, media: &str, state: &str) {
+        let hash = self.transfers.asked.lock().iter().find(|x| x.1 == media).map(|x| x.0.clone());
+        for t in self.transfers.map.lock().values().filter(|t| t.media.id == media) {
+            t.nudge();
+        }
+        if state == "granted" && hash.is_some() {
+            let (e, id) = (self.clone(), media.to_string());
+            tokio::spawn(async move {
+                if let Err(x) = e.keep(&id, How::Progressive).await {
+                    e.emit(json!({"t":"toast","text":x.to_string()}));
+                }
+                e.tick.notify_one();
+            });
+        }
+        if state == "denied"
+            && let Some(h) = hash
+        {
+            self.transfers.asked.lock().remove(&h);
+        }
+        self.tick.notify_one();
+    }
+    /// Remembers what is needed to watch it alone later, with the host away.
+    fn kept(self: &Arc<Self>, m: Media) {
+        self.tell_end(&m.id, true);
+        let e = self.clone();
+        tokio::spawn(async move { e.shelve(m).await });
+    }
+    pub async fn shelve(self: &Arc<Self>, m: Media) {
+        let Ok(l) = self.link() else { return };
+        use base64::Engine as _;
+        let thumb = l
+            .call("media.thumb", json!({"id": m.id}))
+            .await
+            .ok()
+            .and_then(|v| base64::engine::general_purpose::STANDARD.decode(v.as_str()?.split_once("base64,")?.1).ok());
+        // As it is now: subtitles may have been added while it was coming in.
+        let m = match l.call("media.get", json!({"id": m.id})).await.ok().and_then(|v| serde_json::from_value::<Media>(v).ok()) {
+            Some(x) => x,
+            None => m,
+        };
+        let mut subs = vec![];
+        for s in m.subs.iter().take(24) {
+            if let Ok((format, body)) = self.sub_body(&s.id, s.rev).await {
+                subs.push(json!({"id": s.id, "rev": s.rev, "format": format, "body": body}));
+            }
+        }
+        let _ = self.store.shelve(
+            &m.hash,
+            &l.fp(),
+            &serde_json::to_string(&m).unwrap_or_default(),
+            thumb.as_deref(),
+            &json!(subs).to_string(),
+        );
+        self.emit(json!({"t":"library"}));
+    }
+    /// Times the first piece of a film on its way here. The piece is kept, so nothing is fetched twice.
+    pub fn probe(self: &Arc<Self>, m: &Media, keep: bool) {
+        {
+            let mut p = self.transfers.probes.lock();
+            if p.contains_key(&m.hash) {
+                return;
+            }
+            // At most a few megabytes each, and only for films on screen now.
+            p.clear();
+            p.insert(m.hash.clone(), Probe::default());
+        }
+        let (e, m) = (self.clone(), m.clone());
+        tokio::spawn(async move {
+            let r = tokio::time::timeout(Duration::from_secs(40), e.probe_run(&m, keep)).await;
+            let note = match r {
+                Ok(Ok(())) => String::new(),
+                Ok(Err(x)) => x.to_string(),
+                Err(_) => "The connection was too slow to measure.".into(),
+            };
+            if let Some(p) = e.transfers.probes.lock().get_mut(&m.hash) {
+                p.speed.get_or_insert(0.0);
+                p.note = note;
+            }
+            e.emit(json!({"t":"watch.probe"}));
+        });
+    }
+    async fn probe_run(self: &Arc<Self>, m: &Media, keep: bool) -> Result<()> {
+        let link = self.link()?;
+        let v = link.call("source.list", json!({"id": m.id, "keep": keep})).await?;
+        if let Some(n) = v["note"].as_str() {
+            bail!("{n}");
+        }
+        let sources: Vec<Source> = serde_json::from_value(v["sources"].clone())?;
+        let s = sources.first().ok_or_else(|| anyhow!("Nobody who has this file is online."))?;
+        let (route, _) = self.route(&link, s).await;
+        let n = m.size.min(CHUNK);
+        let res = file_request(&route, &link, m, s, &v, keep, SOON)
+            .header("range", format!("bytes=0-{}", n - 1))
+            .send()
+            .await?
+            .error_for_status()?;
+        let (mut body, mut got) = (res.bytes_stream(), bytes::BytesMut::with_capacity(n as usize));
+        // The first quarter megabyte says more about distance than about speed.
+        let (mut from, mut told) = (None, false);
+        while let Some(b) = body.next().await {
+            got.extend_from_slice(&b?);
+            let now = Instant::now();
+            let (t0, b0) = *from.get_or_insert_with(|| (now, got.len()));
+            if got.len() < 256 * 1024 {
+                from = Some((now, got.len()));
+                continue;
+            }
+            let dt = now.duration_since(t0).as_secs_f64();
+            if (dt > 2.5 && !told) || got.len() as u64 >= n {
+                told = true;
+                let speed = (got.len() - b0) as f64 / dt.max(0.001);
+                if let Some(p) = self.transfers.probes.lock().get_mut(&m.hash) {
+                    p.speed = Some(speed);
+                    p.direct = matches!(*route, Route::Direct(..));
+                }
+                self.emit(json!({"t":"watch.probe"}));
+            }
+        }
+        if let Some(p) = self.transfers.probes.lock().get_mut(&m.hash) {
+            p.chunk = Some(got.freeze());
+        }
+        Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn file_stream(
         self: &Arc<Self>,
         f: File,
@@ -886,22 +1340,56 @@ impl Engine {
         b: u64,
         who: String,
         name: String,
+        hash: String,
+        need: usize,
+        keep: bool,
     ) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
-        struct Live(Arc<Engine>, u64);
+        struct Live(Arc<Engine>, (String, String), usize);
         impl Drop for Live {
             fn drop(&mut self) {
-                self.0.transfers.uploads.lock().remove(&self.1);
+                let t = &self.0.transfers;
+                t.order.busy[self.2].fetch_sub(1, SeqCst);
+                if let Some(u) = t.uploads.lock().get_mut(&self.1) {
+                    u.live = u.live.saturating_sub(1);
+                }
             }
         }
-        let id = self.transfers.next.fetch_add(1, SeqCst);
-        self.transfers.uploads.lock().insert(id, json!({"who": who, "name": name}));
-        let (f, live) = (Arc::new(f), Live(self.clone(), id));
-        stream::unfold((a, f, live), move |(pos, f, live)| async move {
+        let (need, key, t) = (need.min(LATER), (who.clone(), hash.clone()), &self.transfers);
+        t.order.busy[need].fetch_add(1, SeqCst);
+        {
+            let mut l = t.uploads.lock();
+            l.retain(|_, u| u.live > 0 || u.meter.0.elapsed().as_secs() < 12);
+            let u = l.entry(key.clone()).or_insert_with(|| Upload {
+                name,
+                hash,
+                need,
+                keep,
+                live: 0,
+                bytes: 0,
+                meter: (Instant::now(), 0, 0.0),
+            });
+            (u.live, u.need, u.keep) = (u.live + 1, need, keep);
+        }
+        let mine = {
+            let mut p = t.person.lock();
+            p.retain(|_, x| Arc::strong_count(x) > 1);
+            p.entry(who)
+                .or_insert_with(|| {
+                    let x = Throttle::default();
+                    x.set(t.person_kbps.load(SeqCst) as u32);
+                    Arc::new(x)
+                })
+                .clone()
+        };
+        let (f, live) = (Arc::new(f), Live(self.clone(), key, need));
+        stream::unfold((a, f, live, mine), move |(pos, f, live, mine)| async move {
             if pos > b {
                 return None;
             }
-            let n = (b - pos + 1).min(256 * 1024) as usize;
-            live.0.transfers.up.take(n).await;
+            let t = &live.0.transfers;
+            let n = t.order.turn(need, (b - pos + 1).min(256 * 1024) as usize).await;
+            mine.take(n).await;
+            t.up.take(n).await;
             let f2 = f.clone();
             let r = tokio::task::spawn_blocking(move || {
                 let mut v = vec![0u8; n];
@@ -909,10 +1397,35 @@ impl Engine {
             })
             .await
             .unwrap();
-            Some((r, (pos + n as u64, f, live)))
+            if let Some(u) = live.0.transfers.uploads.lock().get_mut(&live.1) {
+                u.bytes += n as u64;
+            }
+            Some((r, (pos + n as u64, f, live, mine)))
         })
     }
-    fn authorize(&self, ticket: &str, hash: &str) -> Option<(crate::store::LocalFile, String)> {
+    pub fn person_limit(&self, kbps: u32) {
+        self.transfers.person_kbps.store(kbps as u64, SeqCst);
+        for t in self.transfers.person.lock().values() {
+            t.set(kbps);
+        }
+    }
+    /// Who is taking what from this PC right now.
+    pub fn uploads_view(&self) -> Vec<Value> {
+        let mut l = self.transfers.uploads.lock();
+        l.retain(|_, u| u.live > 0 || u.meter.0.elapsed().as_secs() < 12);
+        l.iter_mut()
+            .map(|(k, u)| {
+                let dt = u.meter.0.elapsed().as_secs_f64();
+                if dt > 0.9 && (u.live > 0 || u.bytes > u.meter.1) {
+                    let now = (u.bytes - u.meter.1) as f64 / dt;
+                    u.meter = (Instant::now(), u.bytes, if u.meter.2 == 0.0 { now } else { u.meter.2 * 0.5 + now * 0.5 });
+                }
+                let speed = if dt > 4.0 && u.live == 0 { 0.0 } else { u.meter.2 };
+                json!({"who": k.0, "name": u.name, "hash": u.hash, "keep": u.keep, "speed": speed, "sent": u.bytes, "urgent": u.need < LATER})
+            })
+            .collect()
+    }
+    fn authorize(&self, ticket: &str, hash: &str) -> Option<(crate::store::LocalFile, afterlight_server::auth::Ticket)> {
         self.store.hosts().iter().find_map(|h| {
             let t = afterlight_server::auth::verify_ticket(
                 &h.ticket_key,
@@ -920,17 +1433,25 @@ impl Engine {
                 now_ms() + self.link().map(|l| l.clock.lock().offset() as i64).unwrap_or(0),
             )
             .filter(|t| t.hash == hash)?;
-            Some((self.store.servable(hash, &h.fp)?, t.user))
+            Some((self.store.servable(hash, &h.fp)?, t))
         })
     }
     /// Answers a relay request by pushing the range out through our existing connection to the host.
     pub async fn relay_answer(self: Arc<Self>, v: Value) -> Result<()> {
         let link = self.link()?;
         let (hash, id) = (v["hash"].as_str().unwrap_or(""), v["id"].as_str().unwrap_or(""));
-        let (f, who) = self.authorize(v["ticket"].as_str().unwrap_or(""), hash).ok_or_else(|| anyhow!("not shared"))?;
+        let (f, t) = self.authorize(v["ticket"].as_str().unwrap_or(""), hash).ok_or_else(|| anyhow!("not shared"))?;
         let (a, b) = parse_range(v["range"].as_str().unwrap_or("bytes=0-"), f.size).ok_or_else(|| anyhow!("bad range"))?;
-        let body =
-            self.file_stream(File::open(&f.path)?, a, b, who, f.path.file_name().unwrap_or_default().to_string_lossy().into());
+        let body = self.file_stream(
+            File::open(&f.path)?,
+            a,
+            b,
+            t.user,
+            f.path.file_name().unwrap_or_default().to_string_lossy().into(),
+            t.hash,
+            v["need"].as_u64().unwrap_or(1) as usize,
+            t.keep,
+        );
         link.http
             .post(format!("https://{}/relay-up/{id}", link.addr()))
             .bearer_auth(&link.token)
@@ -948,7 +1469,7 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
     struct S(Arc<Engine>, Arc<Semaphore>);
     async fn file(State(S(e, sem)): State<S>, P(hash): P<String>, h: HeaderMap) -> Response {
         let t = h.get("x-afterlight-ticket").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        let Some((f, who)) = e.authorize(&t, &hash) else { return StatusCode::NOT_FOUND.into_response() };
+        let Some((f, t)) = e.authorize(&t, &hash) else { return StatusCode::NOT_FOUND.into_response() };
         let Ok(permit) = sem.try_acquire_owned() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
         let (partial, (a, b)) = match h.get(header::RANGE).and_then(|v| v.to_str().ok()) {
             Some(r) => match parse_range(r, f.size) {
@@ -961,7 +1482,9 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
             None => (false, (0, f.size - 1)),
         };
         let Ok(fh) = File::open(&f.path) else { return StatusCode::GONE.into_response() };
-        let s = e.file_stream(fh, a, b, who, f.path.file_name().unwrap_or_default().to_string_lossy().into()).map(move |x| {
+        let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(SOON);
+        let name = f.path.file_name().unwrap_or_default().to_string_lossy().into();
+        let s = e.file_stream(fh, a, b, t.user, name, t.hash, need, t.keep).map(move |x| {
             let _ = &permit;
             x
         });
@@ -1001,7 +1524,8 @@ pub async fn serve_loopback(eng: Arc<Engine>) -> Result<u16> {
         if secret != e.secret {
             return StatusCode::NOT_FOUND.into_response();
         }
-        let Some(t) = e.transfers.map.lock().get(&hash).cloned() else {
+        let going = e.transfers.map.lock().get(&hash).filter(|t| t.status() != Status::Done).cloned();
+        let Some(t) = going else {
             // The stream finished and was moved to the cache while the player still used this URL.
             let Some(f) = e.store.file(&hash) else { return StatusCode::NOT_FOUND.into_response() };
             let (p, (a, b)) = match h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| parse_range(r, f.size)) {
@@ -1038,9 +1562,10 @@ pub async fn serve_loopback(eng: Arc<Engine>) -> Result<u16> {
                 return None;
             }
             let i = (pos / CHUNK) as usize;
-            if let Err(e) = t.chunk(i).await {
-                return Some((Err(std::io::Error::other(e.to_string())), (b + 1, t, f)));
-            }
+            let hold = match t.chunk(i).await {
+                Ok(w) => w,
+                Err(e) => return Some((Err(std::io::Error::other(e.to_string())), (b + 1, t, f))),
+            };
             let n = ((i as u64 + 1) * CHUNK - pos).min(b - pos + 1).min(1 << 20) as usize;
             let f2 = f.clone();
             let r = tokio::task::spawn_blocking(move || {
@@ -1049,6 +1574,7 @@ pub async fn serve_loopback(eng: Arc<Engine>) -> Result<u16> {
             })
             .await
             .unwrap();
+            drop(hold);
             Some((r, (pos + n as u64, t, f)))
         });
         respond(p, a, b, size, Body::from_stream(s))
