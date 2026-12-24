@@ -1,6 +1,7 @@
 name: Video window
 on:
   push:
+    branches: [main]
     paths: ["apps/desktop/src-tauri/src/surface.rs", "tests/windows-surface/**", ".github/workflows/windows-surface.yml"]
 permissions:
   contents: read

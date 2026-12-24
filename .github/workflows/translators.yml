@@ -1,9 +1,7 @@
 name: Real translators
 # Downloads each translation model and translates five lines of dialogue through the app's own code.
 on:
-  workflow_dispatch:
-  push:
-    paths: [".github/workflows/translators.yml", "crates/engine/src/subgen.rs"]
+  workflow_dispatch: # By hand: it downloads many gigabytes, and releases don't need it.
 permissions:
   contents: read
 jobs:
