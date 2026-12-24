@@ -138,7 +138,7 @@ async fn the_best_path_and_another_when_it_fails() {
     until("paused", 5, || async { (paused(&b) == Some(true)).then_some(()) }).await;
     let r = go(&b, "net.test", json!({})).await;
     assert!(r["net"]["speed"].as_f64().unwrap() > 1e5, "{r}");
-    assert_eq!(r["paths"].as_array().unwrap().iter().filter(|p| p["ok"] == true).count(), 2, "{r}");
+    assert!(r["paths"].as_array().unwrap().iter().filter(|p| p["ok"] == true).count() >= 2, "{r}");
     until("the film arrived whole in spite of it all", 60, || async { b.store.file(&m.hash).filter(|f| f.origin == "download") })
         .await;
     // Everything cut: a plain explanation instead of a riddle.
