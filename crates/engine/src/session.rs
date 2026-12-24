@@ -936,6 +936,16 @@ impl Engine {
             Value::Bool(b) => if *b { "yes" } else { "no" }.into(),
             v => v.to_string(),
         };
+        // Nothing is playing yet: there is nothing to adjust, and no reason to start a player for it.
+        let now = self.play.player.lock().clone();
+        let Some(p) = now else {
+            match k {
+                "volume" => self.play.volume.lock().0 = v.as_f64().unwrap_or(100.0).clamp(0.0, 130.0),
+                "mute" => self.play.volume.lock().2 = v.as_bool().unwrap_or(false),
+                _ => {}
+            }
+            return Ok(json!({}));
+        };
         match k {
             "volume" => {
                 self.play.volume.lock().0 = v.as_f64().unwrap_or(100.0).clamp(0.0, 130.0);
@@ -956,7 +966,7 @@ impl Engine {
                 s.applied_rev = 0;
             }
             "night" => {
-                self.player()?.set(
+                p.set(
                     "af",
                     if v.as_bool().unwrap_or(false) {
                         "lavfi=[acompressor=threshold=0.08:ratio=6:attack=15:release=300:makeup=3]"
@@ -966,7 +976,7 @@ impl Engine {
                 )?;
             }
             "normalize" => {
-                self.player()?.set("af", if v.as_bool().unwrap_or(false) { "lavfi=[loudnorm=I=-18:TP=-2:LRA=9]" } else { "" })?;
+                p.set("af", if v.as_bool().unwrap_or(false) { "lavfi=[loudnorm=I=-18:TP=-2:LRA=9]" } else { "" })?;
             }
             "frame" => {
                 {
@@ -976,11 +986,11 @@ impl Engine {
                     }
                     s.detached = true;
                 }
-                self.player()?.cmd(&[if v.as_i64().unwrap_or(1) < 0 { "frame-back-step" } else { "frame-step" }])?;
+                p.cmd(&[if v.as_i64().unwrap_or(1) < 0 { "frame-back-step" } else { "frame-step" }])?;
             }
             "screenshot" => {
                 std::fs::create_dir_all(&self.dirs.pictures)?;
-                self.player()?.cmd(&["screenshot", if v == "video" { "video" } else { "subtitles" }])?;
+                p.cmd(&["screenshot", if v == "video" { "video" } else { "subtitles" }])?;
                 return Ok(json!({"dir": self.dirs.pictures}));
             }
             // An allow-list: the interface can never reach arbitrary mpv properties or commands.
@@ -1007,7 +1017,7 @@ impl Engine {
             | "sub-ass-override"
             | "sub-scale"
             | "sub-bold" => {
-                self.player()?.set(k, text)?;
+                p.set(k, text)?;
             }
             _ => bail!("Unknown player setting."),
         }

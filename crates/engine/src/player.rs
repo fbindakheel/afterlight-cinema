@@ -10,7 +10,6 @@ use std::{
 
 type H = *mut c_void;
 struct Api {
-    _lib: Library,
     create: unsafe extern "C" fn() -> H,
     init: unsafe extern "C" fn(H) -> c_int,
     destroy: unsafe extern "C" fn(H),
@@ -44,8 +43,12 @@ pub enum Event {
     Shutdown,
 }
 
+/// Loaded once and never unloaded: the library's own threads may still be finishing after a player has closed,
+/// and taking their code away crashes the app.
+static API: std::sync::OnceLock<Api> = std::sync::OnceLock::new();
+
 pub struct Player {
-    api: Api,
+    api: &'static Api,
     h: H,
 }
 // SAFETY: libmpv's client API is documented as thread-safe for a shared handle; only `wait` must
@@ -54,10 +57,9 @@ unsafe impl Send for Player {}
 unsafe impl Sync for Player {}
 
 impl Player {
-    pub fn new(resources: &Path, wid: Option<i64>, opts: &[(&str, &str)]) -> Result<Arc<Player>> {
-        #[cfg(unix)]
-        unsafe {
-            libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+    fn api(resources: &Path) -> Result<&'static Api> {
+        if let Some(a) = API.get() {
+            return Ok(a);
         }
         let names: Vec<std::path::PathBuf> = if cfg!(windows) {
             vec![resources.join("libmpv-2.dll"), "libmpv-2.dll".into()]
@@ -84,8 +86,16 @@ impl Player {
             command: f!("mpv_command"),
             err: f!("mpv_error_string"),
             wait: f!("mpv_wait_event"),
-            _lib: lib,
         };
+        std::mem::forget(lib);
+        Ok(API.get_or_init(|| api))
+    }
+    pub fn new(resources: &Path, wid: Option<i64>, opts: &[(&str, &str)]) -> Result<Arc<Player>> {
+        #[cfg(unix)]
+        unsafe {
+            libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+        }
+        let api = Self::api(resources)?;
         let h = unsafe { (api.create)() };
         if h.is_null() {
             bail!("The playback engine couldn't start.");
@@ -99,6 +109,15 @@ impl Player {
             ("ytdl", "no"),
             ("access-references", "no"),
             ("osc", "no"),
+            // Extras of the stand-alone player. Each would be a script engine with a thread of its own.
+            ("load-console", "no"),
+            ("load-osd-console", "no"),
+            ("load-stats-overlay", "no"),
+            ("load-auto-profiles", "no"),
+            ("load-select", "no"),
+            ("load-positioning", "no"),
+            ("load-commands", "no"),
+            ("load-context-menu", "no"),
             ("input-default-bindings", "no"),
             ("input-vo-keyboard", "no"),
             ("input-cursor", "no"),
@@ -124,7 +143,10 @@ impl Player {
         ];
         for (k, v) in base.iter().filter(|b| b.0 != "ao-volume").chain(opts) {
             if let Err(e) = p.opt(k, v) {
-                tracing::warn!("mpv option {k}: {e}");
+                // Which extras exist depends on the version.
+                if !k.starts_with("load-") {
+                    tracing::warn!("mpv option {k}: {e}");
+                }
             }
         }
         if let Some(w) = &wid {

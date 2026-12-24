@@ -1175,7 +1175,8 @@ impl Engine {
         let own = self.play.s.lock().shift;
         // One at a time and in order, so the last choice is the one that stays.
         let _turn = self.sub_turn.lock().await;
-        let p = self.player()?;
+        let now = self.play.player.lock().clone();
+        let Some(p) = now else { return Ok(json!({})) };
         let ours = || -> Vec<String> {
             let n = p.num("track-list/count").unwrap_or(0.0) as usize;
             let g = |i: usize, k: &str| p.get(&format!("track-list/{i}/{k}"));

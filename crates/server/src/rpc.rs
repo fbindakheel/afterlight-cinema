@@ -1396,7 +1396,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             if first != me {
                 return Err(ApiError::denied("see this"));
             }
-            let l: Vec<(String, Option<String>, Option<Net>, Watching, f64)> = {
+            type One = (String, Option<String>, Option<Net>, Watching, f64);
+            let l: Vec<One> = {
                 let live = app.live.lock();
                 live.conns
                     .iter()
