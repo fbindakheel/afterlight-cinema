@@ -18,7 +18,7 @@ export type EngineEvent =
   | { t: "roulette"; room: string; by: string; id: string; title: string }
   | { t: "subjob"; job: SubJob }
   | ({ t: "player" } & PlayerTick)
-  | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" } | { t: "update" } | { t: "quit" } | { t: "invite" }
+  | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" } | { t: "update" } | { t: "quit" } | { t: "invite" } | { t: "pip"; open: boolean }
   | { t: "subs.local" } | { t: "subsync"; job?: { id: string; stage: string; moved?: number; error?: string } | null }
   | { t: "finished"; media: string; room: string }
   | { t: "link"; up: boolean } | { t: "host"; error?: string };
@@ -88,5 +88,16 @@ export async function openLink(url: string) { if (native) { const { invoke } = a
 export async function playerView(on: boolean) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("player_view", { on }).catch(() => {}); } }
 /** Asks Windows which copy opens invitation links, or changes it. */
 export async function invitationLinks(on?: boolean) { const { invoke } = await import("@tauri-apps/api/core"); return invoke<"here" | "another" | "nobody">("invitation_links", { on: on ?? null }); }
+/** The small window. It is made hidden, shown once its page is ready, and takes the film's picture along; nothing is decoded twice. */
+const shell = async <T,>(name: string, args: Record<string, unknown> = {}) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke<T>(name, args); };
+export async function pipOpen() { if (native) await shell("pip_open"); else if (!window.open("/?pip", "pip", "popup,width=480,height=270")) throw new Error("The browser blocked the window."); }
+export async function pipShow() { if (native) await shell("pip_show"); }
+export async function pipClose(back: boolean) { if (native) await shell("pip_close", { back }); else window.close(); }
+export async function pipShape(aspect: number) { if (native) await shell("pip_shape", { aspect }).catch(() => {}); }
+/** Whether it stays above other windows. Without a value it only asks. */
+export async function pipTop(on?: boolean): Promise<boolean> { return native ? shell<boolean>("pip_top", { on: on ?? null }) : on ?? true; }
+export async function dragWindow() { if (native) { const { getCurrentWindow } = await import("@tauri-apps/api/window"); await getCurrentWindow().startDragging(); } }
+/** This page is the small window, not the app. */
+export const isPip = native ? (window as unknown as Record<string, { metadata?: { currentWindow?: { label?: string } } }>)["__TAURI_INTERNALS__"]?.metadata?.currentWindow?.label === "pip" : location.search === "?pip";
 /** Shows a file in Explorer. It never opens or runs the file. */
 export async function reveal(path: string) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("reveal", { path }); } }

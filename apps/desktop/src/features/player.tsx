@@ -1,4 +1,4 @@
-import { AudioLines, Captions, ChevronLeft, ChevronUp, Eye, Gauge, Link2, Maximize, MessageSquare, Minimize, Pause, Play, SkipForward, SmilePlus, Volume2, VolumeX } from "lucide-react";
+import { AudioLines, Captions, ChevronLeft, ChevronUp, Eye, Gauge, Link2, Maximize, MessageSquare, Minimize, Pause, Play, PictureInPicture2, SkipForward, SmilePlus, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rpc, setFullscreen, playerView } from "../lib/bridge";
 import { act, play, playerSet, toast, useApp, useMedia, useRoom, useTracks, type Prefs } from "../lib/state";
@@ -7,6 +7,8 @@ import { Art, Avatar, Bar, Button, IconButton, Menu, Pick, Popover, Slider, Tip,
 import type { Media, Room } from "../lib/types";
 import { useVoice } from "../lib/voice";
 import { SubtitlePanel, useSubtitles } from "./subtitles";
+import { Countdown, Timeline } from "./timeline";
+import { startPip } from "../lib/pip";
 import { REACTIONS } from "./chat";
 import { SidePanel, VoiceBar } from "./room";
 import { Asks, Choose, heightName, HowButton, howName, Lobby, netText, standing, Struggling } from "./watch";
@@ -21,24 +23,6 @@ export function SubStyleControls() {
     <div className="flex items-center gap-3 text-xs text-soft"><span className="w-20">Background</span><Slider label={`${label} background`} className="flex-1" min={0} max={1} step={0.05} value={s.background} set={(background) => up({ background })} /></div></fieldset>; };
   return <div className="space-y-5">{one("subStyle", "Main subtitles")}{one("subStyle2", "Second language")}<div className="space-y-2.5"><div className="flex items-center gap-3 text-xs text-soft"><span className="w-20">Height</span><Slider label="Subtitle height" className="flex-1" min={20} max={420} value={p.subMargin} set={(subMargin) => set({ subMargin })} /></div><div className="flex items-center gap-3 text-xs text-soft"><span className="w-20">Line gap</span><Slider label="Subtitle line spacing" className="flex-1" min={-10} max={30} value={p.subLine} set={(subLine) => set({ subLine })} /></div></div></div>;
 }
-function Timeline({ dur, pos, cached, m, seek, ok }: { dur: number; pos: number; cached: number; m: Media | undefined; seek: (t: number) => void; ok: boolean }) {
-  const [hov, setHov] = useState<number | null>(null), [drag, setDrag] = useState<number | null>(null), ref = useRef<HTMLDivElement>(null), { data } = useTracks();
-  const at = (x: number) => { const r = ref.current!.getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)) * dur; }, w = (t: number) => `${dur ? Math.min(100, (t / dur) * 100) : 0}%`, shown = drag ?? pos;
-  return <div ref={ref} role="slider" tabIndex={0} aria-label="Position" aria-valuemin={0} aria-valuemax={Math.round(dur)} aria-valuenow={Math.round(shown)} aria-valuetext={clock(shown)} className="group relative flex h-5 flex-1 items-center" onPointerMove={(e) => { setHov(at(e.clientX)); if (drag !== null) setDrag(at(e.clientX)); }} onPointerLeave={() => setHov(null)} onPointerDown={(e) => { if (!ok) return; e.currentTarget.setPointerCapture(e.pointerId); setDrag(at(e.clientX)); }} onPointerUp={() => { if (drag !== null) { seek(drag); setDrag(null); } }}>
-    <div className="relative h-1 w-full rounded-full bg-white/20 transition-[height] duration-100 group-hover:h-1.5"><div className="absolute inset-y-0 left-0 rounded-full bg-white/30" style={{ width: w(Math.max(cached, pos)) }} /><div className="absolute inset-y-0 left-0 rounded-full bg-glow" style={{ width: w(shown) }} />{m?.intro && <div className="absolute inset-y-0 bg-live/70" style={{ left: w(m.intro[0]), width: w(m.intro[1] - m.intro[0]) }} />}{data?.chapters.map((c, i) => c.time > 0 && <div key={i} className="absolute inset-y-0 w-0.5 bg-black/70" style={{ left: w(c.time) }} />)}</div>
-    <div className="absolute size-3.5 -translate-x-1/2 rounded-full bg-white opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100" style={{ left: w(shown) }} />{hov !== null && <div className="num pointer-events-none absolute bottom-6 -translate-x-1/2 rounded-sm bg-black/90 px-2 py-0.5 text-xs whitespace-nowrap" style={{ left: w(hov) }}>{clock(hov)}{(() => { const ch = data?.chapters.filter((x) => x.time <= hov).pop(); return ch?.title ? ` · ${ch.title}` : ""; })()}</div>}</div>;
-}
-
-/** The same number on every screen. The engine says how long is left by the room's clock; between its
-    reports only elapsed time is counted, so a PC whose clock is wrong still shows the right thing. */
-function Countdown({ ms }: { ms: number | null }) {
-  const [now, setNow] = useState(() => performance.now()), [end, setEnd] = useState<number | null>(null), on = ms !== null;
-  useEffect(() => { const t = performance.now(); setNow(t); setEnd(ms === null ? null : t + ms); }, [ms]);
-  useEffect(() => { if (!on) return; const t = setInterval(() => setNow(performance.now()), 50); return () => clearInterval(t); }, [on]);
-  const left = end === null ? 0 : end - now; if (left <= 0) return null;
-  return <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/50"><div className="text-center"><div role="timer" className="num text-6xl font-semibold">{Math.ceil(left / 1000)}</div><p className="mt-2 text-sm text-soft">Starting together</p></div></div>;
-}
-
 export function PlayerView({ room, media, solo }: { room: Room; media: Media[]; solo?: boolean }) {
   const { player: s, watch: w, prefs, setPrefs, floats } = useApp(), pb = room.playback, m = media.find((x) => x.id === pb.media), { data: tr } = useTracks(), voice = useVoice();
   const [change, setChange] = useState(false), [show, setShow] = useState(true), [panel, setPanel] = useState(false), [full, setFull] = useState(false), [cinema, setCinema] = useState(false), [menu, setMenu] = useState(0), hide = useRef<ReturnType<typeof setTimeout>>(undefined), root = useRef<HTMLDivElement>(null);
@@ -58,12 +42,13 @@ export function PlayerView({ room, media, solo }: { room: Room; media: Media[]; 
   }, []); // eslint-disable-line
   const toggleFull = () => { void setFullscreen(!full); setFull(!full); };
   const exit = () => { if (full) { void setFullscreen(false); setFull(false); } useApp.setState({ watching: false, solo: null }); if (solo) void act(() => rpc("watch.close")); };
+  const pip = () => { if (full) { void setFullscreen(false); setFull(false); } void startPip(solo ? { room: null, solo: useApp.getState().solo } : { room: room.id, solo: null }); };
   const seek = (t: number) => void play("seek", { position: Math.max(0, Math.min(dur, t)) }), vol = (v: number) => { setPrefs({ volume: v }); void playerSet("volume", v); };
   const side = panel && !cinema;
   useEffect(() => { const width = root.current?.clientWidth ?? 1; void rpc("player.set", { key: "video-margin-ratio-right", value: side ? 340 / width : 0 }).catch(() => {}); }, [side, loaded]);
   useEffect(() => { if (loaded) void playerSet("volume", prefs.volume); }, [loaded]); // eslint-disable-line
   useEffect(() => {
-    const run: Record<string, () => void> = { "Play or pause": () => void play(paused ? "play" : "pause"), "Back 10 seconds": () => seekOk && seek(pos - 10), "Forward 10 seconds": () => seekOk && seek(pos + 10), "Volume up": () => vol(Math.min(130, prefs.volume + 5)), "Volume down": () => vol(Math.max(0, prefs.volume - 5)), "Fullscreen": toggleFull, "Mute": () => void playerSet("mute", !s.muted), "Next in queue": () => void play("next"), "Side panel": () => setPanel((x) => !x), "Subtitles on or off": () => setPrefs(prefs.subs === "off" ? { subs: prefs.subsLast } : { subs: "off", subsLast: prefs.subs }), "Subtitles earlier": () => sub.move(-100), "Subtitles later": () => sub.move(100), "Cinema mode": () => setCinema((x) => !x), "Previous frame": () => void playerSet("frame", -1), "Next frame": () => void playerSet("frame", 1), "Screenshot": () => void act(async () => { const r = await rpc<{ dir: string }>("player.set", { key: "screenshot", value: "subtitles" }); toast(`Saved to ${r.dir}`); }) };
+    const run: Record<string, () => void> = { "Play or pause": () => void play(paused ? "play" : "pause"), "Back 10 seconds": () => seekOk && seek(pos - 10), "Forward 10 seconds": () => seekOk && seek(pos + 10), "Volume up": () => vol(Math.min(130, prefs.volume + 5)), "Volume down": () => vol(Math.max(0, prefs.volume - 5)), "Fullscreen": toggleFull, "Mute": () => void playerSet("mute", !s.muted), "Next in queue": () => void play("next"), "Side panel": () => setPanel((x) => !x), "Subtitles on or off": () => setPrefs(prefs.subs === "off" ? { subs: prefs.subsLast } : { subs: "off", subsLast: prefs.subs }), "Subtitles earlier": () => sub.move(-100), "Subtitles later": () => sub.move(100), "Cinema mode": () => setCinema((x) => !x), "Picture in picture": () => { if (loaded) pip(); }, "Previous frame": () => void playerSet("frame", -1), "Next frame": () => void playerSet("frame", 1), "Screenshot": () => void act(async () => { const r = await rpc<{ dir: string }>("player.set", { key: "screenshot", value: "subtitles" }); toast(`Saved to ${r.dir}`); }) };
     const f = (e: KeyboardEvent) => { if (e.defaultPrevented || choosing || change || e.ctrlKey || e.altKey || e.metaKey || /^(INPUT|TEXTAREA)$/.test((e.target as HTMLElement).tagName) && (e.target as HTMLInputElement).type !== "range") return; if (e.key === "Escape" && menu === 0) { if (full) toggleFull(); else exit(); return; } const k = Object.entries(prefs.keys).find(([, c]) => c === e.code)?.[0]; if (k && run[k] && !(e.code === "Space" && (e.target as HTMLElement).tagName === "BUTTON")) { e.preventDefault(); run[k](); poke(); } };
     window.addEventListener("keydown", f); return () => window.removeEventListener("keydown", f);
   });
@@ -91,7 +76,7 @@ export function PlayerView({ room, media, solo }: { room: Room; media: Media[]; 
           <Popover wide onOpenChange={open} trigger={<button aria-label="Subtitles" className={cx("grid size-9 place-items-center rounded-md hover:bg-white/10", prefs.subs === "off" ? "text-soft" : "text-ink")}><Captions size={21} /></button>}>{m && <SubtitlePanel m={m} room={room} subs={sub} />}</Popover>
           <Menu onOpenChange={open} side="top" items={audioItems}><button aria-label="Audio" className="grid size-9 place-items-center rounded-md text-soft hover:bg-white/10 hover:text-ink"><AudioLines size={19} /></button></Menu>
           <Menu onOpenChange={open} side="top" items={[{ label: solo ? "Speed" : "Speed for everyone", heading: true }, ...[0.75, 1, 1.25, 1.5, 2].map((x) => ({ label: `${x}×`, checked: (solo ? s.speed ?? 1 : pb.speed) === x, run: () => void play("speed", { speed: x }) })), { label: "Picture, only for you", heading: true }, ...([["Original shape", "-1"], ["16:9", "16:9"], ["21:9", "2.35:1"], ["4:3", "4:3"]] as const).map(([label, v]) => ({ label, run: () => void playerSet("video-aspect-override", v) })), { label: "Fill the screen", run: () => void playerSet("panscan", 1) }, { label: "Fit the screen", run: () => void playerSet("panscan", 0) }]}><button aria-label="Speed and picture" className="grid size-9 place-items-center rounded-md text-soft hover:bg-white/10 hover:text-ink"><Gauge size={19} /></button></Menu>
-          {!solo && <><IconButton icon={Eye} label={cinema ? "Leave cinema mode" : "Cinema mode: hide chat and reactions"} active={cinema} size={19} onClick={() => setCinema(!cinema)} /><IconButton icon={MessageSquare} label="Chat and people" active={side} size={19} onClick={() => { setCinema(false); setPanel(!side); }} /></>}<IconButton icon={full ? Minimize : Maximize} label={full ? "Leave full screen" : "Full screen"} size={20} onClick={toggleFull} /></div></footer></div>
+          {!solo && <><IconButton icon={Eye} label={cinema ? "Leave cinema mode" : "Cinema mode: hide chat and reactions"} active={cinema} size={19} onClick={() => setCinema(!cinema)} /><IconButton icon={MessageSquare} label="Chat and people" active={side} size={19} onClick={() => { setCinema(false); setPanel(!side); }} /></>}<IconButton icon={PictureInPicture2} label="Picture in picture" size={20} disabled={!loaded || lobby || choosing} onClick={pip} /><IconButton icon={full ? Minimize : Maximize} label={full ? "Leave full screen" : "Full screen"} size={20} onClick={toggleFull} /></div></footer></div>
     {side && <aside aria-label="Room panel" className="w-[340px] shrink-0 border-l border-line bg-raised"><SidePanel room={room} media={media} /></aside>}</div>;
 }
 /** Keeps the film running in the background while you look around the app. */

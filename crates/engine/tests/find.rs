@@ -91,13 +91,14 @@ async fn found_seen_and_added_only_by_hand() {
     assert_eq!(say.lock().1, n, "asked once");
 
     // Got, looked at, and only then added. Nothing already there changes.
-    let before = shared(&a, &room).await.subs.len();
+    // The film's own subtitles may still be arriving, so only what somebody added counts.
+    let added = async || shared(&a, &room).await.subs.iter().filter(|s| s.origin == "imported").count();
     let got = go(&a, "subs.find.get", json!({"from": "open", "id": "2", "media": m.id})).await;
     let peek = go(&a, "subs.peek", json!({"path": got["path"]})).await;
     assert_eq!((&peek["lang"], &peek["cues"]), (&json!("ar"), &json!(20)));
-    assert_eq!(shared(&a, &room).await.subs.len(), before);
+    assert_eq!(added().await, 0);
     go(&a, "subs.import", json!({"media": m.id, "path": got["path"], "share": true, "lang": "ar"})).await;
-    assert_eq!(shared(&a, &room).await.subs.len(), before + 1);
+    assert_eq!(added().await, 1);
     let zip = go(&a, "subs.find.get", json!({"from": "subdl", "id": "/subtitle/12-34.zip", "media": m.id})).await;
     assert!(std::path::Path::new(zip["path"].as_str().unwrap()).starts_with(d.path().join("a/cache/found")));
     assert!(

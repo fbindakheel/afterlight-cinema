@@ -13,6 +13,11 @@
 - On NVIDIA, Intel or AMD graphics when they work, otherwise on the processor. Friends at the same quality share one. *Settings*, *Transfers*: how many at once, or never.
 - *Settings*, *Hosting* shows each friend's picture, bitrate, connection and method, what goes out, and how busy the processor and graphics card are.
 
+**Picture in picture**
+- The film moves into a small window of its own that floats over everything, or not if you unpin it. Move it by the picture, resize it by its edges, and it comes back where you left it, on the same screen.
+- Play, pause, position, volume, mute, *Skip intro* and your keys work there, with the same permissions as in the player. `I` opens it and brings you back; a double click fills the screen.
+- It is the same picture, not a second one: the film doesn't stop, nothing is decoded twice, and everyone stays in time.
+
 **Invitations you can click**
 - An `afterlight://` link in a browser or a chat opens Afterlight, or the window that is already open, and asks before joining. Until you say yes, nothing is contacted. Damaged links are refused; expired and revoked ones say so.
 - The installer registers the links. The portable version does it itself when no other copy has them, and *Settings*, *About* can turn that off.

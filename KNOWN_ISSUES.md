@@ -20,7 +20,6 @@
 - GPU memory limits for models. Low-resource mode stops them entirely instead.
 - Automatic intro detection. Manual markers and a Skip button exist.
 - Group ratings history and a designed yearly recap.
-- Picture-in-picture. A bar keeps controls while you browse; the picture is hidden meanwhile.
 - MSI installer. Not validated, so not offered.
 - `afterlight://` links must be pasted; clicking one does nothing yet.
 - Push-to-talk works only while Afterlight is the active window.

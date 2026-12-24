@@ -121,6 +121,9 @@ pub struct Settings {
     pub update_skip: String,
     /// The version an installer was started for, to see on the next start whether it arrived.
     pub update_to: String,
+    /// Where the small window was last, in screen pixels: left, top, width, height.
+    pub pip: Option<[i32; 4]>,
+    pub pip_top: bool,
     /// Free-form interface preferences (appearance, subtitle style, shortcuts), owned by the UI.
     pub ui: serde_json::Value,
 }
@@ -155,6 +158,8 @@ impl Default for Settings {
             update_later: 0,
             update_skip: String::new(),
             update_to: String::new(),
+            pip: None,
+            pip_top: true,
             ui: serde_json::json!({}),
         }
     }

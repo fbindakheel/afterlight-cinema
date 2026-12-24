@@ -28,6 +28,12 @@ static VIDEO: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The player is open in the interface, rather than playing on behind another page.
 static IN_VIEW: AtomicBool = AtomicBool::new(false);
+/// The small window, while it is the one that shows the film.
+static PIP: AtomicIsize = AtomicIsize::new(0);
+/// Width over height, in thousandths, that the small window keeps while it is resized. 0 leaves it free.
+static SHAPE: AtomicIsize = AtomicIsize::new(0);
+/// Only while the video window itself joins or leaves the windows that stay on top.
+static RAISING: AtomicBool = AtomicBool::new(false);
 const WM_SYNC: u32 = WM_APP + 0x3A1;
 
 /// Must run on the interface thread. Returns the window libmpv should draw into.
@@ -87,10 +93,30 @@ pub fn set_in_view(on: bool) {
     unsafe { SendMessageW(APP.load(SeqCst) as HWND, WM_SYNC, 0, 0) };
 }
 
+/// Moves the film behind the small window, or back behind the app. The same window goes along, so the player
+/// notices nothing but a new size. Must run on the interface thread.
+pub fn set_pip(h: Option<HWND>) {
+    if let Some(h) = h {
+        unsafe { SetWindowSubclass(h, Some(follow), 1, 0) };
+    }
+    PIP.store(h.map_or(0, |h| h as isize), SeqCst);
+    sync();
+}
+pub fn set_shape(aspect: f64) {
+    SHAPE.store((aspect * 1000.0) as isize, SeqCst);
+}
+/// The window the film belongs behind right now.
+fn front() -> HWND {
+    match PIP.load(SeqCst) {
+        0 => APP.load(SeqCst) as HWND,
+        p => p as HWND,
+    }
+}
+
 fn sync() {
-    let (app, video) = (APP.load(SeqCst) as HWND, VIDEO.load(SeqCst) as HWND);
+    let (app, video) = (front(), VIDEO.load(SeqCst) as HWND);
     unsafe {
-        let shown = ACTIVE.load(SeqCst) && IN_VIEW.load(SeqCst);
+        let shown = ACTIVE.load(SeqCst) && (IN_VIEW.load(SeqCst) || PIP.load(SeqCst) != 0);
         let still = i32::from(shown);
         DwmSetWindowAttribute(app, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &still as *const i32 as _, 4);
         let mut cloak = 0u32;
@@ -102,6 +128,13 @@ fn sync() {
         let (mut r, mut p): (RECT, POINT) = (std::mem::zeroed(), std::mem::zeroed());
         GetClientRect(app, &mut r);
         ClientToScreen(app, &mut p);
+        let on_top = |h| GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+        if on_top(app) != on_top(video) {
+            RAISING.store(true, SeqCst);
+            let to = if on_top(app) { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            SetWindowPos(video, to, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE);
+            RAISING.store(false, SeqCst);
+        }
         SetWindowPos(video, app, p.x, p.y, r.right, r.bottom, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
     }
 }
@@ -110,9 +143,9 @@ fn sync() {
 unsafe extern "system" fn stay_behind(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
-            WM_WINDOWPOSCHANGING => {
+            WM_WINDOWPOSCHANGING if !RAISING.load(SeqCst) => {
                 let p = &mut *(l as *mut WINDOWPOS);
-                p.hwndInsertAfter = APP.load(SeqCst) as HWND;
+                p.hwndInsertAfter = front();
                 p.flags = (p.flags & !SWP_NOZORDER) | SWP_NOACTIVATE;
                 0
             }
@@ -122,11 +155,36 @@ unsafe extern "system" fn stay_behind(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
     }
 }
 
+/// The picture fills the small window whichever edge is pulled.
+fn keep_shape(edge: u32, r: &mut RECT) {
+    let shape = SHAPE.load(SeqCst) as i64;
+    if shape < 300 {
+        return;
+    }
+    let (w, h) = ((r.right - r.left) as i64, (r.bottom - r.top) as i64);
+    if matches!(edge, WMSZ_TOP | WMSZ_BOTTOM) {
+        r.right = r.left + (h * shape / 1000) as i32;
+    } else if matches!(edge, WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+        r.top = r.bottom - (w * 1000 / shape) as i32;
+    } else {
+        r.bottom = r.top + (w * 1000 / shape) as i32;
+    }
+}
 unsafe extern "system" fn follow(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    let pip = h as isize != APP.load(SeqCst);
+    if m == WM_SIZING && pip {
+        keep_shape(w as u32, unsafe { &mut *(l as *mut RECT) });
+    }
     let r = unsafe { DefSubclassProc(h, m, w, l) };
     match m {
         // Every move, resize, raise, minimize and restore ends in one of these.
         WM_WINDOWPOSCHANGED | WM_SHOWWINDOW | WM_SIZE | WM_SYNC => sync(),
+        WM_DESTROY if pip => {
+            if PIP.load(SeqCst) == h as isize {
+                PIP.store(0, SeqCst);
+                sync();
+            }
+        }
         WM_DESTROY => unsafe {
             DestroyWindow(VIDEO.load(SeqCst) as HWND);
         },
@@ -135,7 +193,7 @@ unsafe extern "system" fn follow(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize
     r
 }
 unsafe extern "system" fn cloaked(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
-    if object == OBJID_WINDOW && h as isize == APP.load(SeqCst) {
+    if object == OBJID_WINDOW && h == front() {
         sync();
     }
 }

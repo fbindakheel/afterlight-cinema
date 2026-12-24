@@ -44,6 +44,8 @@ jobs:
         run: node tests/ui/find.mjs /tmp/media shots
       - name: Invitations clicked, damaged, revoked and opened from Discord
         run: node tests/ui/invite.mjs shots
+      - name: Into the small window and back
+        run: node tests/ui/pip.mjs /tmp/media shots
       - name: The translator working, running away, out of memory and closed
         run: node tests/ui/translator.mjs shots
       - name: Ratings, by three people in a real browser

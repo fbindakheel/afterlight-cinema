@@ -16,7 +16,7 @@ export interface Prefs {
   mic: string; speaker: string; ptt: boolean; pttKey: string; noise: boolean; echo: boolean; gain: boolean; vad: number; stun: string; turn: string; turnUser: string; turnPass: string;
   duck: boolean; duckTo: number; duckAttack: number; duckRelease: number; duckMin: number; keys: Record<string, string>;
 }
-export const defaultKeys: Record<string, string> = { "Play or pause": "Space", "Back 10 seconds": "ArrowLeft", "Forward 10 seconds": "ArrowRight", "Volume up": "ArrowUp", "Volume down": "ArrowDown", "Fullscreen": "KeyF", "Mute": "KeyM", "Next in queue": "KeyN", "Side panel": "KeyC", "Subtitles on or off": "KeyS", "Subtitles earlier": "KeyZ", "Subtitles later": "KeyX", "Cinema mode": "KeyH", "Previous frame": "Comma", "Next frame": "Period", "Screenshot": "KeyP" };
+export const defaultKeys: Record<string, string> = { "Play or pause": "Space", "Back 10 seconds": "ArrowLeft", "Forward 10 seconds": "ArrowRight", "Volume up": "ArrowUp", "Volume down": "ArrowDown", "Fullscreen": "KeyF", "Mute": "KeyM", "Next in queue": "KeyN", "Side panel": "KeyC", "Subtitles on or off": "KeyS", "Subtitles earlier": "KeyZ", "Subtitles later": "KeyX", "Cinema mode": "KeyH", "Picture in picture": "KeyI", "Previous frame": "Comma", "Next frame": "Period", "Screenshot": "KeyP" };
 export const defaults: Prefs = {
   setup: false, subPicks: {}, subNudge: {}, subsLast: "ar", syncImports: true,
   theme: "oled", accent: "violet", reduced: false, sidebar: true, compact: false, subs: "ar", audioLang: "", findLangs: ["ar", "en"], subMargin: 48, subLine: 0, reactions: true, volume: 100,
@@ -26,13 +26,15 @@ export const defaults: Prefs = {
 /** Films and episodes this person just finished, waiting for a quiet moment to ask about. */
 export const useFinished = create<{ queue: { media: string; room: string }[] }>(() => ({ queue: [] }));
 interface Toast { id: number; text: string; bad: boolean }
+/** What the small window shows: a room, or a film from this PC. */
+export interface Pip { room: string | null; solo: Shelved | null }
 interface S {
-  page: Page; trail: { page: Page; scroll: number }[]; restore: number; prefs: Prefs; up: boolean; player: PlayerTick; watch: WatchState; watching: boolean; solo: Shelved | null; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
+  page: Page; trail: { page: Page; scroll: number }[]; restore: number; prefs: Prefs; up: boolean; player: PlayerTick; watch: WatchState; watching: boolean; solo: Shelved | null; pip: Pip | null; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
   go: (page: Page) => void; back: () => void; setPrefs: (p: Partial<Prefs>) => void; toast: (text: string, bad?: boolean) => void;
 }
 let n = 0, saver: ReturnType<typeof setTimeout> | undefined;
 export const useApp = create<S>((set, get) => ({
-  page: { p: "home" }, trail: [], restore: 0, prefs: defaults, up: false, player: { media: null }, watch: { media: null }, watching: false, solo: null, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
+  page: { p: "home" }, trail: [], restore: 0, prefs: defaults, up: false, player: { media: null }, watch: { media: null }, watching: false, solo: null, pip: null, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
   go: (page) => set((s) => ({ page, watching: false, solo: null, restore: 0, trail: [...s.trail.slice(-19), { page: s.page, scroll: document.querySelector("[data-scroller]")?.scrollTop ?? 0 }] })),
   back: () => set((s) => { const t = s.trail.at(-1); return t ? { page: t.page, restore: t.scroll, trail: s.trail.slice(0, -1), watching: false } : { page: { p: "home" }, restore: 0 }; }),
   setPrefs: (p) => { const prefs = { ...get().prefs, ...p }; set({ prefs }); clearTimeout(saver); saver = setTimeout(() => void rpc("settings.set", { ui: prefs }), 300); },
@@ -98,7 +100,7 @@ export function startEvents() {
         patch<Room>(["room", e.room], (r) => ({ ...r, playback: e.playback })); inv("rooms");
         const p = useApp.getState().page;
         // The room started something new: bring everyone who is in it to the screen.
-        if (p.p === "room" && p.id === e.room) { if (e.playback.media && e.playback.media !== was) set({ watching: true }); if (!e.playback.media) set({ watching: false }); }
+        if (p.p === "room" && p.id === e.room) { if (e.playback.media && e.playback.media !== was && !useApp.getState().pip) set({ watching: true }); if (!e.playback.media) set({ watching: false }); }
         break;
       }
       case "ready": patch<Room>(["room", e.room], (r) => ({ ...r, members: r.members.map((m) => (m.user.id === e.user ? { ...m, ready: e.state, progress: e.progress, watch: e.watch ?? m.watch } : m)) })); break;

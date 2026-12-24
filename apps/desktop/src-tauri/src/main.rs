@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Thin native shell: one window, one request command, one event stream.
 mod links;
+mod pip;
 #[cfg(windows)]
 mod surface;
 use afterlight_engine::{Dirs, Engine, update::Kind};
@@ -99,7 +100,18 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![rpc, reveal, open_link, player_view, invitation_links])
+        .invoke_handler(tauri::generate_handler![
+            rpc,
+            reveal,
+            open_link,
+            player_view,
+            invitation_links,
+            pip::pip_open,
+            pip::pip_show,
+            pip::pip_close,
+            pip::pip_top,
+            pip::pip_shape
+        ])
         .setup(move |app| {
             let p = app.path();
             let data = std::env::var("AFTERLIGHT_PROFILE").map(PathBuf::from).unwrap_or(p.app_local_data_dir()?);
@@ -168,6 +180,15 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, e| {
+            if w.label() == "pip" {
+                return pip::on_event(w, e);
+            }
+            // The small window goes with the app.
+            if let WindowEvent::CloseRequested { .. } = e
+                && let Some(p) = w.app_handle().get_webview_window("pip")
+            {
+                let _ = p.destroy();
+            }
             // Saves transfer maps and tells the host we left, instead of just vanishing.
             if let (WindowEvent::Destroyed, Some(e)) = (e, w.try_state::<Eng>()) {
                 let e = e.inner().clone();

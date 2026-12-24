@@ -53,6 +53,7 @@ Then the interface tests for what you touched. They need Linux with Google Chrom
 | Updates | `node tests/ui/update.mjs /tmp/shots` |
 | Ratings | `node tests/ui/ratings.mjs /tmp/media /tmp/shots` |
 | Invitation links | `node tests/ui/invite.mjs /tmp/shots` |
+| The small window | `node tests/ui/pip.mjs /tmp/media /tmp/shots`; its looks only on Windows |
 | Subtitles found online | `node tests/ui/find.mjs /tmp/media /tmp/shots` |
 | Subtitles | `node tests/ui/subtitles.mjs` (its film: see `CONTRIBUTING.md`) |
 | Translation | `node tests/ui/translator.mjs /tmp/shots`; with real models, `tests/translate_film.mjs` |
@@ -81,7 +82,7 @@ On Windows, run what you can and open a pull request: CI runs all of these. Repo
 - Write interface text plainly: say what happened and what to do.
 
 ## Easy to break
-- **The video window.** libmpv draws in a separate window that shows through a transparent WebView. Styles that make a page's background transparent, or change when the player opens and closes, can show the desktop through the app or leave the film behind it.
+- **The video window.** While the small window is open, it sits behind that one instead (`pip.rs`, `surface.rs`). libmpv draws in a separate window that shows through a transparent WebView. Styles that make a page's background transparent, or change when the player opens and closes, can show the desktop through the app or leave the film behind it.
 - **Playback has one authority.** The server's anchor decides the position. Never send raw positions between players.
 - **One transfer core** serves streaming, downloading and both at once. Don't add a second path, and don't hold its lock while scheduling.
 - **libmpv is never unloaded** once loaded; unloading it crashed the app.

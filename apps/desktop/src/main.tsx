@@ -8,7 +8,8 @@ import { cx } from "./components/ui";
 import { RatingWindows } from "./components/rating";
 import { Home, Rooms } from "./features/home";
 import { ClickedInvite, Mark, Onboarding } from "./features/onboarding";
-import { onDrop, rpc, type SubJob, type WatchState } from "./lib/bridge";
+import { hostPip } from "./lib/pip";
+import { isPip, onDrop, rpc, type SubJob, type WatchState } from "./lib/bridge";
 import { subFile, useImport } from "./features/subtitles";
 import type { Media } from "./lib/types";
 import { act, defaults, qc, startEvents, toast, useApp, useConn, useMedia, useRoom, type Prefs } from "./lib/state";
@@ -23,6 +24,7 @@ const Setup = lazy(() => import("./features/setup").then((x) => ({ default: x.Se
 const Ratings = lazy(() => import("./features/ratings").then((x) => ({ default: x.Ratings })));
 const TitlePage = lazy(() => import("./features/title").then((x) => ({ default: x.TitlePage })));
 const Editor = lazy(() => import("./features/editor").then((x) => ({ default: x.SubtitleEditor })));
+const PipWindow = lazy(() => import("./features/pip").then((x) => ({ default: x.PipWindow })));
 const lib = (k: "Downloads" | "History" | "Watchlist" | "Friends") => lazy(() => import("./features/library").then((x) => ({ default: x[k] })));
 const Downloads = lib("Downloads"), History = lib("History"), Watchlist = lib("Watchlist"), Friends = lib("Friends");
 
@@ -53,6 +55,7 @@ export function App() {
   useEffect(() => { let off = () => {}; void onDrop((dropping) => useApp.setState({ dropping: dropping && useApp.getState().page.p === "room" }), dropped).then((f) => { off = f; }); return () => off(); }, []);
   // The mouse's back button and Alt+Left behave as in a browser.
   useEffect(() => { const mouse = (e: MouseEvent) => { if (e.button === 3) { e.preventDefault(); useApp.getState().back(); } }, key = (e: KeyboardEvent) => { if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); useApp.getState().back(); } }; window.addEventListener("mouseup", mouse); window.addEventListener("keydown", key); return () => { window.removeEventListener("mouseup", mouse); window.removeEventListener("keydown", key); }; }, []);
+  useEffect(hostPip, []);
   useEffect(() => { const t = setTimeout(preload, 400); return () => clearTimeout(t); }, []);
   const room = page.p === "room" ? page.id : null, last = useApp((s) => s.page.p === "room" ? s.page.id : null); useEffect(() => { if (last) lastRoom = last; }, [last]);
   if (!conn || !boot.data) return <div className="grid h-full place-items-center bg-ground"><Mark size={44} /></div>;
@@ -64,5 +67,5 @@ let lastRoom: string | null = null;
 const el = document.getElementById("root");
 if (el) {
   startEvents();
-  createRoot(el).render(<StrictMode><QueryClientProvider client={qc}><Tooltip.Provider><App /></Tooltip.Provider></QueryClientProvider></StrictMode>);
+  createRoot(el).render(<StrictMode><QueryClientProvider client={qc}><Tooltip.Provider>{isPip ? <Suspense fallback={null}><PipWindow /></Suspense> : <App />}</Tooltip.Provider></QueryClientProvider></StrictMode>);
 }
