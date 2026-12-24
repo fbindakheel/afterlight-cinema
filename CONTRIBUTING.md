@@ -3,6 +3,8 @@ The project has **no license yet**, so by default nobody but its owner may copy 
 
 **Set up.** Follow *Build it* in the README. On Linux, the tests need `ffmpeg` and `libmpv2`. **Layout and reasons:** `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`.
 
+**Using a coding agent?** Have it read `AGENTS.md` first.
+
 **Before a pull request**, run what CI runs:
 ```
 cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test
@@ -14,6 +16,7 @@ python3 tests/make_media.py /tmp/media && cargo build -p afterlight-devbridge &&
 node tests/ui/party.mjs /tmp/media /tmp/shots        # a whole party
 node tests/ui/ratings.mjs /tmp/media /tmp/shots      # ratings, privacy, window sizes
 node tests/ui/navigation.mjs /tmp/shots              # page changes
+node tests/ui/watch.mjs /tmp/media /tmp/shots        # four ways to watch
 python3 tests/make_speech_film.py <speech.wav> /tmp/sf && node tests/ui/subtitles.mjs /tmp/sf /tmp/shots
 ```
 
