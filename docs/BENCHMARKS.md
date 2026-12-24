@@ -21,14 +21,16 @@ Shell on Linux, debug build: window shown 320 ms after launch.
 ## On Windows (GitHub's Windows Server machine, 4 cores, no GPU, 0.3.0-beta)
 | | |
 |---|---|
-| Page changes while a film plays, 120 in a row, Ratings included | median 17 ms, 95 % under 80 ms, worst 120 ms |
+| Page changes while a film plays, 120 in a row, Ratings included | median 13 ms, 95 % under 80 ms, worst 104 ms |
 | The same in 0.2.0, without Ratings | median 12 ms, 95 % under 20 ms, worst 26 ms |
-| Filmed frames with the interface missing | 0 of 505. Before the fix: 8 of 282 |
-| First start | 11 s, on this slow machine |
-| Memory, idle, all 7 processes | 126 MB private, 395 MB working set, 0.6 % of one core |
-| Memory, playing | 262 MB private, 559 MB working set |
+| Filmed frames with the interface missing | 0 of 844. Before the fix: 8 of 282 |
+| First start | 9 s, on this slow machine |
+| Memory, idle, all 7 processes | 128 MB private, 396 MB working set, 0.4 % of one core |
+| Memory, playing | 255 MB private, 551 MB working set |
 
 Most of the memory is WebView2. The working set counts pages that the processes share more than once.
+
+**Two people, one machine, film streamed between them:** players 42 ms apart (median, one frame), 125 ms at worst.
 
 ## Page switching (Linux, Chrome, 820 changes)
 Median 10 ms, worst 39 ms, no long tasks, memory level at about 7 MB. Before the fix the whole interface disappeared during the first visit to a page.
