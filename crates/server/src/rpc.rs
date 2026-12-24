@@ -1,4 +1,4 @@
-use crate::{ApiError, App, R, Seat, auth};
+use crate::{ApiError, App, Keeping, R, Seat, auth};
 use afterlight_protocol::*;
 use afterlight_sync::{expected, halted, rebase};
 use axum::http::StatusCode;
@@ -187,6 +187,7 @@ fn in_room(app: &App, room: &str, except: &str) -> Vec<String> {
         .collect()
 }
 pub fn entered_room(app: &App, user: &str, room: &str) {
+    app.live.lock().lost.remove(&(room.to_string(), user.to_string()));
     let ev = {
         let c = app.db.lock();
         playback(&c, room).ok().filter(|p| p.host.is_none()).and_then(|mut p| {
@@ -204,7 +205,15 @@ pub fn left_room(app: &App, user: &str, room: &str, dropped: bool) {
     if app.live.lock().conns.get(user).is_some_and(|v| v.iter().any(|c| c.room.as_deref() == Some(room))) {
         return;
     }
-    app.live.lock().seats.remove(&(room.to_string(), user.to_string()));
+    {
+        let (mut l, k) = (app.live.lock(), (room.to_string(), user.to_string()));
+        l.seats.remove(&k);
+        if dropped {
+            l.lost.insert(k, now_ms());
+        } else {
+            l.lost.remove(&k);
+        }
+    }
     let others = in_room(app, room, user);
     let ev = (|| -> R<Option<Value>> {
         let c = app.db.lock();
@@ -242,6 +251,7 @@ pub fn left_room(app: &App, user: &str, room: &str, dropped: bool) {
     }
     app.broadcast(room, json!({"t":"voice","room":room,"user":user,"on":false,"muted":false,"deafened":false}));
     app.changed(room, "members");
+    start_when_ready(app, room);
 }
 fn release(p: &mut Playback, user: &str) {
     p.holding.retain(|u| u != user);
@@ -292,13 +302,147 @@ pub fn cleanup(app: &App) {
     }
 }
 
-pub fn ticket(app: &App, user: &str, media: &str) -> R<(String, String)> {
+pub(crate) fn current(app: &App, room: &str) -> Option<String> {
+    playback(&app.db.lock(), room).ok()?.media
+}
+fn rules(c: &Connection, room: &str) -> R<Rules> {
+    Ok(serde_json::from_str(&c.query_row("SELECT rules FROM rooms WHERE id=?", [room], |r| r.get::<_, String>(0))?)
+        .unwrap_or_default())
+}
+/// A film that waits for everyone starts here, the moment the last person is ready.
+pub fn start_when_ready(app: &App, room: &str) {
+    let here = in_room(app, room, "");
+    let ready = {
+        let l = app.live.lock();
+        !here.is_empty()
+            && here.iter().all(|u| l.seats.get(&(room.to_string(), u.clone())).is_some_and(|s| s.ready == Ready::Ready))
+    };
+    if !ready {
+        return;
+    }
+    let ev = (|| -> R<Option<Value>> {
+        let c = app.db.lock();
+        let mut p = playback(&c, room)?;
+        if !p.lobby || p.media.is_none() {
+            return Ok(None);
+        }
+        begin(&mut p, here.len());
+        put_playback(app, &c, room, &mut p).map(Some)
+    })();
+    if let Ok(Some(e)) = ev {
+        app.broadcast(room, e);
+    }
+}
+/// A short countdown when there is someone to count down with.
+fn begin(p: &mut Playback, people: usize) {
+    p.at = (now_ms() + if people > 1 { 3000 } else { LEAD }).max(p.at);
+    p.lobby = false;
+    p.paused = false;
+    p.holding.clear();
+}
+
+/// Why a file isn't being handed out right now.
+#[derive(Debug, PartialEq)]
+pub enum Hold {
+    Off(&'static str),
+    Update,
+    NotAsked,
+    Asked,
+    Denied,
+    Paused,
+    Full,
+}
+impl Hold {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Hold::Off(_) => "off",
+            Hold::Update => "update",
+            Hold::NotAsked | Hold::Asked => "asked",
+            Hold::Denied => "denied",
+            Hold::Paused => "paused",
+            Hold::Full => "full",
+        }
+    }
+    pub fn note(&self) -> &'static str {
+        match self {
+            Hold::Off(s) => s,
+            Hold::Update => "This room needs a newer Afterlight. Install the update, then try again.",
+            Hold::NotAsked | Hold::Asked => "Waiting for the host to allow this download.",
+            Hold::Denied => "The host didn't allow this download. You can still choose another way to watch.",
+            Hold::Paused => "The host paused this download.",
+            Hold::Full => "Waiting for a free download slot in this room.",
+        }
+    }
+}
+/// The people who may say yes to a download, and never need to ask.
+fn decides(c: &Connection, room: &str, media: &str, user: &str) -> R<bool> {
+    Ok(role(c, room, user)? >= perms(c, room)?.manage
+        || c.query_row("SELECT uploader=? FROM media WHERE id=?", [user, media], |r| r.get(0))?)
+}
+/// Permission to fetch a file, for watching or for keeping. `keep` is missing from versions that can't tell the two
+/// apart, and those get only what the room allows for both.
+pub fn ticket(app: &App, user: &str, media: &str, keep: Option<bool>) -> R<Result<(String, String), Hold>> {
     let c = app.db.lock();
     let (room, hash): (String, String) =
         c.query_row("SELECT room,hash FROM media WHERE id=?", [media], |r| Ok((r.get(0)?, r.get(1)?)))?;
     allow(&c, &room, user, |p| p.download, "stream or download files")?;
-    let t = auth::sign_ticket(&app.key, &auth::Ticket { hash: hash.clone(), user: user.into(), exp: now_ms() + 600_000 });
-    Ok((hash, t))
+    let (r, boss) = (rules(&c, &room)?, decides(&c, &room, media, user)?);
+    let state: Option<String> =
+        c.query_row("SELECT state FROM grants WHERE media=? AND user=?", [media, user], |r| r.get(0)).optional()?;
+    let yes = boss || !r.approve || matches!(state.as_deref(), Some("granted" | "done"));
+    if !boss {
+        let kept = keep == Some(true);
+        if kept && !r.download {
+            return Ok(Err(Hold::Off("Downloads are turned off in this room.")));
+        }
+        if keep == Some(false) && !r.stream {
+            return Ok(Err(Hold::Off("Streaming is turned off in this room.")));
+        }
+        if keep.is_none() && !(r.stream && r.download && yes) {
+            return Ok(Err(Hold::Update));
+        }
+        if kept {
+            match state.as_deref() {
+                Some("denied") => return Ok(Err(Hold::Denied)),
+                Some("paused") => return Ok(Err(Hold::Paused)),
+                Some("asked") if !yes => return Ok(Err(Hold::Asked)),
+                _ if !yes => return Ok(Err(Hold::NotAsked)),
+                _ => {}
+            }
+        }
+    }
+    if keep == Some(true) {
+        let mut l = app.live.lock();
+        l.keeping.retain(|_, k| k.seen.elapsed().as_secs() < 45);
+        let me = (media.to_string(), user.to_string());
+        if r.max_downloads > 0 && !boss && !l.keeping.contains_key(&me) {
+            let ids: Vec<String> = c
+                .prepare_cached("SELECT id FROM media WHERE room=?")?
+                .query_map([&room], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            if l.keeping.keys().filter(|k| ids.contains(&k.0)).count() >= r.max_downloads as usize {
+                return Ok(Err(Hold::Full));
+            }
+        }
+        l.keeping.entry(me).or_insert(Keeping { seen: std::time::Instant::now(), done: 0.0, speed: 0.0 }).seen =
+            std::time::Instant::now();
+    }
+    // Permission to keep a copy can be taken back, so it has to be renewed often.
+    let life = if keep == Some(true) { 120_000 } else { 600_000 };
+    let t = auth::sign_ticket(
+        &app.key,
+        &auth::Ticket { hash: hash.clone(), user: user.into(), exp: now_ms() + life, keep: keep == Some(true) },
+    );
+    Ok(Ok((hash, t)))
+}
+/// Room members who hold a file and may send it: everyone with a copy, or only whoever shared it.
+pub fn sources(c: &Connection, media: &str) -> R<Vec<String>> {
+    let (room, hash, by): (String, String, String) =
+        c.query_row("SELECT room,hash,uploader FROM media WHERE id=?", [media], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let all = rules(c, &room)?.share_copies;
+    let mut q = c.prepare_cached("SELECT s.user FROM sources s JOIN members m ON m.user=s.user AND m.room=? WHERE s.hash=?")?;
+    let v: Vec<String> = q.query_map([&room, &hash], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(v.into_iter().filter(|u| all || *u == by).collect())
 }
 
 fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limit: u32) -> R<Vec<Media>> {
@@ -330,11 +474,10 @@ fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limi
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut sq = c.prepare_cached("SELECT s.user FROM sources s JOIN members m ON m.user=s.user AND m.room=? WHERE s.hash=?")?;
     let mut bq = c.prepare_cached("SELECT id,lang,format,origin,detail,flagged,cues,by_user,rev,pieces,shift,confidence FROM subs WHERE media=? ORDER BY created")?;
     rows.into_iter()
         .map(|mut m| {
-            m.all_sources = sq.query_map([&m.room, &m.hash], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            m.all_sources = sources(c, &m.id)?;
             m.online_sources = m.all_sources.iter().filter(|u| app.online(u)).cloned().collect();
             m.subs = bq
                 .query_map([&m.id], |r| {
@@ -422,17 +565,26 @@ fn write_queue(c: &Connection, room: &str, ids: &[String]) -> R<()> {
     tx.commit()?;
     Ok(())
 }
-fn load(p: &mut Playback, media: String, host: &str, at: i64) {
+fn load(app: &App, room: &str, p: &mut Playback, media: String, host: &str, at: i64, wait: bool) {
+    // Everyone starts over: being ready for the last film says nothing about this one.
+    for (k, s) in app.live.lock().seats.iter_mut().filter(|x| x.0.0 == room) {
+        let _ = k;
+        s.ready = Ready::Idle;
+        s.progress = 0.0;
+        s.watch = Default::default();
+        s.primed = false;
+    }
     let stay = p.host.clone().unwrap_or(host.into());
     *p = Playback {
         media: Some(media),
         position: 0.0,
-        paused: false,
+        paused: wait,
         speed: 1.0,
         at,
         rev: p.rev,
         host: Some(stay),
         holding: vec![],
+        lobby: wait,
     };
 }
 
@@ -546,7 +698,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let pass = a.password.filter(|p| !p.is_empty()).map(|p| auth::hash_password(&p));
             let (id, c) = (auth::random_id(), app.db.lock());
             c.execute(
-                "INSERT INTO rooms(id,name,description,temporary,pass,perms,playback,created) VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO rooms(id,name,description,temporary,pass,perms,playback,created,rules) VALUES(?,?,?,?,?,?,?,?,?)",
                 params![
                     id,
                     need(&a.name, 60, "Room name")?,
@@ -555,7 +707,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                     pass,
                     serde_json::to_string(&Perms::default()).unwrap(),
                     serde_json::to_string(&Playback::default()).unwrap(),
-                    now_ms()
+                    now_ms(),
+                    serde_json::to_string(&Rules::for_new_rooms()).unwrap(),
                 ],
             )?;
             c.execute(
@@ -619,6 +772,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         user: user(app, &c, &u)?,
                         role: Role::parse(&r),
                         ready: s.ready,
+                        watch: s.watch,
+                        lost: app.live.lock().lost.get(&(a.room.clone(), u.clone())).copied(),
                         progress: s.progress,
                         in_voice: s.voice,
                         muted: s.muted,
@@ -626,10 +781,11 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                     })
                 })
                 .collect::<R<Vec<_>>>()?;
-            let (perms, playback, queue) = (perms(&c, &a.room)?, playback(&c, &a.room)?, queue(&c, &a.room)?);
+            let (perms, playback, queue, rules) =
+                (perms(&c, &a.room)?, playback(&c, &a.room)?, queue(&c, &a.room)?, rules(&c, &a.room)?);
             js(c.query_row("SELECT name,description,artwork,temporary,pass IS NOT NULL,member_limit,autoplay,smart_pause,pause_on_leave FROM rooms WHERE id=?", [&a.room], |r| Ok(Room {
                 id: a.room.clone(), name: r.get(0)?, description: r.get(1)?, artwork: r.get(2)?, temporary: r.get(3)?, has_password: r.get(4)?, member_limit: r.get(5)?, autoplay: r.get(6)?, smart_pause: r.get(7)?, pause_on_leave: r.get(8)?,
-                perms, my_role, members, playback, queue, server_time: now_ms() }))?)
+                perms, my_role, rules, members, playback, queue, server_time: now_ms() }))?)
         }
         "room.update" => {
             #[derive(Deserialize)]
@@ -645,6 +801,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 temporary: bool,
                 perms: Perms,
                 password: Option<String>,
+                /// Missing from older versions, which then leave the rules alone.
+                rules: Option<Rules>,
             }
             let a: A = de(v)?;
             let c = app.db.lock();
@@ -655,6 +813,13 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 return Err(ApiError::denied("change permissions"));
             }
             c.execute("UPDATE rooms SET name=?,description=?,artwork=?,member_limit=?,autoplay=?,smart_pause=?,pause_on_leave=?,temporary=?,perms=? WHERE id=?", params![need(&a.name, 60, "Room name")?, text(&a.description, 300, "Description")?, picture(a.artwork, 700_000)?, a.member_limit.clamp(2, 50), a.autoplay, a.smart_pause, a.pause_on_leave, a.temporary, serde_json::to_string(&a.perms).unwrap(), a.room])?;
+            if let Some(mut x) = a.rules {
+                x.max_downloads = x.max_downloads.min(50);
+                if !(x.stream || x.download || x.local) {
+                    return Err(ApiError::bad("Leave at least one way to watch turned on."));
+                }
+                c.execute("UPDATE rooms SET rules=? WHERE id=?", params![serde_json::to_string(&x).unwrap(), a.room])?;
+            }
             if let Some(p) = a.password {
                 c.execute(
                     "UPDATE rooms SET pass=? WHERE id=?",
@@ -1048,17 +1213,29 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             ok()
         }
         "source.list" => {
-            let a: IdArg = de(v)?;
-            let (hash, t) = ticket(app, me, &a.id)?;
-            let c = app.db.lock();
-            let room = media_room(&c, &a.id)?;
-            let mut q = c.prepare(
-                "SELECT s.user FROM sources s JOIN members m ON m.user=s.user AND m.room=? WHERE s.hash=? AND s.user<>?",
-            )?;
-            let ids: Vec<String> = q.query_map([&room, &hash, me], |r| r.get(0))?.collect::<Result<_, _>>()?;
-            let l = app.live.lock();
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                keep: Option<bool>,
+                #[serde(default)]
+                done: f64,
+                #[serde(default)]
+                speed: f64,
+            }
+            let a: A = de(v)?;
+            let t = match ticket(app, me, &a.id, a.keep)? {
+                Ok(t) => t.1,
+                Err(h) if a.keep.is_none() => return Err(ApiError::bad(h.note())),
+                Err(h) => return js(json!({"hold": h.code(), "note": h.note(), "sources": []})),
+            };
+            let ids = sources(&app.db.lock(), &a.id)?;
+            let mut l = app.live.lock();
+            if let Some(k) = l.keeping.get_mut(&(a.id.clone(), me.to_string())) {
+                (k.done, k.speed) = (a.done.clamp(0.0, 1.0), a.speed.max(0.0));
+            }
             let sources: Vec<Source> = ids
                 .into_iter()
+                .filter(|u| u != me)
                 .filter_map(|u| {
                     l.conns
                         .get(&u)
@@ -1067,6 +1244,182 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 })
                 .collect();
             js(json!({"ticket": t, "sources": sources}))
+        }
+        // Asking to keep a copy. Those who decide, and rooms that don't mind, get a yes at once.
+        "dl.ask" => {
+            #[derive(Deserialize)]
+            struct A {
+                media: String,
+                how: How,
+            }
+            let a: A = de(v)?;
+            let (room, state, title, bosses) = {
+                let c = app.db.lock();
+                let room = media_room(&c, &a.media)?;
+                allow(&c, &room, me, |p| p.download, "stream or download files")?;
+                let (r, boss) = (rules(&c, &room)?, decides(&c, &room, &a.media, me)?);
+                if !boss && (!r.download || (a.how == How::Progressive && !r.progressive)) {
+                    return Err(ApiError::denied(if r.download {
+                        "watch while downloading here"
+                    } else {
+                        "download files here"
+                    }));
+                }
+                let old: Option<(String, i64)> = c
+                    .query_row("SELECT state,at FROM grants WHERE media=? AND user=?", [&a.media, me], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .optional()?;
+                let state = match old.as_ref().map(|x| (x.0.as_str(), x.1)) {
+                    _ if boss => "granted",
+                    Some(("paused", _)) => "paused",
+                    // A no stands for a while, so nobody can be pestered.
+                    Some(("denied", at)) if now_ms() - at < 300_000 => "denied",
+                    Some(("granted" | "done", _)) => "granted",
+                    _ if !r.approve => "granted",
+                    _ => "asked",
+                };
+                if old.as_ref().is_none_or(|o| o.0 != state) {
+                    c.execute(
+                        "INSERT INTO grants VALUES(?1,?2,?3,'',?4) ON CONFLICT(media,user) DO UPDATE SET state=?3,at=?4",
+                        params![a.media, me, state, now_ms()],
+                    )?;
+                }
+                let title: String = c.query_row("SELECT title FROM media WHERE id=?", [&a.media], |r| r.get(0))?;
+                let who: Vec<String> = c
+                    .prepare("SELECT user FROM members WHERE room=?")?
+                    .query_map([&room], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                let fresh = state == "asked" && old.as_ref().is_none_or(|o| o.0 != "asked");
+                let bosses: Vec<String> =
+                    who.into_iter().filter(|u| fresh && u != me && decides(&c, &room, &a.media, u).unwrap_or(false)).collect();
+                (room, state, title, bosses)
+            };
+            for b in bosses {
+                app.send(&b, &json!({"t":"ask","room":room,"user":me,"media":a.media,"title":title}));
+            }
+            app.changed(&room, "downloads");
+            js(json!({"state": state}))
+        }
+        "dl.asks" => {
+            let a: RoomArg = de(v)?;
+            let c = app.db.lock();
+            role(&c, &a.room, me)?;
+            let mut q = c.prepare("SELECT g.user,g.media,g.state,g.at FROM grants g JOIN media m ON m.id=g.media WHERE m.room=? ORDER BY g.at DESC LIMIT 200")?;
+            let l: Vec<(String, String, String, i64)> =
+                q.query_map([&a.room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+            let live = app.live.lock().keeping.clone();
+            let mut out = vec![];
+            for (user, media, state, at) in l {
+                if user != me && !decides(&c, &a.room, &media, me)? {
+                    continue;
+                }
+                let k = live.get(&(media.clone(), user.clone())).filter(|k| k.seen.elapsed().as_secs() < 20);
+                out.push(Ask {
+                    done: k.map_or(0.0, |k| k.done),
+                    speed: k.map_or(0.0, |k| k.speed),
+                    active: k.is_some() && state == "granted",
+                    user,
+                    media,
+                    state,
+                    at,
+                });
+            }
+            js(out)
+        }
+        "dl.grant" => {
+            #[derive(Deserialize)]
+            struct A {
+                media: String,
+                user: String,
+                state: String,
+            }
+            let a: A = de(v)?;
+            if !["granted", "denied", "paused"].contains(&a.state.as_str()) {
+                return Err(ApiError::bad("Unknown answer."));
+            }
+            let room = {
+                let c = app.db.lock();
+                let room = media_room(&c, &a.media)?;
+                if !decides(&c, &room, &a.media, me)? {
+                    return Err(ApiError::denied("decide about downloads here"));
+                }
+                role(&c, &room, &a.user)?;
+                c.execute(
+                    "INSERT INTO grants VALUES(?1,?2,?3,?4,?5) ON CONFLICT(media,user) DO UPDATE SET state=?3,by_user=?4,at=?5",
+                    params![a.media, a.user, a.state, me, now_ms()],
+                )?;
+                room
+            };
+            if a.state != "granted" {
+                app.live.lock().keeping.remove(&(a.media.clone(), a.user.clone()));
+            }
+            app.send(&a.user, &json!({"t":"grant","media":a.media,"state":a.state}));
+            app.changed(&room, "downloads");
+            ok()
+        }
+        // The copy is complete, or was given up. Either way its place is free for someone else.
+        "dl.end" => {
+            #[derive(Deserialize)]
+            struct A {
+                media: String,
+                done: bool,
+            }
+            let a: A = de(v)?;
+            let room = {
+                let c = app.db.lock();
+                let room = media_room(&c, &a.media)?;
+                role(&c, &room, me)?;
+                if a.done {
+                    c.execute(
+                        "UPDATE grants SET state='done',at=? WHERE media=? AND user=? AND state='granted'",
+                        params![now_ms(), a.media, me],
+                    )?;
+                } else {
+                    c.execute("DELETE FROM grants WHERE media=? AND user=? AND state='asked'", [&a.media, me])?;
+                }
+                room
+            };
+            app.live.lock().keeping.remove(&(a.media, me.to_string()));
+            app.changed(&room, "downloads");
+            ok()
+        }
+        // A sketch of a film's sound, so a different file of the same film can be recognised.
+        "print.get" => {
+            let a: IdArg = de(v)?;
+            let c = app.db.lock();
+            let room = media_room(&c, &a.id)?;
+            role(&c, &room, me)?;
+            let hash: String = c.query_row("SELECT hash FROM media WHERE id=?", [&a.id], |r| r.get(0))?;
+            let d: Option<Vec<u8>> = c.query_row("SELECT data FROM prints WHERE hash=?", [&hash], |r| r.get(0)).optional()?;
+            if d.is_none() {
+                let who = sources(&c, &a.id)?;
+                drop(c);
+                if let Some(u) = who.iter().find(|u| *u != me && app.online(u)) {
+                    app.send(u, &json!({"t":"print","media":a.id,"hash":hash}));
+                }
+            }
+            js(d.map(|d| B64S.encode(d)))
+        }
+        "print.set" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                data: String,
+            }
+            let a: A = de(v)?;
+            let c = app.db.lock();
+            media_room(&c, &a.id)?;
+            if !sources(&c, &a.id)?.iter().any(|u| u == me) {
+                return Err(ApiError::hidden());
+            }
+            let d = B64S
+                .decode(&a.data)
+                .ok()
+                .filter(|d| (16..=400_000).contains(&d.len()))
+                .ok_or_else(|| ApiError::bad("That isn't usable."))?;
+            c.execute("INSERT OR IGNORE INTO prints SELECT hash,?,? FROM media WHERE id=?", params![d, now_ms(), a.id])?;
+            ok()
         }
 
         // ── Subtitles ──────────────────────────────────────────────────────────
@@ -1228,7 +1581,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 if a.expect_rev.is_some_and(|r| r != p.rev) {
                     return js(p);
                 }
-                let now = now_ms();
+                let (now, wait) = (now_ms(), rules(&c, &a.room)?.wait_ready);
                 match a.action.as_str() {
                     "load" => {
                         need(|p| p.play, "start playback")?;
@@ -1237,7 +1590,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                             return Err(ApiError::hidden());
                         }
                         let title: String = c.query_row("SELECT title FROM media WHERE id=?", [&m], |r| r.get(0))?;
-                        load(&mut p, m, me, now + 2500);
+                        load(app, &a.room, &mut p, m, me, now + if wait { 0 } else { 2500 }, wait);
                         p.position = a.position.unwrap_or(0.0).max(0.0);
                         activity(&c, &a.room, me, &format!("started {title}"))?;
                     }
@@ -1246,7 +1599,11 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         if p.media.is_none() {
                             return Err(ApiError::bad("Choose something to play."));
                         }
-                        if p.paused {
+                        if p.lobby {
+                            // Started by hand: whoever isn't ready joins at the right place when they are.
+                            p.at = now;
+                            begin(&mut p, in_room(app, &a.room, "").len());
+                        } else if p.paused {
                             p.paused = false;
                             p.at = now + LEAD;
                         }
@@ -1254,6 +1611,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                     }
                     "pause" => {
                         need(|p| p.pause, "pause")?;
+                        p.lobby = false;
                         if !p.paused {
                             rebase(&mut p, now);
                             if let Some(x) = a.position
@@ -1310,7 +1668,21 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                             p.holding.clear();
                         } else {
                             let m = q.remove(0);
-                            load(&mut p, m, me, now + if ended { COUNTDOWN } else { 2500 });
+                            load(
+                                app,
+                                &a.room,
+                                &mut p,
+                                m,
+                                me,
+                                now + if ended {
+                                    COUNTDOWN
+                                } else if wait {
+                                    0
+                                } else {
+                                    2500
+                                },
+                                wait,
+                            );
                         }
                         write_queue(&c, &a.room, &q)?;
                     }
@@ -1810,9 +2182,131 @@ mod tests {
         }
         assert_eq!(put(&own, "more", json!({})).unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
     }
+    /// Puts someone in the room as their open app would, and reports them ready or not.
+    fn sit(a: &App, who: &str, room: &str) {
+        let (tx, rx) = tokio::sync::mpsc::channel(4096);
+        Box::leak(Box::new(rx));
+        a.live.lock().conns.entry(who.into()).or_default().push(crate::Conn {
+            id: 1,
+            tx,
+            room: Some(room.into()),
+            endpoint: None,
+        });
+        entered_room(a, who, room);
+    }
+    fn seat(a: &App, who: &str, room: &str, st: Ready) {
+        {
+            let mut l = a.live.lock();
+            let s = l.seats.entry((room.into(), who.into())).or_default();
+            s.ready = st;
+            s.primed |= st == Ready::Ready;
+        }
+        start_when_ready(a, room);
+    }
+    #[test]
+    fn a_film_waits_until_everyone_is_ready() {
+        let (a, own, m, room) = setup();
+        let (x, y) = (media(&a, &own, &room, 'a', 60.0), media(&a, &own, &room, 'b', 60.0));
+        let pb = || playback(&a.db.lock(), &room).unwrap();
+        sit(&a, &own, &room);
+        sit(&a, &m, &room);
+        call(&a, &own, "play", json!({"room": room, "action": "load", "media": x})).unwrap();
+        assert!(pb().lobby && pb().paused);
+        seat(&a, &own, &room, Ready::Ready);
+        assert!(pb().lobby, "one is still getting ready");
+        seat(&a, &m, &room, Ready::Buffering);
+        assert!(pb().lobby);
+        seat(&a, &m, &room, Ready::Ready);
+        let p = pb();
+        assert!(!p.lobby && !p.paused && p.at > now_ms() + 2000, "starts with a countdown");
+        // The next film: nobody is ready just because they were ready before.
+        call(&a, &own, "play", json!({"room": room, "action": "load", "media": y})).unwrap();
+        start_when_ready(&a, &room);
+        assert!(pb().lobby);
+        seat(&a, &own, &room, Ready::Ready);
+        // Started by hand while someone is still downloading; they don't hold it up.
+        call(&a, &own, "play", json!({"room": room, "action": "play"})).unwrap();
+        assert!(!pb().lobby && !pb().paused);
+        // Waiting can be cancelled, and it ends when the last unready person leaves.
+        call(&a, &own, "play", json!({"room": room, "action": "load", "media": x})).unwrap();
+        seat(&a, &own, &room, Ready::Ready);
+        a.live.lock().conns.remove(&m);
+        left_room(&a, &m, &room, true);
+        assert!(!pb().lobby);
+        let r: Room = serde_json::from_value(call(&a, &own, "room.get", json!({"room": room})).unwrap()).unwrap();
+        assert!(r.members.iter().find(|u| u.user.id == m).unwrap().lost.is_some(), "shown as having dropped");
+    }
+    #[test]
+    fn keeping_a_copy_needs_a_yes() {
+        let (a, own, m, room) = setup();
+        let (x, y) = (media(&a, &own, &room, 'a', 60.0), media(&a, &own, &room, 'b', 60.0));
+        call(&a, &own, "source.set", json!({"hash": "a".repeat(64), "on": true})).unwrap();
+        let get = |who: &str, id: &str, keep: Value| call(&a, who, "source.list", json!({"id": id, "keep": keep}));
+        let hold = |who: &str, id: &str| get(who, id, json!(true)).unwrap()["hold"].as_str().map(String::from);
+        // Watching is open; keeping isn't, not even for a version that doesn't say which it wants.
+        assert!(get(&m, &x, json!(false)).unwrap()["ticket"].is_string());
+        assert_eq!(hold(&m, &x).as_deref(), Some("asked"));
+        assert!(get(&m, &x, Value::Null).is_err());
+        assert!(hold(&own, &x).is_none(), "whoever runs the room needn't ask");
+        call(&a, &own, "dl.end", json!({"media": x, "done": true})).unwrap();
+        assert_eq!(call(&a, &m, "dl.ask", json!({"media": x, "how": "download"})).unwrap()["state"], "asked");
+        assert!(call(&a, &m, "dl.grant", json!({"media": x, "user": m, "state": "granted"})).is_err(), "not your own judge");
+        let asks = call(&a, &own, "dl.asks", json!({"room": room})).unwrap();
+        assert_eq!((asks.as_array().unwrap().len(), asks[0]["state"].as_str()), (1, Some("asked")));
+        let grant = |s: &str| call(&a, &own, "dl.grant", json!({"media": x, "user": m, "state": s})).unwrap();
+        grant("denied");
+        assert_eq!(hold(&m, &x).as_deref(), Some("denied"));
+        assert_eq!(call(&a, &m, "dl.ask", json!({"media": x, "how": "download"})).unwrap()["state"], "denied", "no pestering");
+        grant("granted");
+        let t = get(&m, &x, json!(true)).unwrap();
+        let t = auth::verify_ticket(&auth::public_key(&a.key), t["ticket"].as_str().unwrap(), now_ms()).unwrap();
+        assert!(t.keep && t.exp < now_ms() + 130_000);
+        grant("paused");
+        assert_eq!(hold(&m, &x).as_deref(), Some("paused"));
+        assert_eq!(call(&a, &m, "dl.ask", json!({"media": x, "how": "download"})).unwrap()["state"], "paused");
+        grant("granted");
+        // One download at a time, and the place is given back afterwards.
+        let set = |r: Value| {
+            a.db.lock().execute("UPDATE rooms SET rules=? WHERE id=?", params![r.to_string(), room]).unwrap();
+        };
+        set(json!({"approve": false, "max_downloads": 1}));
+        assert!(hold(&m, &x).is_none());
+        assert!(hold(&m, &x).is_none(), "the same download keeps its place");
+        assert_eq!(hold(&m, &y).as_deref(), Some("full"));
+        call(&a, &m, "dl.end", json!({"media": x, "done": true})).unwrap();
+        assert!(hold(&m, &y).is_none());
+        // Each way can be turned off, and copies can be kept from spreading.
+        set(json!({"stream": false}));
+        assert_eq!(get(&m, &x, json!(false)).unwrap()["hold"], "off");
+        set(json!({"download": false}));
+        assert_eq!(hold(&m, &x).as_deref(), Some("off"));
+        assert!(call(&a, &m, "dl.ask", json!({"media": x, "how": "download"})).is_err());
+        set(json!({"progressive": false}));
+        assert!(call(&a, &m, "dl.ask", json!({"media": y, "how": "progressive"})).is_err());
+        call(&a, &m, "source.set", json!({"hash": "a".repeat(64), "on": true})).unwrap();
+        assert_eq!(sources(&a.db.lock(), &x).unwrap().len(), 2);
+        set(json!({"share_copies": false}));
+        assert_eq!(sources(&a.db.lock(), &x).unwrap(), vec![own.clone()]);
+        // Nobody outside the room learns anything.
+        let r2 = call(&a, &own, "room.create", json!({"name": "S"})).unwrap()["id"].as_str().unwrap().to_string();
+        let code = call(&a, &own, "invite.create", json!({"room": r2})).unwrap()["code"].as_str().unwrap().to_string();
+        let out = reg(&a, "outsider", &code).unwrap();
+        for (k, v) in [
+            ("dl.ask", json!({"media": x, "how": "download"})),
+            ("dl.asks", json!({"room": room})),
+            ("dl.grant", json!({"media": x, "user": m, "state": "granted"})),
+            ("source.list", json!({"id": x, "keep": true})),
+            ("print.get", json!({"id": x})),
+            ("print.set", json!({"id": x, "data": "AAAA"})),
+        ] {
+            assert_eq!(call(&a, &out, k, v).unwrap_err().0, StatusCode::NOT_FOUND, "{k}");
+        }
+        assert!(call(&a, &m, "room.update", json!({})).is_err());
+    }
     #[test]
     fn playback_authority() {
         let (a, own, m, room) = setup();
+        a.db.lock().execute("UPDATE rooms SET rules=? WHERE id=?", [r#"{"wait_ready":false}"#, &room]).unwrap();
         let (x, y) = (media(&a, &own, &room, 'a', 60.0), media(&a, &own, &room, 'b', 60.0));
         let p = |v: Value| -> Playback {
             let mut q = json!({"room": room});

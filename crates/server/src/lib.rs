@@ -70,11 +70,25 @@ pub(crate) struct Seat {
     pub voice: bool,
     pub muted: bool,
     pub deafened: bool,
+    pub watch: Watching,
+    /// Has been ready for the current film. Only then can this person's buffering hold the room.
+    pub primed: bool,
+}
+/// A download as its owner last described it.
+#[derive(Clone)]
+pub(crate) struct Keeping {
+    pub seen: std::time::Instant,
+    pub done: f64,
+    pub speed: f64,
 }
 #[derive(Default)]
 pub(crate) struct Live {
     pub conns: HashMap<String, Vec<Conn>>,
     pub seats: HashMap<(String, String), Seat>,
+    /// People whose connection dropped, and when.
+    pub lost: HashMap<(String, String), i64>,
+    /// Downloads going on, by media and user.
+    pub keeping: HashMap<(String, String), Keeping>,
     pub relays: HashMap<String, (String, oneshot::Sender<Body>)>,
     pub next_conn: u64,
 }
@@ -169,17 +183,18 @@ async fn api(
 /// Downloader side of a relay: asks the source to push the requested range, then pipes it through.
 async fn relay_down(State(app): State<App>, P((media, source)): P<(String, String)>, h: HeaderMap) -> R<Response> {
     let user = app.user_of(&h)?;
-    let (hash, ticket) = rpc::ticket(&app, &user, &media)?;
+    let keep = h.get("x-afterlight-keep").and_then(|v| v.to_str().ok()).map(|v| v == "1");
+    let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1);
+    let (hash, ticket) = rpc::ticket(&app, &user, &media, keep)?.map_err(|h| ApiError(StatusCode::FORBIDDEN, h.note().into()))?;
     let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).unwrap_or("bytes=0-").to_string();
-    let owns: bool =
-        app.db.lock().query_row("SELECT count(*)>0 FROM sources WHERE hash=? AND user=?", [&hash, &source], |r| r.get(0))?;
+    let owns: bool = rpc::sources(&app.db.lock(), &media)?.contains(&source);
     if !owns || !app.online(&source) {
         return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "That source is offline.".into()));
     }
     let (tx, rx) = oneshot::channel();
     let id = auth::random_id();
     app.live.lock().relays.insert(id.clone(), (source.clone(), tx));
-    app.send(&source, &json!({"t":"relay","id":id,"ticket":ticket,"hash":hash,"range":range}));
+    app.send(&source, &json!({"t":"relay","id":id,"ticket":ticket,"hash":hash,"range":range,"need":need}));
     match tokio::time::timeout(Duration::from_secs(12), rx).await {
         Ok(Ok(body)) => Ok((StatusCode::PARTIAL_CONTENT, body).into_response()),
         _ => {

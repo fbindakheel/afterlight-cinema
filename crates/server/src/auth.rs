@@ -47,6 +47,9 @@ pub struct Ticket {
     pub hash: String,
     pub user: String,
     pub exp: i64,
+    /// Whether the bytes are for a copy that stays. Sources send these after anything being watched.
+    #[serde(default)]
+    pub keep: bool,
 }
 
 pub fn sign_ticket(k: &SigningKey, t: &Ticket) -> String {
@@ -90,7 +93,7 @@ mod tests {
     #[test]
     fn tickets() {
         let k = signing_key();
-        let t = sign_ticket(&k, &Ticket { hash: "h".into(), user: "u".into(), exp: 100 });
+        let t = sign_ticket(&k, &Ticket { hash: "h".into(), user: "u".into(), exp: 100, keep: false });
         assert!(verify_ticket(&public_key(&k), &t, 50).is_some());
         assert!(verify_ticket(&public_key(&k), &t, 101).is_none(), "expired");
         assert!(verify_ticket(&public_key(&signing_key()), &t, 50).is_none(), "wrong key");

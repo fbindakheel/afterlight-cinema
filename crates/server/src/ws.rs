@@ -40,6 +40,10 @@ enum In {
         room: String,
         state: Ready,
         progress: f64,
+        #[serde(default)]
+        watch: Watching,
+        /// Which film this is about. Older versions leave it out.
+        media: Option<String>,
     },
     Typing {
         room: String,
@@ -168,21 +172,30 @@ fn handle(app: &App, user: &str, id: u64, m: In, ip: SocketAddr) {
                 rpc::entered_room(app, user, &r);
             }
         }
-        In::Ready { room, state, progress } => {
+        In::Ready { room, state, progress, mut watch, media } => {
             if member(&room).is_none() {
                 return;
             }
-            let prev = {
+            // News about the previous film must not count for the one just chosen.
+            if media.is_some() && rpc::current(app, &room) != media {
+                return;
+            }
+            watch.stage.truncate(watch.stage.char_indices().nth(16).map_or(watch.stage.len(), |x| x.0));
+            let (prev, primed) = {
                 let mut l = app.live.lock();
                 let s = l.seats.entry((room.clone(), user.into())).or_default();
                 let p = s.ready;
                 s.ready = state;
                 s.progress = progress.clamp(0.0, 1.0);
-                p
+                s.watch = watch.clone();
+                s.primed |= state == Ready::Ready;
+                (p, s.primed)
             };
-            app.broadcast(&room, json!({"t":"ready","room":room,"user":user,"state":state,"progress":progress}));
+            app.broadcast(&room, json!({"t":"ready","room":room,"user":user,"state":state,"progress":progress,"watch":watch}));
             if prev != state {
-                rpc::hold(app, &room, user, state == Ready::Buffering);
+                // Someone still getting started never stops the others; someone who was watching does.
+                rpc::hold(app, &room, user, primed && state == Ready::Buffering);
+                rpc::start_when_ready(app, &room);
             }
         }
         In::Typing { room } => {

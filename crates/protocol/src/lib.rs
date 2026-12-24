@@ -55,6 +55,18 @@ pub enum Ready {
     Ready,
 }
 
+/// How someone gets the film. The clock everybody follows is the same for all four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../../../packages/shared-types/")]
+pub enum How {
+    Stream,
+    /// Watching a download while it arrives.
+    Progressive,
+    Download,
+    Local,
+}
+
 /// From `from` on (in the file's own time), a line at `t` belongs at `t * scale + offset`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../packages/shared-types/")]
@@ -78,6 +90,40 @@ wire! {
     pub struct Member {
         pub user: User, pub role: Role, pub ready: Ready, pub progress: f64,
         pub in_room: bool, pub in_voice: bool, pub muted: bool, pub deafened: bool,
+        #[serde(default)] pub watch: Watching,
+        /// When their connection dropped, until they return or leave on purpose.
+        #[serde(default)] #[ts(type = "number | null")] pub lost: Option<i64>,
+    }
+    /// What one person's computer is doing to get the current film on screen.
+    #[derive(Default, PartialEq)]
+    #[serde(default)]
+    pub struct Watching {
+        pub how: Option<How>,
+        /// choosing | asking | connecting | buffering | downloading | verifying | ready | failed, or empty from older versions
+        pub stage: String,
+        /// Bytes per second and seconds left, while downloading.
+        pub speed: f64, pub eta: Option<f64>,
+    }
+    /// What the people who run a room allow. Checked on the host.
+    #[derive(PartialEq)]
+    #[serde(default)]
+    pub struct Rules {
+        pub stream: bool, pub download: bool, pub progressive: bool, pub local: bool,
+        /// Keeping a copy needs a yes from someone who runs the room, or from whoever shared the file.
+        pub approve: bool,
+        /// Downloads in this room at the same time. 0 means no limit.
+        pub max_downloads: u32,
+        /// Whether people who downloaded a file may also send it on.
+        pub share_copies: bool,
+        pub wait_ready: bool,
+    }
+    /// Someone's request to keep a copy, as the people deciding see it.
+    pub struct Ask {
+        pub user: String, pub media: String,
+        /// asked | granted | denied | paused | done
+        pub state: String,
+        pub done: f64, pub speed: f64, pub active: bool,
+        #[ts(type = "number")] pub at: i64,
     }
     pub struct RoomSummary {
         pub id: String, pub name: String, pub description: String, pub artwork: Option<String>,
@@ -88,6 +134,7 @@ wire! {
         pub id: String, pub name: String, pub description: String, pub artwork: Option<String>,
         pub temporary: bool, pub has_password: bool, pub member_limit: u32,
         pub autoplay: bool, pub smart_pause: bool, pub pause_on_leave: bool, pub perms: Perms, pub my_role: Role,
+        #[serde(default)] pub rules: Rules,
         pub members: Vec<Member>, pub playback: Playback, pub queue: Vec<String>,
         #[ts(type = "number")] pub server_time: i64,
     }
@@ -140,6 +187,8 @@ wire! {
         pub host: Option<String>,
         /// People the room is waiting for under smart pause. Non-empty means playback is held.
         pub holding: Vec<String>,
+        /// Chosen but not started: it begins by itself once everyone in the room is ready.
+        #[serde(default)] pub lobby: bool,
     }
     pub struct Message {
         pub id: String, pub room: String, pub author: User, pub text: String,
@@ -223,9 +272,40 @@ impl Default for Perms {
     }
 }
 
+impl Default for Rules {
+    /// What rooms made before these rules existed keep doing.
+    fn default() -> Self {
+        Rules {
+            stream: true,
+            download: true,
+            progressive: true,
+            local: true,
+            approve: false,
+            max_downloads: 0,
+            share_copies: true,
+            wait_ready: true,
+        }
+    }
+}
+impl Rules {
+    pub fn for_new_rooms() -> Self {
+        Rules { approve: true, max_downloads: 3, ..Default::default() }
+    }
+}
+
 impl Default for Playback {
     fn default() -> Self {
-        Playback { media: None, position: 0.0, paused: true, speed: 1.0, at: 0, rev: 0, host: None, holding: vec![] }
+        Playback {
+            media: None,
+            position: 0.0,
+            paused: true,
+            speed: 1.0,
+            at: 0,
+            rev: 0,
+            host: None,
+            holding: vec![],
+            lobby: false,
+        }
     }
 }
 

@@ -3,5 +3,6 @@ import type { Member } from "./Member";
 import type { Perms } from "./Perms";
 import type { Playback } from "./Playback";
 import type { Role } from "./Role";
+import type { Rules } from "./Rules";
 
-export type Room = { id: string, name: string, description: string, artwork: string | null, temporary: boolean, has_password: boolean, member_limit: number, autoplay: boolean, smart_pause: boolean, pause_on_leave: boolean, perms: Perms, my_role: Role, members: Array<Member>, playback: Playback, queue: Array<string>, server_time: number, };
+export type Room = { id: string, name: string, description: string, artwork: string | null, temporary: boolean, has_password: boolean, member_limit: number, autoplay: boolean, smart_pause: boolean, pause_on_leave: boolean, perms: Perms, my_role: Role, rules: Rules, members: Array<Member>, playback: Playback, queue: Array<string>, server_time: number, };

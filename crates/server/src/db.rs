@@ -72,6 +72,13 @@ ALTER TABLE subs ADD COLUMN pieces TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE subs ADD COLUMN shift REAL NOT NULL DEFAULT 0;
 ALTER TABLE subs ADD COLUMN confidence INTEGER;
 "#,
+    r#"
+-- 0.4: ways to watch. Rooms that already exist keep letting everyone download without asking.
+ALTER TABLE rooms ADD COLUMN rules TEXT NOT NULL DEFAULT '{}';
+CREATE TABLE grants(media TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  state TEXT NOT NULL CHECK(state IN ('asked','granted','denied','paused','done')), by_user TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY(media,user));
+CREATE TABLE prints(hash TEXT PRIMARY KEY, data BLOB NOT NULL, at INTEGER NOT NULL);
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {

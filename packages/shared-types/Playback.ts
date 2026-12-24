@@ -7,4 +7,8 @@ export type Playback = { media: string | null, position: number, paused: boolean
 /**
  * People the room is waiting for under smart pause. Non-empty means playback is held.
  */
-holding: Array<string>, };
+holding: Array<string>, 
+/**
+ * Chosen but not started: it begins by itself once everyone in the room is ready.
+ */
+lobby: boolean, };

@@ -2,5 +2,10 @@
 import type { Ready } from "./Ready";
 import type { Role } from "./Role";
 import type { User } from "./User";
+import type { Watching } from "./Watching";
 
-export type Member = { user: User, role: Role, ready: Ready, progress: number, in_room: boolean, in_voice: boolean, muted: boolean, deafened: boolean, };
+export type Member = { user: User, role: Role, ready: Ready, progress: number, in_room: boolean, in_voice: boolean, muted: boolean, deafened: boolean, watch: Watching, 
+/**
+ * When their connection dropped, until they return or leave on purpose.
+ */
+lost: number | null, };
