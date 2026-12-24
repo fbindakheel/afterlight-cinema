@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0-beta, unreleased
+**Starting together**
+- Fixed: a friend could still see the countdown while the film was already running for others. The number on screen was worked out from each PC's own clock, which may be seconds wrong, while the film followed the host's. Everyone, the host included, now waits on the first frame and sees the same countdown by the room's clock.
+- *Start now* counts down for everyone who is ready. Whoever isn't joins the running film.
+- If someone stops being ready during the countdown, it stops and starts again when they are back. Pausing, seeking or changing the speed can no longer set the film off early.
+- Commands are scheduled further ahead when a friend is far away.
+
 ## 0.4.0-beta, 24 December 2026
 **Four ways to watch**
 - Stream now, download and watch, download while watching, or use an existing local file. Mixed in one room, and changeable while watching.

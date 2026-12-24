@@ -1,6 +1,6 @@
 use crate::{ApiError, App, Keeping, R, Seat, auth};
 use afterlight_protocol::*;
-use afterlight_sync::{expected, halted, rebase};
+use afterlight_sync::{counting, expected, halted, rebase};
 use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::STANDARD as B64S};
 use rusqlite::{Connection, OptionalExtension, params, types::ToSql};
@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 
 /// Commands take effect slightly in the future so every client starts on the same instant.
 const LEAD: i64 = 450;
-const COUNTDOWN: i64 = 8000;
+/// Counted down on everyone's screen before a start together.
+const COUNTDOWN: i64 = 5000;
+/// The same between two episodes, long enough to read what comes next.
+const NEXT: i64 = 8000;
 
 pub(crate) fn de<T: DeserializeOwned>(v: Value) -> R<T> {
     serde_json::from_value(v).map_err(|e| ApiError::bad(format!("Invalid request: {e}")))
@@ -218,9 +221,13 @@ pub fn left_room(app: &App, user: &str, room: &str, dropped: bool) {
     let ev = (|| -> R<Option<Value>> {
         let c = app.db.lock();
         let mut p = playback(&c, room)?;
-        let before = (p.host.clone(), p.holding.len(), p.paused);
+        let before = (p.host.clone(), p.holding.len(), p.paused, p.starters.len());
+        // Whoever is left starts together as planned; there is nobody to wait for any more.
+        if counting(&p, steady_ms()) && p.starters.len() > 1 {
+            p.starters.retain(|u| u != user);
+        }
         if p.holding.iter().any(|u| u == user) {
-            release(&mut p, user);
+            release(&mut p, user, lead(app, room));
         }
         if p.host.as_deref() == Some(user) {
             // Longest-standing, highest-ranked person still in the room takes over.
@@ -238,10 +245,10 @@ pub fn left_room(app: &App, user: &str, room: &str, dropped: bool) {
         }
         let pol: bool = c.query_row("SELECT pause_on_leave FROM rooms WHERE id=?", [room], |r| r.get(0))?;
         if !p.paused && (others.is_empty() || (dropped && pol)) {
-            rebase(&mut p, now_ms());
+            rebase(&mut p, steady_ms());
             p.paused = true;
         }
-        if before == (p.host.clone(), p.holding.len(), p.paused) {
+        if before == (p.host.clone(), p.holding.len(), p.paused, p.starters.len()) {
             return Ok(None);
         }
         put_playback(app, &c, room, &mut p).map(Some)
@@ -253,17 +260,43 @@ pub fn left_room(app: &App, user: &str, room: &str, dropped: bool) {
     app.changed(room, "members");
     start_when_ready(app, room);
 }
-fn release(p: &mut Playback, user: &str) {
+fn release(p: &mut Playback, user: &str, lead: i64) {
     p.holding.retain(|u| u != user);
     if p.holding.is_empty() {
-        p.at = now_ms() + LEAD;
+        p.at = steady_ms() + lead;
     }
+}
+/// How far ahead a command has to be scheduled so that it reaches the most distant person in time.
+fn lead(app: &App, room: &str) -> i64 {
+    let l = app.live.lock();
+    let far = l.conns.values().flatten().filter(|c| c.room.as_deref() == Some(room)).filter_map(|c| c.net.as_ref());
+    let worst = far.filter_map(|n| Some(n.rtt? / 2.0 + n.jitter.unwrap_or(0.0) * 2.0)).fold(0.0, f64::max);
+    LEAD.max(worst.min(1700.0) as i64 + 300)
+}
+/// Someone who was going to start with the others no longer can. The countdown stops and the room waits
+/// again, unless it was started by hand: then the others go on and this person joins them later.
+/// Returns whether that changed anything.
+fn drop_out(p: &mut Playback, user: &str) -> bool {
+    if !counting(p, steady_ms()) || !p.starters.iter().any(|u| u == user) {
+        return false;
+    }
+    p.starters.retain(|u| u != user);
+    if !p.by_hand || p.starters.is_empty() {
+        p.starters.clear();
+        (p.lobby, p.paused, p.by_hand) = (true, true, false);
+        p.at = 0;
+    }
+    true
 }
 /// Smart pause: a buffering participant holds the room until they recover.
 pub fn hold(app: &App, room: &str, user: &str, buffering: bool) {
     let ev = (|| -> R<Option<Value>> {
+        let lead = lead(app, room);
         let c = app.db.lock();
         let mut p = playback(&c, room)?;
+        if buffering && counting(&p, steady_ms()) {
+            return Ok(None); // `fell_behind` deals with a start that is still ahead
+        }
         let has = p.holding.iter().any(|u| u == user);
         if buffering == has {
             return Ok(None);
@@ -273,12 +306,24 @@ pub fn hold(app: &App, room: &str, user: &str, buffering: bool) {
             if !on || p.paused || p.media.is_none() {
                 return Ok(None);
             }
-            rebase(&mut p, now_ms());
+            rebase(&mut p, steady_ms());
             p.holding.push(user.into());
         } else {
-            release(&mut p, user);
+            release(&mut p, user, lead);
         }
         put_playback(app, &c, room, &mut p).map(Some)
+    })();
+    if let Ok(Some(e)) = ev {
+        app.broadcast(room, e);
+    }
+}
+
+/// Someone who had been ready isn't any more. That matters only while a countdown runs.
+pub fn fell_behind(app: &App, room: &str, user: &str) {
+    let ev = (|| -> R<Option<Value>> {
+        let c = app.db.lock();
+        let mut p = playback(&c, room)?;
+        if drop_out(&mut p, user) { put_playback(app, &c, room, &mut p).map(Some) } else { Ok(None) }
     })();
     if let Ok(Some(e)) = ev {
         app.broadcast(room, e);
@@ -311,13 +356,8 @@ fn rules(c: &Connection, room: &str) -> R<Rules> {
 }
 /// A film that waits for everyone starts here, the moment the last person is ready.
 pub fn start_when_ready(app: &App, room: &str) {
-    let here = in_room(app, room, "");
-    let ready = {
-        let l = app.live.lock();
-        !here.is_empty()
-            && here.iter().all(|u| l.seats.get(&(room.to_string(), u.clone())).is_some_and(|s| s.ready == Ready::Ready))
-    };
-    if !ready {
+    let here = ready_now(app, room);
+    if here.is_empty() || here.len() != in_room(app, room, "").len() {
         return;
     }
     let ev = (|| -> R<Option<Value>> {
@@ -326,19 +366,29 @@ pub fn start_when_ready(app: &App, room: &str) {
         if !p.lobby || p.media.is_none() {
             return Ok(None);
         }
-        begin(&mut p, here.len());
+        begin(&mut p, here, lead(app, room), false);
         put_playback(app, &c, room, &mut p).map(Some)
     })();
     if let Ok(Some(e)) = ev {
         app.broadcast(room, e);
     }
 }
-/// A short countdown when there is someone to count down with.
-fn begin(p: &mut Playback, people: usize) {
-    p.at = (now_ms() + if people > 1 { 3000 } else { LEAD }).max(p.at);
-    p.lobby = false;
-    p.paused = false;
+/// Sets the one moment at which everyone in `starters` begins, with a countdown when there is someone to
+/// count down with. Until then every player, the host's included, waits on the first frame.
+fn begin(p: &mut Playback, mut starters: Vec<String>, lead: i64, by_hand: bool) {
+    starters.sort();
+    let wait = if starters.len() > 1 { COUNTDOWN.max(lead) } else { lead };
+    p.at = (steady_ms() + wait).max(p.at);
+    (p.lobby, p.paused, p.by_hand) = (false, false, by_hand);
+    p.starters = starters;
     p.holding.clear();
+}
+/// People in the room whose player has the film open and buffered.
+fn ready_now(app: &App, room: &str) -> Vec<String> {
+    let mut v = in_room(app, room, "");
+    let l = app.live.lock();
+    v.retain(|u| l.seats.get(&(room.to_string(), u.clone())).is_some_and(|s| s.ready == Ready::Ready));
+    v
 }
 
 /// Why a file isn't being handed out right now.
@@ -585,6 +635,8 @@ fn load(app: &App, room: &str, p: &mut Playback, media: String, host: &str, at: 
         host: Some(stay),
         holding: vec![],
         lobby: wait,
+        starters: if wait { vec![] } else { in_room(app, room, "") },
+        by_hand: !wait,
     };
 }
 
@@ -790,7 +842,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 (perms(&c, &a.room)?, playback(&c, &a.room)?, queue(&c, &a.room)?, rules(&c, &a.room)?);
             js(c.query_row("SELECT name,description,artwork,temporary,pass IS NOT NULL,member_limit,autoplay,smart_pause,pause_on_leave FROM rooms WHERE id=?", [&a.room], |r| Ok(Room {
                 id: a.room.clone(), name: r.get(0)?, description: r.get(1)?, artwork: r.get(2)?, temporary: r.get(3)?, has_password: r.get(4)?, member_limit: r.get(5)?, autoplay: r.get(6)?, smart_pause: r.get(7)?, pause_on_leave: r.get(8)?,
-                perms, my_role, rules, members, playback, queue, server_time: now_ms() }))?)
+                perms, my_role, rules, members, playback, queue, server_time: steady_ms() }))?)
         }
         "room.update" => {
             #[derive(Deserialize)]
@@ -1613,7 +1665,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 if a.expect_rev.is_some_and(|r| r != p.rev) {
                     return js(p);
                 }
-                let (now, wait) = (now_ms(), rules(&c, &a.room)?.wait_ready);
+                let (now, wait, lead) = (steady_ms(), rules(&c, &a.room)?.wait_ready, lead(app, &a.room));
                 match a.action.as_str() {
                     "load" => {
                         need(|p| p.play, "start playback")?;
@@ -1622,7 +1674,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                             return Err(ApiError::hidden());
                         }
                         let title: String = c.query_row("SELECT title FROM media WHERE id=?", [&m], |r| r.get(0))?;
-                        load(app, &a.room, &mut p, m, me, now + if wait { 0 } else { 2500 }, wait);
+                        load(app, &a.room, &mut p, m, me, now + if wait { 0 } else { COUNTDOWN }, wait);
                         p.position = a.position.unwrap_or(0.0).max(0.0);
                         activity(&c, &a.room, me, &format!("started {title}"))?;
                     }
@@ -1634,10 +1686,15 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         if p.lobby {
                             // Started by hand: whoever isn't ready joins at the right place when they are.
                             p.at = now;
-                            begin(&mut p, in_room(app, &a.room, "").len());
+                            begin(&mut p, ready_now(app, &a.room), lead, true);
+                        } else if p.paused && !p.starters.is_empty() {
+                            // The countdown was stopped; it runs again from the top.
+                            p.at = now;
+                            let hand = p.by_hand;
+                            begin(&mut p, ready_now(app, &a.room), lead, hand);
                         } else if p.paused {
                             p.paused = false;
-                            p.at = now + LEAD;
+                            p.at = now + lead;
                         }
                         p.holding.clear();
                     }
@@ -1645,6 +1702,10 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         need(|p| p.pause, "pause")?;
                         p.lobby = false;
                         if !p.paused {
+                            // Remembered only while it hasn't begun, so that Play counts down again.
+                            if !counting(&p, now) {
+                                p.starters.clear();
+                            }
                             rebase(&mut p, now);
                             if let Some(x) = a.position
                                 && (x - p.position).abs() < 1.0
@@ -1659,8 +1720,14 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         need(|p| p.seek, "seek")?;
                         let x = a.position.filter(|x| x.is_finite()).ok_or_else(|| ApiError::bad("Missing position."))?;
                         p.position = x.max(0.0);
+                        p.at = if p.paused {
+                            now
+                        } else if counting(&p, now) {
+                            p.at.max(now + lead)
+                        } else {
+                            now + lead
+                        };
                         p.holding.clear();
-                        p.at = now + if p.paused { 0 } else { LEAD };
                     }
                     "speed" => {
                         need(|p| p.play, "change speed")?;
@@ -1707,11 +1774,11 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                                 m,
                                 me,
                                 now + if ended {
-                                    COUNTDOWN
+                                    NEXT
                                 } else if wait {
                                     0
                                 } else {
-                                    2500
+                                    COUNTDOWN
                                 },
                                 wait,
                             );
@@ -2269,6 +2336,82 @@ mod tests {
         assert!(!pb().lobby);
         let r: Room = serde_json::from_value(call(&a, &own, "room.get", json!({"room": room})).unwrap()).unwrap();
         assert!(r.members.iter().find(|u| u.user.id == m).unwrap().lost.is_some(), "shown as having dropped");
+    }
+    /// One start for everyone: nobody begins early, whatever happens during the countdown.
+    #[test]
+    fn a_countdown_holds_everyone_until_the_same_moment() {
+        let (a, own, m, room) = setup();
+        let x = media(&a, &own, &room, 'a', 60.0);
+        let pb = || playback(&a.db.lock(), &room).unwrap();
+        let play = |v: Value| {
+            let mut q = json!({"room": room});
+            v.as_object().unwrap().iter().for_each(|(k, x)| q[k] = x.clone());
+            call(&a, &own, "play", q).unwrap();
+        };
+        let lost = |who: &str| {
+            seat(&a, who, &room, Ready::Buffering);
+            fell_behind(&a, &room, who);
+            hold(&a, &room, who, true);
+        };
+        let both = || {
+            play(json!({"action": "load", "media": x, "position": 12.0}));
+            seat(&a, &own, &room, Ready::Ready);
+            seat(&a, &m, &room, Ready::Ready);
+        };
+        sit(&a, &own, &room);
+        sit(&a, &m, &room);
+        both();
+        let p = pb();
+        let mut all = vec![own.clone(), m.clone()];
+        all.sort();
+        assert_eq!((p.starters.clone(), p.position), (all, 12.0));
+        assert!((4500..=5100).contains(&(p.at - steady_ms())));
+        // Pressing play again, or changing the speed, neither restarts nor shortens it.
+        play(json!({"action": "play"}));
+        play(json!({"action": "speed", "speed": 1.25}));
+        assert_eq!((pb().at, pb().position), (p.at, 12.0));
+        play(json!({"action": "seek", "position": 20.0}));
+        assert_eq!((pb().at, pb().position), (p.at, 20.0));
+        // Stopped by hand it stays stopped; play counts down again from the top.
+        play(json!({"action": "pause"}));
+        seat(&a, &m, &room, Ready::Ready);
+        assert!(pb().paused && !pb().lobby);
+        play(json!({"action": "play"}));
+        assert!(pb().at - steady_ms() > 4500 && pb().starters.len() == 2 && pb().position == 20.0);
+        // Someone falls behind: back to waiting, and a new countdown for all once they recover.
+        lost(&m);
+        assert!(pb().lobby && pb().paused && pb().starters.is_empty() && pb().holding.is_empty());
+        seat(&a, &m, &room, Ready::Ready);
+        assert!(!pb().lobby && pb().at - steady_ms() > 4500 && pb().starters.len() == 2);
+        // Started by hand: only those who are ready count down, and one of them dropping out doesn't stop it.
+        play(json!({"action": "load", "media": x}));
+        seat(&a, &own, &room, Ready::Ready);
+        play(json!({"action": "play"}));
+        assert_eq!(pb().starters, vec![own.clone()], "whoever isn't ready joins later");
+        both();
+        play(json!({"action": "pause"}));
+        play(json!({"action": "load", "media": x}));
+        for s in a.live.lock().seats.values_mut() {
+            (s.ready, s.primed) = (Ready::Ready, true);
+        }
+        play(json!({"action": "play"}));
+        let p = pb();
+        assert_eq!(p.starters.len(), 2);
+        lost(&m);
+        assert_eq!((pb().at, pb().starters, pb().lobby, pb().paused), (p.at, vec![own.clone()], false, false));
+        // Once it has begun, a late arrival or a departure moves nothing for the others.
+        a.db.lock()
+            .execute("UPDATE rooms SET playback=json_set(playback,'$.at',?) WHERE id=?", params![steady_ms() - 5000, room])
+            .unwrap();
+        let at = pb().at;
+        entered_room(&a, &m, &room);
+        seat(&a, &m, &room, Ready::Ready);
+        assert_eq!((pb().at, pb().paused), (at, false));
+        // A distant friend gets the command in time too.
+        a.live.lock().conns.get_mut(&m).unwrap()[0].net =
+            Some(Net { rtt: Some(1200.0), jitter: Some(100.0), ..Default::default() });
+        play(json!({"action": "seek", "position": 30.0}));
+        assert!(pb().at - steady_ms() > 1000);
     }
     #[test]
     fn keeping_a_copy_needs_a_yes() {

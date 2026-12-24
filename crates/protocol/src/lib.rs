@@ -11,6 +11,14 @@ pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// The same clock, but it never jumps: a PC correcting its time in the middle of a film moves nothing.
+/// Everything about *when* the room plays uses this one.
+pub fn steady_ms() -> i64 {
+    static START: std::sync::OnceLock<(std::time::Instant, i64)> = std::sync::OnceLock::new();
+    let (t, wall) = START.get_or_init(|| (std::time::Instant::now(), now_ms()));
+    wall + t.elapsed().as_millis() as i64
+}
+
 macro_rules! wire { ($($i:item)*) => { $(
     #[derive(Debug, Clone, Serialize, Deserialize, TS)]
     #[ts(export, export_to = "../../../packages/shared-types/")]
@@ -204,6 +212,10 @@ wire! {
         pub holding: Vec<String>,
         /// Chosen but not started: it begins by itself once everyone in the room is ready.
         #[serde(default)] pub lobby: bool,
+        /// Who starts together at `at`, after a countdown they all see. Everyone else joins when they can.
+        #[serde(default)] pub starters: Vec<String>,
+        /// Somebody pressed Start now, so people who aren't ready no longer hold it up.
+        #[serde(default)] pub by_hand: bool,
     }
     pub struct Message {
         pub id: String, pub room: String, pub author: User, pub text: String,
@@ -320,6 +332,8 @@ impl Default for Playback {
             host: None,
             holding: vec![],
             lobby: false,
+            starters: vec![],
+            by_hand: false,
         }
     }
 }

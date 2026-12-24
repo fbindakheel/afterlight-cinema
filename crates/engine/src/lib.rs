@@ -51,6 +51,8 @@ pub struct Engine {
     pub transfers: Transfers,
     pub play: session::Playing,
     pub mpv_options: Vec<(String, String)>,
+    /// Makes this PC's clock wrong by so many milliseconds. Only tests set it.
+    pub skew: std::sync::atomic::AtomicI64,
     ev: broadcast::Sender<Value>,
     link: Mutex<Option<Current>>,
     host: tokio::sync::Mutex<Option<afterlight_server::Running>>,
@@ -137,6 +139,7 @@ impl Engine {
             store,
             dirs,
             mpv_options,
+            skew: 0.into(),
             transfers: Default::default(),
             play: Default::default(),
             ev: broadcast::channel(1024).0,

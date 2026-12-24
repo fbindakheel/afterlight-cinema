@@ -30,6 +30,8 @@ export interface WatchState {
 export interface PlayerTick {
   media: string | null; position?: number | null; duration?: number | null; paused?: boolean; ready?: boolean; buffering?: boolean; cached?: number | null; drift?: number;
   detached?: boolean; error?: string | null; volume?: number; muted?: boolean; speed?: number; hwdec?: string | null; stream?: number | null; at?: number;
+  /** Milliseconds until everyone starts together, by the room's clock; null when no start is ahead. */
+  starts_in?: number | null; rev?: number;
 }
 export interface SubJob { media: string; title: string; stage: string; progress: number | null; eta: number | null; model?: string; language?: string; device?: string | null; error?: string | null; note?: string; tracks: { lang: string; origin: string }[]; report?: { issues: string[]; flagged: number } }
 

@@ -862,8 +862,13 @@ impl Engine {
         if s.loaded.is_none() || !s.opened {
             return;
         }
+        // By the room's clock. The interface must not work this out from the PC's own, which may be wrong.
+        let starts_in = (!s.solo && !s.detached && !halted(&s.playback) && !s.playback.starters.is_empty())
+            .then(|| self.link().ok().map(|l| s.playback.at as f64 - l.server_now()))
+            .flatten()
+            .filter(|ms| *ms > 0.0);
         let v = self.play.volume.lock();
-        self.emit(json!({"t":"player","media":s.loaded,"position":p.num("time-pos").map(|x| x - s.shift),"duration":p.num("duration").map(|x| x - s.shift),"paused":p.flag("pause"),"ready":s.ready,"buffering":!s.ready || p.flag("paused-for-cache"),
+        self.emit(json!({"t":"player","starts_in":starts_in,"rev":s.playback.rev,"media":s.loaded,"position":p.num("time-pos").map(|x| x - s.shift),"duration":p.num("duration").map(|x| x - s.shift),"paused":p.flag("pause"),"ready":s.ready,"buffering":!s.ready || p.flag("paused-for-cache"),
             "cached":p.num("demuxer-cache-time").map(|x| x - s.shift),"drift":s.drift,"detached":s.detached,"error":s.error,"volume":v.0,"muted":v.2,"speed":s.playback.speed,"hwdec":p.get("hwdec-current"),
             "stream": s.media.as_ref().and_then(|m| self.transfers.map.lock().get(&m.hash).map(|t| t.progress())), "at": now_ms()}));
     }

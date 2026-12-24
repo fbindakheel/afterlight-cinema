@@ -60,10 +60,15 @@ pub fn expected(p: &Playback, server_now: f64) -> f64 {
     p.position + ((server_now - p.at as f64).max(0.0) / 1000.0) * p.speed
 }
 
-/// Moves the anchor to `now` without changing the logical position.
+/// Moves the anchor to `now` without changing the logical position. A start that is still ahead keeps
+/// its moment: nothing that happens during a countdown may set the film off early.
 pub fn rebase(p: &mut Playback, now: i64) {
     p.position = expected(p, now as f64);
-    p.at = now;
+    p.at = if counting(p, now) { p.at } else { now };
+}
+/// People are counting down to a start together.
+pub fn counting(p: &Playback, now: i64) -> bool {
+    !halted(p) && p.media.is_some() && p.at > now
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -120,6 +125,9 @@ mod tests {
         assert_eq!((p.position, p.at), (13.0, 3000));
         p.holding.push("u".into());
         assert_eq!(expected(&p, 99999.0), 13.0, "held rooms do not advance");
+        let mut p = Playback { media: Some("m".into()), ..playing(10.0, 5000) };
+        rebase(&mut p, 1000);
+        assert_eq!((p.position, p.at), (10.0, 5000), "a scheduled start keeps its moment");
     }
 
     #[test]
