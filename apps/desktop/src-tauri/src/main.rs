@@ -16,10 +16,12 @@ async fn rpc(engine: State<'_, Eng>, method: String, params: Value) -> Result<Va
 /// Opens one of the few pages the app links to, in the default browser. Anything else is refused.
 #[tauri::command]
 fn open_link(url: String) -> Result<(), String> {
-    const OK: [&str; 7] = [
+    const OK: [&str; 9] = [
         "https://github.com/Alhariri-1",
         "https://www.themoviedb.org/",
         "https://kitsu.app/",
+        "https://www.opensubtitles.com/",
+        "https://subdl.com/",
         "https://ollama.com/",
         "https://github.com/fbindakheel/afterlight-cinema",
         "https://tailscale.com/",

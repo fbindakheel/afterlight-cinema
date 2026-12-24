@@ -12,7 +12,7 @@ Rust engine and server, Tauri 2 shell, React and TypeScript interface, libmpv fo
 |---|---|
 | `apps/desktop/src` | Interface. Pages in `features/`, shared parts in `components/`, engine calls in `lib/bridge.ts` |
 | `apps/desktop/src-tauri` | Thin Windows shell: IPC, the window, the video surface |
-| `crates/engine` | Everything on a user's PC. `lib.rs` dispatches calls; `session` playback, `transfer` streaming and downloads, `quality` smaller versions, `paths` and `net` connections, `check` own-copy comparison, `subgen`, `ollama`, `subs`, `timing`, `subshare` subtitles |
+| `crates/engine` | Everything on a user's PC. `lib.rs` dispatches calls; `session` playback, `transfer` streaming and downloads, `quality` smaller versions, `paths` and `net` connections, `check` own-copy comparison, `subgen`, `ollama`, `subs`, `timing`, `subshare`, `find` subtitles |
 | `crates/server` | The host: accounts, rooms, permissions, chat, ratings. Calls in `rpc.rs`, migrations in `db.rs` |
 | `crates/protocol` | Types sent over the network. `cargo test` regenerates `packages/shared-types`; never edit those by hand |
 | `crates/synchronization` | Pure timing maths, no I/O |
@@ -52,6 +52,7 @@ Then the interface tests for what you touched. They need Linux with Google Chrom
 | Smaller versions, hosting page | `node tests/ui/quality.mjs /tmp/shots` |
 | Updates | `node tests/ui/update.mjs /tmp/shots` |
 | Ratings | `node tests/ui/ratings.mjs /tmp/media /tmp/shots` |
+| Subtitles found online | `node tests/ui/find.mjs /tmp/media /tmp/shots` |
 | Subtitles | `node tests/ui/subtitles.mjs` (its film: see `CONTRIBUTING.md`) |
 | Translation | `node tests/ui/translator.mjs /tmp/shots`; with real models, `tests/translate_film.mjs` |
 

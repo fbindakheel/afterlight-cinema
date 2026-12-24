@@ -70,6 +70,11 @@ async fn main() -> anyhow::Result<()> {
         *e.updates.key.lock() = std::env::var("AFTERLIGHT_TEST_KEY").ok();
         e.updates_begin(afterlight_engine::update::Kind::Setup, Box::new(|_, _, _| Ok(())));
     }
+    if let Ok(from) = std::env::var("AFTERLIGHT_TEST_FIND") {
+        *e.finder.open.lock() = format!("{from}/open");
+        *e.finder.subdl.lock() = format!("{from}/subdl");
+        *e.finder.subdl_files.lock() = format!("{from}/files");
+    }
     let ev =
         get(|State((e, _)): State<S>| async move {
             Sse::new(tokio_stream::wrappers::BroadcastStream::new(e.subscribe()).filter_map(|x| async {

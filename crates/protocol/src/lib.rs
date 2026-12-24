@@ -163,6 +163,7 @@ wire! {
         pub members: Vec<Member>, pub playback: Playback, pub queue: Vec<String>,
         #[ts(type = "number")] pub server_time: i64,
     }
+    #[derive(Default)]
     pub struct Media {
         pub id: String, pub room: String, pub hash: String,
         #[ts(type = "number")] pub size: u64,

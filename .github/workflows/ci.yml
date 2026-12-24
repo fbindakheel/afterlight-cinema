@@ -40,6 +40,8 @@ jobs:
         run: node tests/ui/quality.mjs shots
       - name: Updates found, refused when altered, and postponed
         run: node tests/ui/update.mjs shots
+      - name: Finding subtitles online, seen before they are added
+        run: node tests/ui/find.mjs /tmp/media shots
       - name: The translator working, running away, out of memory and closed
         run: node tests/ui/translator.mjs shots
       - name: Ratings, by three people in a real browser

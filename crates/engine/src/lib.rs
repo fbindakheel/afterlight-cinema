@@ -1,6 +1,7 @@
 //! The Afterlight desktop engine. The Tauri shell and the test bridge are thin layers over
 //! [`Engine::dispatch`] (requests) and [`Engine::subscribe`] (events).
 pub mod check;
+pub mod find;
 pub mod media;
 pub mod net;
 pub mod ollama;
@@ -56,6 +57,7 @@ pub struct Engine {
     pub quality: quality::Encoders,
     pub(crate) usage: usage::Usage,
     pub updates: update::Updates,
+    pub finder: find::Finder,
     #[allow(clippy::type_complexity)]
     pub(crate) offers: Mutex<HashMap<String, (std::time::Instant, Vec<quality::Rung>, bool)>>,
     pub play: session::Playing,
@@ -156,6 +158,7 @@ impl Engine {
             quality: Default::default(),
             usage: Default::default(),
             updates: Default::default(),
+            finder: Default::default(),
             offers: Default::default(),
             play: Default::default(),
             ev: broadcast::channel(1024).0,
@@ -1104,6 +1107,7 @@ impl Engine {
                 }
                 self.link()?.call("sub.put", json!({"media": a.media, "lang": a.lang, "format": "srt", "origin": "edited", "detail": a.detail, "flagged": 0, "cues": c.len(), "body": subs::to_srt(&c)})).await
             }
+            m if m.starts_with("subs.find") => self.find_call(m, v).await,
             m if m.starts_with("subs.local")
                 || m.starts_with("subs.sync")
                 || matches!(m, "subs.import" | "subs.time" | "subs.share" | "subs.peek") =>

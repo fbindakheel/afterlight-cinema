@@ -111,7 +111,8 @@ Afterlight measures your connection to the film and compares it with what that f
 |---|---|
 | Subtitles inside the film, or a file beside it | Nothing. They're found when you share it |
 | A subtitle file | Drop it onto the film. SRT, ASS, SSA and VTT, in modern or older encodings |
-| Nothing | *Settings*, *Subtitles*: install a speech model and a translator |
+| Nothing, but others may have made some | *Subtitles*, *Find online*. Needs a free key from OpenSubtitles or SubDL, once |
+| Nothing at all | *Settings*, *Subtitles*: install a speech model and a translator |
 
 **Matching.** Afterlight listens to the film on your PC and lines the subtitles up with the speech. It handles a constant delay, another frame rate, slow drift, a longer intro and a missing scene. When it isn't sure it says so and changes nothing. Your file is never altered, and every change can be undone.
 

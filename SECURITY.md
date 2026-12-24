@@ -26,6 +26,7 @@ Please **don't open a public issue**. Use [Report a vulnerability](https://githu
 | Script injection | React escaping, strict CSP, raster-only images, bound SQL parameters | yes |
 | Private ratings and reviews | Decided in SQL on the host, for every list, count and statistic | yes, three people |
 | Hostile subtitle files | 8 MB limit, parsed as text, shown escaped, 40 tracks per film, rate limits; file paths are never sent | yes |
+| Subtitles found online | Only when you search. Sent: title, year, episode, languages, and a checksum of the file to OpenSubtitles. Your key stays in Credential Manager. Only listed results can be fetched, 8 MB at most, archives are read in memory and their file names ignored | yes, against stand-ins |
 | Catalog key | Only on the host, in Credential Manager, never in answers or logs | yes |
 | Links to web pages | The app opens only addresses on a short list | yes |
 | Auto-running downloads | The app can only select a file in Explorer | by design |

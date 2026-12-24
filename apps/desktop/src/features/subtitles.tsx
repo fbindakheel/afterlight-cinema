@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { AudioLines, Captions, ChevronLeft, Clock3, EllipsisVertical, FileUp, Lock, RotateCcw, Type, Undo2, Users } from "lucide-react";
+import { AudioLines, Captions, ChevronLeft, Clock3, EllipsisVertical, FileUp, Lock, RotateCcw, Search, Type, Undo2, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { api, pickFiles, rpc } from "../lib/bridge";
@@ -7,6 +7,7 @@ import { act, playerSet, toast, useApp, useMe, useTracks, type Prefs } from "../
 import { bestSub, can, fullTitle, langName, originName } from "../lib/format";
 import { Avatar, Bar, Button, Dialog, Field, Input, Menu, Pick, Switch, cx, type Item } from "../components/ui";
 import { SubStyleControls } from "./player";
+import { useFind } from "./find";
 import type { Media, Room, SubMeta } from "../lib/types";
 
 export interface SyncJob { id: string; media: string; stage: "queued" | "listening" | "matching" | "done" | "unsure" | "failed"; progress: number; confidence?: number; moved?: number; error?: string; pieces?: SubMeta["pieces"] }
@@ -16,7 +17,7 @@ export const useSyncs = () => useQuery({ queryKey: ["subsync"], queryFn: async (
 /** Tracks kept on this PC only, for one video. */
 export const useLocalSubs = (hash: string | undefined) => useQuery({ queryKey: ["subs.local", hash], enabled: !!hash, queryFn: () => rpc<SubMeta[]>("subs.local", { hash }) });
 /** A subtitle file waiting for its questions to be answered. */
-export const useImport = create<{ room: string; media: string; path: string } | { path: null }>(() => ({ path: null }));
+export const useImport = create<{ room: string; media: string; path: string; lang?: string } | { path: null }>(() => ({ path: null }));
 export const subFile = /\.(srt|ass|ssa|vtt)$/i;
 export const importFor = async (room: string, media: string) => { const p = await pickFiles({ subtitles: true }); if (p[0]) useImport.setState({ room, media, path: p[0] }, true); };
 
@@ -97,15 +98,15 @@ export function SubtitlePanel({ m, room, subs }: { m: Media; room: Room; subs: R
   if (view) return <div className="pop"><button onClick={() => setView("")} className="mb-4 flex items-center gap-1 text-sm text-soft hover:text-ink"><ChevronLeft size={15} />Subtitles</button>{view === "look" ? <SubStyleControls /> : subs.active ? <Timing key={subs.active.id} m={m} room={room} t={subs.active} nudge={subs.nudge} /> : <p className="text-sm text-soft">Choose a track first.</p>}</div>;
   return <div className="text-sm"><div className="mb-3.5 flex items-center gap-3"><h2 className="flex-1 text-base font-medium">Subtitles</h2><span className="text-xs text-soft">{off ? "Off" : "On"}</span><Switch label="Subtitles" on={!off} set={(on) => setPrefs(on ? { subs: p.subsLast } : { subs: "off", subsLast: p.subs === "off" ? p.subsLast : p.subs })} /></div>
     <div role="group" aria-label="Quick choice" className="mb-3 grid grid-cols-3 gap-1 rounded-md bg-white/6 p-1">{quick.map(([k, l, ok]) => <button key={k} disabled={!ok} aria-pressed={!off && !subs.chosen && p.subs === k} onClick={() => { choose(m, null); setPrefs({ subs: k }); }} className={cx("h-8 rounded-sm disabled:opacity-35", !off && !subs.chosen && p.subs === k ? "bg-white/14 text-ink" : "text-soft enabled:hover:text-ink")}>{l}</button>)}</div>
-    {subs.all.length ? <ul role="radiogroup" aria-label="Tracks" className="-mx-1 max-h-[34vh] space-y-0.5 overflow-y-auto">{subs.all.map((t) => <Track key={t.id} t={t} m={m} room={room} on={!off && (t.id === subs.active?.id || t.id === subs.second?.id)} pick={() => { if (off) setPrefs({ subs: ["ar", "en"].includes(t.lang) ? (t.lang as Prefs["subs"]) : "original" }); choose(m, t); }} menu={menu(t)} />)}</ul> : <p className="rounded-md bg-white/4 px-3 py-4 text-soft">No subtitles yet. Import a file, or drop one onto the film.</p>}
-    <div className="mt-3.5 grid grid-cols-3 gap-1 border-t border-line pt-3.5">{([["Import", FileUp, () => void importFor(room.id, m.id), false], ["Timing", Clock3, () => setView("time"), !subs.active], ["Look", Type, () => setView("look"), false]] as const).map(([l, I, run, dis]) => <button key={l} disabled={dis} onClick={run} className="flex h-9 items-center justify-center gap-2 rounded-md text-soft hover:bg-white/8 hover:text-ink disabled:opacity-35"><I size={16} />{l}</button>)}</div></div>;
+    {subs.all.length ? <ul role="radiogroup" aria-label="Tracks" className="-mx-1 max-h-[34vh] space-y-0.5 overflow-y-auto">{subs.all.map((t) => <Track key={t.id} t={t} m={m} room={room} on={!off && (t.id === subs.active?.id || t.id === subs.second?.id)} pick={() => { if (off) setPrefs({ subs: ["ar", "en"].includes(t.lang) ? (t.lang as Prefs["subs"]) : "original" }); choose(m, t); }} menu={menu(t)} />)}</ul> : <p className="rounded-md bg-white/4 px-3 py-4 text-soft">No subtitles yet. Import a file, drop one onto the film, or find some online.</p>}
+    <div className="mt-3.5 grid grid-cols-2 gap-1 border-t border-line pt-3.5">{([["Import", FileUp, () => void importFor(room.id, m.id), false], ["Find online", Search, () => useFind.setState({ room: room.id, media: m.id }, true), false], ["Timing", Clock3, () => setView("time"), !subs.active], ["Look", Type, () => setView("look"), false]] as const).map(([l, I, run, dis]) => <button key={l} disabled={dis} onClick={run} className="flex h-9 items-center justify-center gap-2 rounded-md text-soft hover:bg-white/8 hover:text-ink disabled:opacity-35"><I size={16} />{l}</button>)}</div></div>;
 }
 
-const langs = ["ar", "en", "ja", "ko", "fr", "es", "de", "it", "pt", "tr", "ru", "zh", "hi", "ur", "fa", "id", "und"];
+export const langs = ["ar", "en", "ja", "ko", "fr", "es", "de", "it", "pt", "tr", "ru", "zh", "hi", "ur", "fa", "id", "und"];
 export function ImportDialog({ room, list }: { room: Room; list: Media[] }) {
   const w = useImport(), { prefs: p, setPrefs } = useApp(), path = w.path, [media, setMedia] = useState(""), [lang, setLang] = useState(""), [share, setShare] = useState(true), [replace, setReplace] = useState(""), [going, setGoing] = useState(false), me = useMe();
   const { data: f, error } = useQuery({ queryKey: ["peek", path], enabled: !!path, gcTime: 0, queryFn: () => rpc<{ lang: string; cues: number; sample: string[]; end: number; name: string }>("subs.peek", { path }) });
-  const id = w.path !== null ? w.media : ""; useEffect(() => { setMedia(id); setReplace(""); }, [id, path]); useEffect(() => { if (f) setLang(f.lang || "und"); }, [f]);
+  const id = w.path !== null ? w.media : "", said = w.path !== null ? w.lang : ""; useEffect(() => { setMedia(id); setReplace(""); }, [id, path]); useEffect(() => { if (f) setLang(f.lang || said || "und"); }, [f, said]);
   if (w.path === null || w.room !== room.id) return null;
   const close = () => useImport.setState({ path: null }, true), may = can(room.my_role, room.perms.upload), out = share && may, m = list.find((x) => x.id === media), mine = m?.subs.filter((s) => s.lang === lang && s.origin === "imported" && (s.by === me || room.my_role !== "member")) ?? [], long = m && f && f.end > m.info.duration + 60;
   const go = async () => { if (!m || w.path === null) return; setGoing(true); const r = await act(() => rpc<{ id: string }>("subs.import", { media: m.id, path: w.path, share: out, lang, replace: replace || null })); setGoing(false); if (!r) return; choose(m, { id: r.id, lang } as SubMeta); close(); toast(out ? "Everyone in the room has these subtitles now." : "Added for you only."); if (p.syncImports) void act(() => rpc("subs.sync", { id: r.id, media: m.id })); };

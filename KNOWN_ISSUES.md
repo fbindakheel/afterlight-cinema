@@ -7,6 +7,7 @@
 - **The film showing behind the app.** Fixed from a user's recording, and an automated test on Windows proves the film's window is hidden outside the player. The fault never appeared on that test machine, so the user's PC has to confirm it.
 - **GPU overlays** such as NVIDIA's, 4K films, HDR, hardware decoding, long sessions, real microphones and CUDA.
 - **Smaller versions on graphics cards.** NVENC, Quick Sync and AMF are written and chosen by trying them, but no test machine had such a card; only encoding on the processor has run. HDR films are converted to ordinary color, checked with a made-up film only.
+- **OpenSubtitles and SubDL live.** Tested against stand-ins built from their documentation, because each needs a personal key.
 - **TMDB's live service.** Tested against a stand-in with the same answers. Kitsu is checked live.
 - **Gemma 4 without a graphics card.** The owner confirmed it works on their PC. On a test machine without a GPU it ran out of time; use Hy-MT2 or MADLAD there.
 - **Why Gemma sometimes writes without end.** The runaway answers are proven from the owner's logs and are now stopped, but Ollama doesn't record their text, so which lines set it off isn't known.
@@ -15,7 +16,6 @@
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
 
 ## Planned, not there yet
-- OpenSubtitles or other online providers (needs the owner's API key and account).
 - Progressive subtitles while recognition is still running; subtitles appear when a track is complete.
 - GPU memory limits for models. Low-resource mode stops them entirely instead.
 - Automatic intro detection. Manual markers and a Skip button exist.

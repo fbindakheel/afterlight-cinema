@@ -13,6 +13,10 @@
 - On NVIDIA, Intel or AMD graphics when they work, otherwise on the processor. Friends at the same quality share one. *Settings*, *Transfers*: how many at once, or never.
 - *Settings*, *Hosting* shows each friend's picture, bitrate, connection and method, what goes out, and how busy the processor and graphics card are.
 
+**Subtitles found online**
+- *Subtitles*, *Find online* searches OpenSubtitles and SubDL in up to six languages and puts what fits your copy first. You see the lines before anything is added, and nothing already there is replaced unless you choose it.
+- Optional. Each needs a free key of your own, under *Settings*, *Subtitles*. Without one, nothing is ever sent.
+
 **Updates**
 - Afterlight looks for new versions on GitHub every day, week or month, or only when asked. *Settings*, *About* shows what's new, downloads it, and installs it now or when you close the app.
 - A download is installed only if its signature is the owner's. Never during a film, never an older version, and your data stays where it is. The first signed release has to be installed by hand.

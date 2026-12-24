@@ -367,7 +367,7 @@ impl Engine {
                 }
                 let have = left + k;
                 let whole = have - have % 188;
-                for p in b[..whole].chunks_exact(188) {
+                for p in b[..whole].as_chunks::<188>().0 {
                     if let Some((n, piece)) = cut.packet(p) {
                         made += 1;
                         if !e.keep(turn, n, piece, busy.elapsed()).await {
@@ -628,7 +628,7 @@ impl Low {
 /// A transport stream from start to end. The player's demuxer guesses what it is given, so nothing else may
 /// reach it: a playlist in disguise could make it open other files and addresses.
 fn is_video(b: &[u8]) -> bool {
-    b.len() >= 376 && b.len().is_multiple_of(188) && b.chunks_exact(188).all(|p| p[0] == 0x47)
+    b.len() >= 376 && b.len().is_multiple_of(188) && b.as_chunks::<188>().0.iter().all(|p| p[0] == 0x47)
 }
 
 impl Engine {
