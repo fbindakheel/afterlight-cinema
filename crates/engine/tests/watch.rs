@@ -109,8 +109,8 @@ async fn four_ways_in_one_room() {
         go(e, "watch.open", json!({"room": room})).await;
     }
     // Slow enough that downloads are still going when the film starts.
-    for e in [keep, both] {
-        go(e, "settings.set", json!({"down_limit_kbps": 12_000})).await;
+    for (e, limit) in [(keep, 14_000), (both, 5_000)] {
+        go(e, "settings.set", json!({"down_limit_kbps": limit})).await;
     }
     go(a, "play", json!({"action": "load", "args": {"media": m.id}})).await;
     for e in &six[1..] {
@@ -137,7 +137,6 @@ async fn four_ways_in_one_room() {
 
     go(stream, "watch.how", json!({"how": "stream"})).await;
     go(keep, "watch.how", json!({"how": "download"})).await;
-    go(both, "watch.how", json!({"how": "progressive"})).await;
     // An identical copy is recognised by its content. The name says nothing.
     let same = d.path().join("untitled.mkv");
     std::fs::copy(&film_path, &same).unwrap();
@@ -159,9 +158,10 @@ async fn four_ways_in_one_room() {
     let c = until("another encode", 90, || verdict(encode.clone())).await;
     assert!(c["stage"] == "same" && (c["shift"].as_f64().unwrap() - 1.6).abs() < 0.08, "{c}");
 
+    go(both, "watch.how", json!({"how": "progressive"})).await;
     // The lobby holds: one download waits for the host's yes, the rest are getting ready.
     let who = keep.link().unwrap().me();
-    until("the lobby shows how everyone is doing", 20, || async {
+    until("the lobby shows how everyone is doing", 45, || async {
         let r = room_now(a, &room).await;
         let w = |e: &Arc<Engine>| r.members.iter().find(|x| x.user.id == e.link().unwrap().me()).cloned().unwrap();
         (r.playback.lobby
@@ -268,12 +268,12 @@ async fn containers_play_before_they_are_complete() {
     let mut kinds = vec![];
     for (name, extra) in [
         ("a.mkv", vec!["-c", "copy"]),
-        ("index at the end.mp4", vec!["-c", "copy"]),
+        ("index at the end.mp4", vec!["-c", "copy", "-movflags", "-faststart"]),
         ("index first.mp4", vec!["-c", "copy", "-movflags", "+faststart"]),
-        ("a.mov", vec!["-c", "copy"]),
+        ("a.mov", vec!["-c", "copy", "-movflags", "-faststart"]),
         ("a.ts", vec!["-c", "copy"]),
         ("a.m2ts", vec!["-c", "copy"]),
-        ("a.avi", vec!["-c:v", "copy", "-c:a", "libmp3lame"]),
+        ("a.avi", vec!["-c:v", "copy", "-bsf:v", "h264_mp4toannexb", "-c:a", "libmp3lame"]),
         ("a.flv", vec!["-c", "copy"]),
         (
             "a.mpg",
@@ -327,9 +327,8 @@ async fn containers_play_before_they_are_complete() {
     let room = host(&a).await;
     rules(&a, &room, json!({"approve": false})).await;
     join(&b, &invite(&a, &room).await, "omar").await;
+    go(&a, "watch.open", json!({"room": room})).await;
     go(&b, "watch.open", json!({"room": room})).await;
-    // Enough to watch, not enough to have it all before the test looks.
-    go(&b, "settings.set", json!({"down_limit_kbps": 60_000})).await;
     // A disc image can't be read until it is complete, and says so.
     let iso = d.path().join("disc.iso");
     std::fs::copy(&src, &iso).unwrap();
@@ -338,6 +337,8 @@ async fn containers_play_before_they_are_complete() {
         let name = f.file_name().unwrap().to_str().unwrap().to_string();
         go(&a, "share.add", json!({"room": room, "paths": [f]})).await;
         let m = until("shared", 40, || async {
+            let l = go(&a, "share.list", json!({})).await;
+            assert!(l[0]["stage"] != "failed", "{l}");
             let l: Vec<Media> = serde_json::from_value(api(&a, "media.list", json!({"room": room})).await).unwrap();
             l.into_iter().find(|m| m.name == name)
         })
@@ -359,6 +360,8 @@ async fn containers_play_before_they_are_complete() {
             assert!(b.dispatch("watch.how", json!({"how": "progressive"})).await.is_err());
             break;
         }
+        // Enough to watch, not enough to have it all before the test looks.
+        go(&b, "settings.set", json!({"down_limit_kbps": m.size * 8 / 25_000})).await;
         let t = Instant::now();
         go(&b, "watch.how", json!({"how": "progressive"})).await;
         until(&format!("{name} plays"), 25, || async { plays(&b, 0.3).then_some(()) }).await;

@@ -226,6 +226,8 @@ pub struct Transfer {
     file: Mutex<Option<Arc<File>>>,
     manifest: Vec<[u8; 32]>,
     st: Mutex<St>,
+    /// Bytes received, finished pieces or not.
+    flow: AtomicU64,
     wake: Notify,
     changed: Notify,
     running: AtomicBool,
@@ -301,12 +303,14 @@ impl Transfer {
         let free = |s: &St, i: usize| !s.have[i] && !s.busy.contains(&i);
         let n = s.have.len();
         let c = s.cursor.min(n - 1);
-        let i = s.wants.keys().copied().find(|i| free(&s, *i)).or_else(|| match *self.kind.lock() {
+        // Most films keep their index at the very end, and players ask for it right after the beginning.
+        let index = (s.watched && s.cursor <= 1 && !free(&s, 0) && free(&s, n - 1)).then_some(n - 1);
+        let i = index.or_else(|| s.wants.keys().copied().find(|i| free(&s, *i))).or_else(|| match *self.kind.lock() {
             Kind::Stream => (c..n.min(c + AHEAD)).find(|i| free(&s, *i)),
             Kind::Download => (c..n).chain(0..c).find(|i| free(&s, *i)),
         })?;
         s.busy.insert(i);
-        let need = if s.wants.contains_key(&i) {
+        let need = if s.wants.contains_key(&i) || index == Some(i) {
             NOW
         } else if s.watched && (c..c + self.near()).contains(&i) {
             SOON
@@ -347,13 +351,17 @@ impl Transfer {
         }
         Ok(f.insert(Arc::new(h)).clone())
     }
-    pub fn view(&self) -> Value {
-        let mut s = self.st.lock();
+    fn measure(&self) {
+        let (mut s, flow) = (self.st.lock(), self.flow.load(SeqCst));
         let dt = s.meter.0.elapsed().as_secs_f64();
         if dt > 0.9 {
-            let inst = (s.bytes.saturating_sub(s.meter.1)) as f64 / dt;
-            s.meter = (Instant::now(), s.bytes, if s.meter.2 == 0.0 { inst } else { s.meter.2 * 0.6 + inst * 0.4 });
+            let now = (flow - s.meter.1) as f64 / dt;
+            s.meter = (Instant::now(), flow, if s.meter.2 == 0.0 { now } else { s.meter.2 * 0.6 + now * 0.4 });
         }
+    }
+    pub fn view(&self) -> Value {
+        self.measure();
+        let s = self.st.lock();
         let speed = if s.status == Status::Active { s.meter.2 } else { 0.0 };
         json!({"hash": self.media.hash, "media": self.media.id, "room": self.media.room, "title": self.media.title, "name": self.media.name, "size": self.media.size, "done": s.bytes, "speed": speed,
             "eta": if speed > 1.0 { Some((self.media.size - s.bytes) as f64 / speed) } else { None }, "status": s.status.s(), "error": s.error, "route": s.route, "hold": s.hold, "rejected": s.rejected,
@@ -573,7 +581,9 @@ impl Engine {
                 free as f64 / 1e9
             )
         };
-        if let Some(t) = self.transfers.map.lock().get(&media.hash).cloned() {
+        // Taken out first: the list must not stay locked while the transfer is rescheduled below.
+        let going = self.transfers.map.lock().get(&media.hash).cloned();
+        if let Some(t) = going {
             // Asking to keep something that is being streamed upgrades it in place.
             if kind == Kind::Download && *t.kind.lock() == Kind::Stream {
                 // Moving to another drive needs all of it there; staying on this one needs what is still missing.
@@ -658,7 +668,7 @@ impl Engine {
                 route: String::new(),
                 hold: String::new(),
                 bytes,
-                meter: (Instant::now(), bytes, 0.0),
+                meter: (Instant::now(), 0, 0.0),
                 rejected: 0,
             }),
             media,
@@ -669,6 +679,7 @@ impl Engine {
             part,
             file: Mutex::new(None),
             manifest,
+            flow: 0.into(),
             wake: Notify::new(),
             changed: Notify::new(),
             running: false.into(),
@@ -879,6 +890,12 @@ impl Engine {
                 let _ = tokio::time::timeout(Duration::from_millis(500), t.wake.notified()).await;
                 continue;
             };
+            // On a slow connection the piece the player is waiting for gets all of it, instead of a third.
+            if need != NOW && t.hungry() && t.st.lock().meter.2 < 3e6 {
+                t.st.lock().busy.remove(&i);
+                let _ = tokio::time::timeout(Duration::from_millis(300), t.changed.notified()).await;
+                continue;
+            }
             let r = self.fetch_chunk(t, i, need, fails).await;
             t.st.lock().busy.remove(&i);
             match r {
@@ -898,6 +915,7 @@ impl Engine {
                         }
                     }
                     t.changed.notify_waiters();
+                    t.measure();
                     // The map is saved after the data it describes, so a crash can only under-report.
                     if saved.elapsed() > Duration::from_secs(3) {
                         saved = Instant::now();
@@ -947,6 +965,9 @@ impl Engine {
                 let keep = *t.kind.lock() == Kind::Download;
                 let (done, speed) = (t.progress(), t.st.lock().meter.2);
                 let v = link.call("source.list", json!({"id": t.media.id, "keep": keep, "done": done, "speed": speed})).await?;
+                if v["hold"].is_null() {
+                    t.st.lock().hold.clear();
+                }
                 if let Some(h) = v["hold"].as_str() {
                     return Err(Held(h.into(), v["note"].as_str().unwrap_or("Waiting for the host.").into()).into());
                 }
@@ -964,9 +985,23 @@ impl Engine {
         let (a, n) = (i as u64 * CHUNK, t.len(i));
         self.transfers.down.take(n as usize).await;
         let req = file_request(&route, &link, &t.media, s, &v, *t.kind.lock() == Kind::Download, need);
-        let res =
-            async { req.header("range", format!("bytes={a}-{}", a + n - 1)).send().await?.error_for_status()?.bytes().await }
-                .await;
+        let keep = *t.kind.lock() == Kind::Download;
+        let res = async {
+            let mut body =
+                req.header("range", format!("bytes={a}-{}", a + n - 1)).send().await?.error_for_status()?.bytes_stream();
+            let mut got = bytes::BytesMut::with_capacity(n as usize);
+            while let Some(b) = body.next().await {
+                let b = b?;
+                t.flow.fetch_add(b.len() as u64, SeqCst);
+                got.extend_from_slice(&b);
+                // More than was asked for, or no longer allowed: the check below throws it out.
+                if got.len() as u64 > n || (keep && !t.st.lock().hold.is_empty()) {
+                    break;
+                }
+            }
+            Ok::<_, reqwest::Error>(got.freeze())
+        }
+        .await;
         let b = match res {
             Ok(b) => b,
             Err(e) => {
@@ -976,6 +1011,11 @@ impl Engine {
                 bail!("Lost the connection to the source. Retrying.");
             }
         };
+        let hold = t.st.lock().hold.clone();
+        if keep && !hold.is_empty() && b.len() as u64 != n {
+            *t.sources.lock() = None;
+            return Err(Held(hold.clone(), crate::session::asked_note(&hold).unwrap_or_default()).into());
+        }
         let (t2, f) = (t.clone(), t.handle()?);
         tokio::task::spawn_blocking(move || -> Result<()> {
             if b.len() as u64 != n || blake3::hash(&b).as_bytes() != &t2.manifest[i] {
@@ -1085,9 +1125,8 @@ impl Engine {
             }
             _ => bail!("Unknown action."),
         }
-        if self.transfers.map.lock().contains_key(hash)
-            && let Some(t) = self.transfers.map.lock().get(hash)
-        {
+        let left = self.transfers.map.lock().get(hash).cloned();
+        if let Some(t) = left {
             self.store.save_transfer(hash, &t.row())?;
         }
         self.schedule();
@@ -1210,9 +1249,18 @@ impl Engine {
     /// The host answered, or changed their mind.
     pub fn on_grant(self: &Arc<Self>, media: &str, state: &str) {
         let hash = self.transfers.asked.lock().iter().find(|x| x.1 == media).map(|x| x.0.clone());
-        for t in self.transfers.map.lock().values().filter(|t| t.media.id == media) {
+        let l: Vec<_> = self.transfers.map.lock().values().filter(|t| t.media.id == media).cloned().collect();
+        for t in l {
+            if state != "granted" && *t.kind.lock() == Kind::Download && matches!(t.status(), Status::Active | Status::Waiting) {
+                // Takes effect now, not when the pieces on their way have arrived.
+                t.st.lock().hold = state.into();
+                t.set(Status::Waiting, crate::session::asked_note(state));
+            } else if state == "granted" {
+                t.st.lock().hold.clear();
+            }
             t.nudge();
         }
+        self.emit(json!({"t":"transfers"}));
         if state == "granted" && hash.is_some() {
             let (e, id) = (self.clone(), media.to_string());
             tokio::spawn(async move {

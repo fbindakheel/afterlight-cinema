@@ -73,7 +73,7 @@ impl Default for Playing {
     }
 }
 
-fn asked_note(state: &str) -> Option<String> {
+pub(crate) fn asked_note(state: &str) -> Option<String> {
     Some(
         match state {
             "asked" => "Waiting for the host to allow this download.",
@@ -440,6 +440,10 @@ impl Engine {
             (s.stage, s.note, s.how) = (stage, note, how);
             Ok(None)
         };
+        let own = self.store.linked(&m.hash).filter(|_| self.barred(How::Local, m).is_none());
+        if let Some((p, shift, _)) = own.clone().filter(|_| pick == Some(How::Local)) {
+            return Ok(Some((p.to_string_lossy().into(), How::Local, shift)));
+        }
         if let Some(f) = self.store.file(&m.hash) {
             let how = match f.origin.as_str() {
                 "cache" => How::Stream,
@@ -458,9 +462,7 @@ impl Engine {
         if solo {
             bail!("The file was moved or changed since it was downloaded.");
         }
-        if let Some((p, shift, _)) = self.store.linked(&m.hash).filter(|_| pick.is_none_or(|p| p == How::Local))
-            && self.barred(How::Local, m).is_none()
-        {
+        if let Some((p, shift, _)) = own.filter(|_| pick.is_none()) {
             return Ok(Some((p.to_string_lossy().into(), How::Local, shift)));
         }
         let usual = || {
@@ -666,7 +668,7 @@ impl Engine {
         // Starting on an empty buffer would only stop again a second later.
         let filled = self.play.s.lock().primed || {
             let s = self.play.s.lock();
-            let enough = if pb.lobby { 8.0 } else { 3.0 };
+            let enough = if pb.lobby { 6.0 } else { 3.0 };
             matches!(s.how, Some(How::Local | How::Download))
                 || p.num("demuxer-cache-duration").is_some_and(|x| x >= enough)
                 || p.flag("demuxer-cache-idle")
