@@ -262,7 +262,7 @@ async fn careless_translator(calls: Arc<std::sync::atomic::AtomicU32>) -> String
                             }
                         })
                         .collect();
-                    Json(json!({"message": {"content": json!({"lines": out}).to_string()}}))
+                    Json(json!({"message": {"content": json!({"lines": out}).to_string()}, "done": true}))
                 }
             }),
         );
@@ -299,7 +299,7 @@ async fn specialist_translator_downloads_and_translates() {
                     assert!(v["format"].is_null() && v["messages"].as_array().unwrap().len() == 1);
                     // Echoes one line whenever it is given background, as a confused model would.
                     let t = if q.ends_with("The lamp went out.") && q.contains("[Background") { "The lamp went out.".to_string() } else { format!("ترجمة السطر رقم {}", q.rsplit("\n\n").next().unwrap().len()) };
-                    Json(json!({"message": {"content": t}}))
+                    Json(json!({"message": {"content": t}, "done": true}))
                 }));
             let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let a = format!("http://{}", l.local_addr().unwrap());
@@ -311,7 +311,7 @@ async fn specialist_translator_downloads_and_translates() {
     // SAFETY: the only other test that sets this runs in its own process or is skipped.
     unsafe { std::env::set_var("AFTERLIGHT_OLLAMA", url) };
     let e = person(d.path(), "a").await;
-    go(&e, "settings.set", json!({"translator": id})).await;
+    go(&e, "settings.set", json!({"translator": id.trim_end_matches("-3b")})).await;
     let room = host(&e).await;
     let film = d.path().join("Talk (2020).mp4");
     assert!(

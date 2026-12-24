@@ -36,6 +36,8 @@ jobs:
         run: cargo build --locked -p afterlight-devbridge && node tests/ui/navigation.mjs shots
       - name: Four people, four ways to watch, in a real browser
         run: pip install --quiet pillow && python3 tests/make_media.py /tmp/media && node tests/ui/watch.mjs /tmp/media shots
+      - name: The translator working, running away, out of memory and closed
+        run: node tests/ui/translator.mjs shots
       - name: Ratings, by three people in a real browser
         run: node tests/ui/ratings.mjs /tmp/media shots
       - name: Subtitles matched, shared, corrected and replaced between four separate apps

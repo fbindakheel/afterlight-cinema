@@ -7,6 +7,15 @@
 - If someone stops being ready during the countdown, it stops and starts again when they are back. Pausing, seeking or changing the speed can no longer set the film off early.
 - Commands are scheduled further ahead when a friend is far away.
 
+**Translation no longer appears to freeze**
+- Gemma sometimes kept writing without end. Each time cost about a minute with nothing moving, and asking again could end the same way. Such answers are now stopped within seconds, their finished lines are kept, and the rest is asked for in smaller groups. This was seen with Windows Firewall on and off: the firewall was not the cause, and no exception is needed.
+- Finished lines are saved as they arrive. A translation goes on from there after an error, after Ollama restarts, and after Afterlight is closed and opened again.
+- If Ollama closes, Afterlight opens it again on Windows and reconnects. *Cancel* takes effect at once.
+- Errors say what happened: Ollama closed, not answering, out of memory, a crashed model, or one still loading.
+
+**Settings, Subtitles, Translator status**
+- Shows the connection, the model, graphics card use, progress and the last problem. *Test translation connection* translates one line.
+
 ## 0.4.0-beta, 24 December 2026
 **Four ways to watch**
 - Stream now, download and watch, download while watching, or use an existing local file. Mixed in one room, and changeable while watching.

@@ -155,6 +155,8 @@ The full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and measurements are in 
 | A friend can't connect at all | *Settings*, *Hosting*, *Test* on their side says what is missing |
 | Ratings shows only anime | The host hasn't added a TMDB key |
 | "Not sure it fits" on a subtitle file | It's probably for another version. Adjust it under *Timing*, or try another file |
+| Translation stops or is slow | *Settings*, *Subtitles*, *Translator status*, then *Test translation connection*. It says what is wrong. *Create what's missing* goes on from the lines already done |
+| Windows Firewall asks about something while you translate | Look at the program's name. Translation stays inside your PC and needs no permission. Leave the firewall on |
 | Memory use | Most of it is Microsoft's WebView2, which draws the interface |
 
 **Still stuck, or have an idea?** [Open an issue](https://github.com/fbindakheel/afterlight-cinema/issues/new/choose). It needs a free GitHub account; otherwise tell the friend who invited you. Please leave out invitation links, passwords, addresses and film titles. For a security problem, follow [SECURITY.md](SECURITY.md) instead.

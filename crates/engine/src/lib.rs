@@ -3,6 +3,7 @@
 pub mod check;
 pub mod media;
 pub mod net;
+pub mod ollama;
 pub mod paths;
 pub mod player;
 pub mod session;
@@ -73,6 +74,7 @@ pub struct Engine {
     pub(crate) sub_bodies: Mutex<Vec<(String, String, String)>>,
     pub(crate) runtime_lock: tokio::sync::Mutex<()>,
     pub(crate) installs: Mutex<HashMap<String, Value>>,
+    pub(crate) talked: Mutex<subgen::Talked>,
     pub(crate) busy: Mutex<HashSet<String>>,
     pub(crate) tail: tokio::sync::Mutex<Option<(std::time::Instant, paths::Tailscale)>>,
     pub(crate) tail_direct: Mutex<Option<bool>>,
@@ -162,6 +164,7 @@ impl Engine {
             ai_slot: Semaphore::new(1),
             runtime_lock: Default::default(),
             installs: Default::default(),
+            talked: Default::default(),
             busy: Default::default(),
             tail: Default::default(),
             tail_direct: Default::default(),
@@ -183,6 +186,7 @@ impl Engine {
                 let _ = e2.connect(&h.fp).await;
             }
             e2.transfers_restore();
+            e2.subs_resume().await;
             e2.trim_cache();
         });
         // Transfer figures move only while something is moving.
@@ -1115,6 +1119,8 @@ impl Engine {
                 Ok(json!({"path": p}))
             }
             "ai.status" => Ok(self.ai_status().await),
+            "ai.diagnose" => Ok(self.ai_diagnose().await),
+            "ai.test" => self.ai_test().await,
             "ai.install" => {
                 let a: Id = arg(v)?;
                 self.install_model(&a.id)?;

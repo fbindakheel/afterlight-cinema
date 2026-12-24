@@ -3,6 +3,7 @@
 |---|---|---|
 | 47800 | Rooms, chat, sync, relay | This PC is hosting |
 | 47801 | Files you shared | You're signed in to a host |
+| 11434, 127.0.0.1 or ::1 only | Afterlight → Ollama, for translation | While translating or testing, and when *Settings*, *Subtitles* is open. Ollama opens this port, not Afterlight |
 | random, 127.0.0.1 only | Player ↔ transfer | Always; needs a per-run secret |
 Voice uses UDP chosen by WebRTC.
 
