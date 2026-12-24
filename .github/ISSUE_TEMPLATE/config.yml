@@ -3,6 +3,3 @@ contact_links:
   - name: Install, host and join
     url: https://github.com/fbindakheel/afterlight-cinema#readme
     about: Instructions and fixes for common problems
-  - name: Report a security problem privately
-    url: https://github.com/fbindakheel/afterlight-cinema/security/advisories/new
-    about: Please don't post these as public issues
