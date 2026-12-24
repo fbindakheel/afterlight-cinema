@@ -2,15 +2,13 @@
 
 Branch `watch-choice`. Nothing here is released; `main` and v0.3.0-beta are untouched.
 
-Done
-- Host: room rules, download approval, lobby that waits for everyone, readiness details (tests pass).
+Done, tests pass: host rules, approval and lobby; four ways to watch; own-copy check; small-disk streaming; library
+without the host; path choice, fallback and connection test; the whole interface; browser tests (watch, party,
+subtitles, ratings, navigation); a crash and a freeze from older versions fixed.
 
-Written, not yet proven
-- Engine: four ways to watch, checking a person's own copy, upload order, streaming with little disk space,
-  library that plays without the host. Tests are in `crates/engine/tests/watch.rs`; they have not all passed yet.
+In progress: `tests/stress.py`, 20 people in separate networks. Last change (urgent pieces upgraded in flight, home
+network bypasses the internet limits) passed the engine test but the 20-person run was stopped before it finished.
+Run: `python3 tests/stress.py 20 10 100`, then `20 10 50`, and a 4K-rate run `5 50 200`.
 
-Not started
-- Interface: choose screen, lobby, host approval, room rules, library, transfer settings.
-- Second brief: choosing the best connection automatically, connection test, Tailscale status and guide,
-  hosting dashboard, 20-person stress test.
-- Docs, version bump, Windows build and checks, release, then shut down the PC (asked for once all is released).
+Left: rerun all tests after that change; docs, version, notices; Windows build and lifecycle checks; CI; merge;
+release; copy the installer to Downloads; final report; then shut down the PC (asked for, last step).

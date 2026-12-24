@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use axum::{
     Router,
     body::Body,
-    extract::{Path as P, State},
+    extract::{ConnectInfo, Path as P, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -232,6 +232,8 @@ pub struct Transfer {
     changed: Notify,
     running: AtomicBool,
     sources: Mutex<Option<(Instant, Value)>>,
+    /// Permission to stream while the download itself has to wait.
+    lent: Mutex<Option<(Instant, Value)>>,
     pub created: i64,
     pub priority: AtomicI64,
 }
@@ -290,6 +292,7 @@ impl Transfer {
     }
     pub fn nudge(&self) {
         *self.sources.lock() = None;
+        *self.lent.lock() = None;
         self.wake.notify_waiters();
     }
     pub fn save(&self) -> Row {
@@ -324,7 +327,7 @@ impl Transfer {
         s.busy.insert(i);
         let need = if s.wants.contains_key(&i) || index == Some(i) {
             NOW
-        } else if s.watched && (c..c + self.near()).contains(&i) {
+        } else if (s.watched || *self.kind.lock() == Kind::Stream) && (c..c + self.near()).contains(&i) {
             SOON
         } else {
             LATER
@@ -707,6 +710,7 @@ impl Engine {
             changed: Notify::new(),
             running: false.into(),
             sources: Mutex::new(None),
+            lent: Mutex::new(None),
             created,
             priority: priority.into(),
         });
@@ -787,6 +791,8 @@ impl Engine {
         let stop = || !matches!(t.status(), Status::Active | Status::Waiting);
         let mut tries = 0;
         loop {
+            // When one worker gives up, the others are dropped in the middle of theirs.
+            t.st.lock().busy.clear();
             let workers = (0..WORKERS).map(|_| self.fetch_loop(t));
             futures_util::future::try_join_all(workers).await?;
             if stop() {
@@ -931,7 +937,6 @@ impl Engine {
                             s.bytes += t.len(i);
                         }
                         s.route = route;
-                        s.hold.clear();
                         if s.status == Status::Waiting {
                             s.status = Status::Active;
                             s.error = None;
@@ -956,6 +961,18 @@ impl Engine {
                     return Err(e.context("Couldn't write to disk. It may be full or disconnected."));
                 }
                 Err(e) if e.downcast_ref::<Held>().is_some_and(|h| h.0 == "denied" || h.0 == "off" || h.0 == "update") => {
+                    // Someone is in the middle of watching it: nothing will be kept, but the film goes on as a stream.
+                    if *t.kind.lock() == Kind::Download && t.st.lock().watched {
+                        *t.dest.lock() = self.dirs.cache.join("media").join(&t.media.hash);
+                        *t.kind.lock() = Kind::Stream;
+                        t.nudge();
+                        continue;
+                    }
+                    // Another worker may have asked just before that change. Only a second no is an answer.
+                    fails += 1;
+                    if fails < 2 {
+                        continue;
+                    }
                     t.st.lock().hold = e.downcast_ref::<Held>().map(|h| h.0.clone()).unwrap_or_default();
                     return Err(e);
                 }
@@ -985,21 +1002,37 @@ impl Engine {
         if link.fp() != t.host {
             bail!("Sign in to the host this file came from to continue.");
         }
-        let cached = t.sources.lock().clone().filter(|c| c.0.elapsed() < Duration::from_secs(5)).map(|c| c.1);
-        let v = match cached {
-            Some(v) => v,
-            None => {
-                let keep = *t.kind.lock() == Kind::Download;
+        let kept = *t.kind.lock() == Kind::Download;
+        let fresh = |c: &Mutex<Option<(Instant, Value)>>| {
+            c.lock().clone().filter(|c| c.0.elapsed() < Duration::from_secs(5)).map(|c| c.1)
+        };
+        // In line for a download, or paused by the host: what is about to be on screen may still be streamed.
+        let lent = if kept && need != LATER { fresh(&t.lent) } else { None };
+        let (v, keep) = match (lent, fresh(&t.sources)) {
+            (Some(v), _) => (v, false),
+            (None, Some(v)) => (v, kept),
+            _ => {
                 let (done, speed) = (t.progress(), t.st.lock().meter.2);
-                let v = link.call("source.list", json!({"id": t.media.id, "keep": keep, "done": done, "speed": speed})).await?;
-                if v["hold"].is_null() {
-                    t.st.lock().hold.clear();
+                let ask =
+                    |keep: bool| link.call("source.list", json!({"id": t.media.id, "keep": keep, "done": done, "speed": speed}));
+                let v = ask(kept).await?;
+                match v["hold"].as_str() {
+                    None => {
+                        t.st.lock().hold.clear();
+                        *t.sources.lock() = Some((Instant::now(), v.clone()));
+                        (v, kept)
+                    }
+                    Some(h) => {
+                        let held = Held(h.into(), v["note"].as_str().unwrap_or("Waiting for the host.").into());
+                        let v = if kept && need != LATER && matches!(h, "full" | "paused") { ask(false).await? } else { v };
+                        if !v["hold"].is_null() {
+                            return Err(held.into());
+                        }
+                        t.st.lock().hold = held.0;
+                        *t.lent.lock() = Some((Instant::now(), v.clone()));
+                        (v, false)
+                    }
                 }
-                if let Some(h) = v["hold"].as_str() {
-                    return Err(Held(h.into(), v["note"].as_str().unwrap_or("Waiting for the host.").into()).into());
-                }
-                *t.sources.lock() = Some((Instant::now(), v.clone()));
-                v
             }
         };
         let sources: Vec<Source> = serde_json::from_value(v["sources"].clone())?;
@@ -1010,21 +1043,39 @@ impl Engine {
         let s = &sources[(i + fails as usize) % sources.len()];
         let (route, label) = self.route(&link, s, &t.media, &v).await;
         let (a, n) = (i as u64 * CHUNK, t.len(i));
-        let req = file_request(&route, &link, &t.media, s, &v, *t.kind.lock() == Kind::Download, need);
-        let keep = *t.kind.lock() == Kind::Download;
         let res = async {
-            let mut body =
-                req.header("range", format!("bytes={a}-{}", a + n - 1)).send().await?.error_for_status()?.bytes_stream();
             let mut got = bytes::BytesMut::with_capacity(n as usize);
-            while let Some(b) = body.next().await {
-                let b = b?;
-                // Piece by piece, so a changed limit takes effect at once.
-                self.transfers.down.take(b.len()).await;
-                t.flow.fetch_add(b.len() as u64, SeqCst);
-                got.extend_from_slice(&b);
-                // More than was asked for, or no longer allowed: the check below throws it out.
-                if got.len() as u64 > n || (keep && !t.st.lock().hold.is_empty()) {
-                    break;
+            let mut need = need;
+            'ask: loop {
+                let mut body = file_request(&route, &link, &t.media, s, &v, keep, need)
+                    .header("range", format!("bytes={}-{}", a + got.len() as u64, a + n - 1))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .bytes_stream();
+                loop {
+                    let next = tokio::time::timeout(Duration::from_millis(400), body.next()).await;
+                    // Someone's player just came to need this piece. Ask for the rest of it as urgent; what is
+                    // here already stays.
+                    if need != NOW && n - got.len() as u64 > 1 << 18 && t.st.lock().wants.contains_key(&i) {
+                        if let Ok(Some(b)) = next {
+                            t.flow.fetch_add(b.as_ref().map_or(0, |b| b.len()) as u64, SeqCst);
+                            got.extend_from_slice(&b?);
+                        }
+                        need = NOW;
+                        continue 'ask;
+                    }
+                    let Ok(b) = next else { continue };
+                    let Some(b) = b else { break 'ask };
+                    let b = b?;
+                    // Piece by piece, so a changed limit takes effect at once.
+                    self.transfers.down.take(b.len()).await;
+                    t.flow.fetch_add(b.len() as u64, SeqCst);
+                    got.extend_from_slice(&b);
+                    // More than was asked for, or no longer allowed: the check below throws it out.
+                    if got.len() as u64 > n || (keep && !t.st.lock().hold.is_empty()) {
+                        break 'ask;
+                    }
                 }
             }
             Ok::<_, reqwest::Error>(got.freeze())
@@ -1452,19 +1503,25 @@ impl Engine {
         hash: String,
         need: usize,
         keep: bool,
+        home: bool,
     ) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
-        struct Live(Arc<Engine>, (String, String), usize);
+        // The home network has room of its own. Limits and turns are for the line to the internet.
+        struct Live(Arc<Engine>, (String, String), Option<usize>);
         impl Drop for Live {
             fn drop(&mut self) {
                 let t = &self.0.transfers;
-                t.order.busy[self.2].fetch_sub(1, SeqCst);
+                if let Some(n) = self.2 {
+                    t.order.busy[n].fetch_sub(1, SeqCst);
+                }
                 if let Some(u) = t.uploads.lock().get_mut(&self.1) {
                     u.live = u.live.saturating_sub(1);
                 }
             }
         }
         let (need, key, t) = (need.min(LATER), (who.clone(), hash.clone()), &self.transfers);
-        t.order.busy[need].fetch_add(1, SeqCst);
+        if !home {
+            t.order.busy[need].fetch_add(1, SeqCst);
+        }
         {
             let mut l = t.uploads.lock();
             l.retain(|_, u| u.live > 0 || u.meter.0.elapsed().as_secs() < 12);
@@ -1490,15 +1547,20 @@ impl Engine {
                 })
                 .clone()
         };
-        let (f, live) = (Arc::new(f), Live(self.clone(), key, need));
+        let (f, live) = (Arc::new(f), Live(self.clone(), key, (!home).then_some(need)));
         stream::unfold((a, f, live, mine), move |(pos, f, live, mine)| async move {
             if pos > b {
                 return None;
             }
             let t = &live.0.transfers;
-            let n = t.order.turn(need, (b - pos + 1).min(256 * 1024) as usize).await;
-            mine.take(n).await;
-            t.up.take(n).await;
+            let mut n = (b - pos + 1).min(256 * 1024) as usize;
+            if home {
+                t.up.total.fetch_add(n as u64, SeqCst);
+            } else {
+                n = t.order.turn(need, n).await;
+                mine.take(n).await;
+                t.up.take(n).await;
+            }
             let f2 = f.clone();
             let r = tokio::task::spawn_blocking(move || {
                 let mut v = vec![0u8; n];
@@ -1560,6 +1622,7 @@ impl Engine {
             t.hash,
             v["need"].as_u64().unwrap_or(1) as usize,
             t.keep,
+            false,
         );
         link.http
             .post(format!("https://{}/relay-up/{id}", link.addr()))
@@ -1576,7 +1639,12 @@ impl Engine {
 pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, axum_server::Handle)> {
     #[derive(Clone)]
     struct S(Arc<Engine>, Arc<Semaphore>);
-    async fn file(State(S(e, sem)): State<S>, P(hash): P<String>, h: HeaderMap) -> Response {
+    async fn file(
+        State(S(e, sem)): State<S>,
+        P(hash): P<String>,
+        ConnectInfo(from): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         let t = h.get("x-afterlight-ticket").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
         let Some((f, t)) = e.authorize(&t, &hash) else { return StatusCode::NOT_FOUND.into_response() };
         let Ok(permit) = sem.try_acquire_owned() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
@@ -1593,10 +1661,11 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
         let Ok(fh) = File::open(&f.path) else { return StatusCode::GONE.into_response() };
         let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(SOON);
         let name = f.path.file_name().unwrap_or_default().to_string_lossy().into();
-        let s = e.file_stream(fh, a, b, t.user, name, t.hash, need, t.keep).map(move |x| {
-            let _ = &permit;
-            x
-        });
+        let s =
+            e.file_stream(fh, a, b, t.user, name, t.hash, need, t.keep, crate::address_kind(from.ip()) == "lan").map(move |x| {
+                let _ = &permit;
+                x
+            });
         respond(partial, a, b, f.size, Body::from_stream(s))
     }
     let (cfg, fp) = afterlight_server::identity(Some(&eng.dirs.data), "peer")?;
@@ -1612,7 +1681,7 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
     tokio::spawn(
         axum_server::from_tcp_rustls(l, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(cfg)))
             .handle(h.clone())
-            .serve(app.into_make_service()),
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>()),
     );
     Ok((port, fp, h))
 }

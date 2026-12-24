@@ -509,6 +509,19 @@ async fn interruptions_pick_up_where_they_were() {
         room_now(&a, &room).await.members.iter().all(|m| m.lost.is_none() && m.ready == Ready::Ready).then_some(())
     })
     .await;
+    // Paused by the host in the middle of it, and then refused: the film goes on, but nothing more is kept.
+    grant(&a, &m, &b, "paused").await;
+    go(&a, "play", json!({"action": "seek", "args": {"position": 70.0}})).await;
+    until("watching goes on while the download is paused", 25, || async {
+        (plays(&b, 70.5) && go(&b, "dl.list", json!({})).await["items"][0]["hold"] == "paused").then_some(())
+    })
+    .await;
+    grant(&a, &m, &b, "denied").await;
+    until("turned into a plain stream", 10, || async { (state(&b).await["kind"] == "stream").then_some(()) }).await;
+    go(&a, "play", json!({"action": "seek", "args": {"position": 40.0}})).await;
+    until("still watching", 25, || async { (plays(&b, 40.5) && pos(&b).unwrap() < 60.0).then_some(()) }).await;
+    grant(&a, &m, &b, "granted").await;
+    go(&b, "watch.how", json!({"how": "progressive"})).await;
     go(&b, "settings.set", json!({"down_limit_kbps": 0})).await;
     let done = until("complete", 60, || async { b.store.file(&m.hash).filter(|f| f.origin == "download") }).await;
     assert_eq!(std::fs::read(done.path).unwrap(), std::fs::read(&f).unwrap());
