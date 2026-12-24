@@ -9,7 +9,8 @@
 - **TMDB's live service.** Tested against a stand-in with the same answers. Kitsu is checked live.
 - **Gemma 4 without a graphics card.** The owner confirmed it works on their PC. On a test machine without a GPU it ran out of time; use Hy-MT2 or MADLAD there.
 - **Why Gemma sometimes writes without end.** The runaway answers are proven from the owner's logs and are now stopped, but Ollama doesn't record their text, so which lines set it off isn't known.
-- **Translation on a Domain network, or a standard Windows account.** Not tried.
+- **Translation on a Domain network, on a separate standard Windows account, with Tailscale disconnected, or while a film plays.** Not tried since the fix. A whole film on Windows 11 with all firewall profiles on was, without administrator rights, using the test engine rather than the installed app.
+- **Whole films with Hy-MT2 and MADLAD-400.** Only sample lines were tried, on a machine without a graphics card.
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
 
 ## Planned, not there yet
