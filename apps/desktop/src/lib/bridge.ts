@@ -31,7 +31,7 @@ export interface PlayerTick {
   media: string | null; position?: number | null; duration?: number | null; paused?: boolean; ready?: boolean; buffering?: boolean; cached?: number | null; drift?: number;
   detached?: boolean; error?: string | null; volume?: number; muted?: boolean; speed?: number; hwdec?: string | null; stream?: number | null; at?: number;
 }
-export interface SubJob { media: string; title: string; stage: string; progress: number | null; eta: number | null; model?: string; language?: string; device?: string | null; error?: string | null; note?: string; tracks: { lang: string; origin: string }[]; report?: { issues: string[]; flagged: number } }
+export interface SubJob { media: string; title: string; stage: string; progress: number | null; eta: number | null; model?: string; language?: string; device?: string | null; error?: string | null; note?: string; doing?: "loading" | "reconnecting" | null; tracks: { lang: string; origin: string }[]; report?: { issues: string[]; flagged: number } }
 
 export async function rpc<T = unknown>(method: string, params: unknown = {}): Promise<T> {
   if (native) {
