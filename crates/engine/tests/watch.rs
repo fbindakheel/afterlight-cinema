@@ -60,19 +60,24 @@ async fn four_ways_in_one_room() {
         "48k",
         &late,
     ]);
+    let parts = "[0:v]trim=0:40,setpts=PTS-STARTPTS[a];[0:a]atrim=0:40,asetpts=PTS-STARTPTS[b];[0:v]trim=46,setpts=PTS-STARTPTS[c];[0:a]atrim=46,asetpts=PTS-STARTPTS[d];[a][b][c][d]concat=n=2:v=1:a=1[v][s]";
     ffmpeg(&[
         "-i",
         f,
-        "-vf",
-        "select='not(between(t,40,46))',setpts=N/24/TB",
-        "-af",
-        "aselect='not(between(t,40,46))',asetpts=N/SR/TB",
+        "-filter_complex",
+        parts,
+        "-map",
+        "[v]",
+        "-map",
+        "[s]",
         "-c:v",
         "libx264",
         "-preset",
         "ultrafast",
         "-b:v",
         "500k",
+        "-c:a",
+        "aac",
         &cut,
     ]);
     let o = film(d.path(), "other.mkv", 99, 90, 1);
