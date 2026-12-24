@@ -190,6 +190,11 @@ async fn relay_down(State(app): State<App>, P((media, source)): P<(String, Strin
     let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1);
     let (hash, ticket) = rpc::ticket(&app, &user, &media, keep)?.map_err(|h| ApiError(StatusCode::FORBIDDEN, h.note().into()))?;
     let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).unwrap_or("bytes=0-").to_string();
+    // One piece of a lower quality instead of the file's own bytes, such as `720/12`.
+    let part = h.get("x-afterlight-part").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if part.len() > 20 || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/') {
+        return Err(ApiError::bad("Invalid request."));
+    }
     let owns: bool = rpc::sources(&app.db.lock(), &media)?.contains(&source);
     if !owns || !app.online(&source) {
         return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "That source is offline.".into()));
@@ -197,8 +202,8 @@ async fn relay_down(State(app): State<App>, P((media, source)): P<(String, Strin
     let (tx, rx) = oneshot::channel();
     let id = auth::random_id();
     app.live.lock().relays.insert(id.clone(), (source.clone(), tx));
-    app.send(&source, &json!({"t":"relay","id":id,"ticket":ticket,"hash":hash,"range":range,"need":need}));
-    match tokio::time::timeout(Duration::from_secs(12), rx).await {
+    app.send(&source, &json!({"t":"relay","id":id,"ticket":ticket,"hash":hash,"range":range,"need":need,"part":part}));
+    match tokio::time::timeout(Duration::from_secs(if part.is_empty() { 12 } else { 45 }), rx).await {
         Ok(Ok(body)) => Ok((StatusCode::PARTIAL_CONTENT, body).into_response()),
         _ => {
             app.live.lock().relays.remove(&id);

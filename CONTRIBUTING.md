@@ -17,6 +17,7 @@ node tests/ui/party.mjs /tmp/media /tmp/shots        # a whole party
 node tests/ui/ratings.mjs /tmp/media /tmp/shots      # ratings, privacy, window sizes
 node tests/ui/navigation.mjs /tmp/shots              # page changes
 node tests/ui/watch.mjs /tmp/media /tmp/shots        # four ways to watch
+node tests/ui/quality.mjs /tmp/shots                 # smaller pictures for slow connections
 python3 tests/make_speech_film.py <speech.wav> /tmp/sf && node tests/ui/subtitles.mjs /tmp/sf /tmp/shots
 ```
 

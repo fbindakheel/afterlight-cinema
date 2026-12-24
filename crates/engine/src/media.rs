@@ -132,6 +132,12 @@ pub async fn probe(ffprobe: &Path, p: &Path) -> Result<MediaInfo> {
     Ok(m)
 }
 
+/// When a file's first moment is, which players and FFmpeg count as zero. Never below that.
+pub async fn starts_at(ffprobe: &Path, p: &Path) -> f64 {
+    let o = command(ffprobe).args(["-v", "error", "-of", "csv=p=0", "-show_entries", "format=start_time"]).arg(p).output().await;
+    o.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).map_or(0.0, |s: f64| s.max(0.0))
+}
+
 pub fn kind(p: &Path, i: &Option<MediaInfo>) -> &'static str {
     let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match e.as_str() {

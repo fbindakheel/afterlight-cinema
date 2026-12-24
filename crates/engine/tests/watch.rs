@@ -14,7 +14,7 @@ async fn grant(a: &Arc<Engine>, m: &Media, b: &Arc<Engine>, state: &str) {
 }
 /// Where the film is for this person, in the room's time.
 fn place(e: &Arc<Engine>) -> Option<f64> {
-    pos(e).map(|p| p - e.play.s.lock().shift)
+    pos(e)
 }
 async fn together(v: &[&Arc<Engine>], limit: f64, what: &str) {
     let mut s = vec![];

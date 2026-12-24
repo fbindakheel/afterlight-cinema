@@ -6,6 +6,7 @@
 - **Own copies of commercial films.** The comparison was tested with made-up soundtracks, re-encoded, shifted, cut and swapped.
 - **The film showing behind the app.** Fixed from a user's recording, and an automated test on Windows proves the film's window is hidden outside the player. The fault never appeared on that test machine, so the user's PC has to confirm it.
 - **GPU overlays** such as NVIDIA's, 4K films, HDR, hardware decoding, long sessions, real microphones and CUDA.
+- **Smaller versions on graphics cards.** NVENC, Quick Sync and AMF are written and chosen by trying them, but no test machine had such a card; only encoding on the processor has run. HDR films are converted to ordinary color, checked with a made-up film only.
 - **TMDB's live service.** Tested against a stand-in with the same answers. Kitsu is checked live.
 - **Gemma 4 without a graphics card.** The owner confirmed it works on their PC. On a test machine without a GPU it ran out of time; use Hy-MT2 or MADLAD there.
 - **Why Gemma sometimes writes without end.** The runaway answers are proven from the owner's logs and are now stopped, but Ollama doesn't record their text, so which lines set it off isn't known.
@@ -13,7 +14,6 @@
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
 
 ## Planned, not there yet
-- Lower-quality streams for slow connections. See [decision 20](docs/DECISIONS.md).
 - OpenSubtitles or other online providers (needs the owner's API key and account).
 - Progressive subtitles while recognition is still running; subtitles appear when a track is complete.
 - GPU memory limits for models. Low-resource mode stops them entirely instead.
@@ -27,6 +27,8 @@
 - The interface is in English. Arabic content is laid out correctly throughout.
 
 ## Limits to know about
+- Dolby Vision films are offered only at original quality, and smaller versions carry the first four soundtracks in stereo. Both the sharer and the friend need 0.5.
+- A new quality shows once what is already buffered has played, up to about half a minute.
 - A finished download can't be recalled by the host.
 - Your own copy needs a soundtrack in common with the host's, unless it is the identical file. The person who shared the film has to be online for the first comparison.
 - Everyone should update. In rooms that ask before downloads, friends on 0.3 are told to update before they can stream or download.

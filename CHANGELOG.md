@@ -7,6 +7,12 @@
 - If someone stops being ready during the countdown, it stops and starts again when they are back. Pausing, seeking or changing the speed can no longer set the film off early.
 - Commands are scheduled further ahead when a friend is far away.
 
+**Smaller pictures for slow connections**
+- When a friend's line can't carry the original, your PC makes a smaller version for them while you watch: 4K, 1440p, 1080p, 720p, 480p or 360p, never larger than the film. It follows their connection up and down without a break, and stays in time with everyone.
+- *How I'm watching* in the player: automatic, the original, or a size. Each person has their own.
+- On NVIDIA, Intel or AMD graphics when they work, otherwise on the processor. Friends at the same quality share one. *Settings*, *Transfers*: how many at once, or never.
+- *Settings*, *Hosting* shows each friend's picture, bitrate, connection and method, what goes out, and how busy the processor and graphics card are.
+
 **Translation no longer appears to freeze**
 - Gemma sometimes kept writing without end. Each time cost about a minute with nothing moving, and asking again could end the same way. Such answers are now stopped within seconds, their finished lines are kept, and the rest is asked for in smaller groups. This was seen with Windows Firewall on and off: the firewall was not the cause, and no exception is needed.
 - Finished lines are saved as they arrive. A translation goes on from there after an error, after Ollama restarts, and after Afterlight is closed and opened again.

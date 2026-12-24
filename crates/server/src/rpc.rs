@@ -1464,7 +1464,16 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let mut out = vec![];
             for (u, room, net, watch, progress) in l {
                 let media = room.as_ref().and_then(|r| playback(&c, r).ok()).and_then(|p| p.media);
-                out.push(json!({"user": user(app, &c, &u)?, "room": room, "media": media, "net": net, "watch": watch, "progress": progress}));
+                let film = media.as_ref().and_then(|m| {
+                    c.query_row("SELECT title,hash,size,info FROM media WHERE id=?", [m], |r| {
+                        let i: MediaInfo = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default();
+                        let kbps = (r.get::<_, i64>(2)? as f64 * 8.0 / 1000.0 / i.duration.max(1.0)).round();
+                        let height = i.height.max(i.width * 9 / 16);
+                        Ok(json!({"title": r.get::<_, String>(0)?, "hash": r.get::<_, String>(1)?, "height": height, "kbps": kbps}))
+                    })
+                    .ok()
+                });
+                out.push(json!({"user": user(app, &c, &u)?, "room": room, "media": media, "film": film, "net": net, "watch": watch, "progress": progress}));
             }
             js(out)
         }

@@ -6,6 +6,7 @@ pub mod net;
 pub mod ollama;
 pub mod paths;
 pub mod player;
+pub mod quality;
 pub mod session;
 pub mod store;
 pub mod subgen;
@@ -14,6 +15,7 @@ pub mod subshare;
 pub mod timing;
 pub mod tls;
 pub mod transfer;
+pub mod usage;
 
 use afterlight_protocol::*;
 use anyhow::{Context, Result, anyhow, bail};
@@ -50,6 +52,10 @@ pub struct Engine {
     pub store: Store,
     pub dirs: Dirs,
     pub transfers: Transfers,
+    pub quality: quality::Encoders,
+    pub(crate) usage: usage::Usage,
+    #[allow(clippy::type_complexity)]
+    pub(crate) offers: Mutex<HashMap<String, (std::time::Instant, Vec<quality::Rung>, bool)>>,
     pub play: session::Playing,
     pub mpv_options: Vec<(String, String)>,
     /// Makes this PC's clock wrong by so many milliseconds. Only tests set it.
@@ -136,6 +142,8 @@ impl Engine {
         for d in [&dirs.data, &dirs.cache] {
             std::fs::create_dir_all(d)?;
         }
+        // Pieces of lower qualities are only worth keeping while the app runs.
+        let _ = std::fs::remove_dir_all(dirs.cache.join("quality"));
         let store = Store::open(&dirs.data)?;
         let e = Arc::new(Engine {
             store,
@@ -143,6 +151,9 @@ impl Engine {
             mpv_options,
             skew: 0.into(),
             transfers: Default::default(),
+            quality: Default::default(),
+            usage: Default::default(),
+            offers: Default::default(),
             play: Default::default(),
             ev: broadcast::channel(1024).0,
             link: Default::default(),
@@ -195,6 +206,8 @@ impl Engine {
             loop {
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 let Some(e) = w.upgrade() else { break };
+                e.quality_tidy();
+                e.usage.rest();
                 if e.transfers
                     .map
                     .lock()
@@ -433,7 +446,7 @@ impl Engine {
         } else {
             "lan"
         };
-        json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "reach": reach, "tailscale": self.tailscale().await, "public_hosting": s.public_hosting, "up_limit": s.up_limit_kbps, "uploads": self.uploads_view(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.0)})
+        json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "reach": reach, "tailscale": self.tailscale().await, "public_hosting": s.public_hosting, "up_limit": s.up_limit_kbps, "uploads": self.uploads_view(), "encoders": self.encoders_view(), "max_encoders": s.max_encoders, "usage": self.usage.now(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.0)})
     }
     /// Runs only when the user presses the button: asks the router to forward the two ports.
     async fn open_ports(&self) -> Result<Value> {
@@ -921,6 +934,8 @@ impl Engine {
             }
             "watch.state" => Ok(self.watch_view()),
             "watch.options" => self.watch_options().await,
+            "watch.qualities" => self.watch_qualities().await,
+            "watch.quality" => self.watch_quality(v["quality"].as_str().unwrap_or("")),
             "watch.how" => {
                 #[derive(Deserialize)]
                 struct A {

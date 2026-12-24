@@ -112,6 +112,8 @@ wire! {
         pub stage: String,
         /// Bytes per second and seconds left, while downloading.
         pub speed: f64, pub eta: Option<f64>,
+        /// Picture height, when they stream a lower quality than the original.
+        pub quality: Option<u32>,
     }
     /// How someone's PC reaches the host, as measured there. No addresses, so nobody learns where others live.
     #[derive(Default, PartialEq)]

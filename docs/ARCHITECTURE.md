@@ -6,6 +6,7 @@
                                                  engine (crates/engine)
    net        pinned TLS + WebSocket to one host, clock offset      transfer   chunked download/stream, peer server, loopback URL
    session    keeps libmpv on the room's timeline                   subgen     subtitle pipeline ──► worker.py (separate process)
+   quality    smaller versions for slow lines (FFmpeg)              usage      processor and graphics card load
    store      SQLite, Credential Manager                            subs       parse, validate, dual ASS
    timing     match subtitles to speech                             subshare   import, private and shared tracks
                                                         │ hosts, when enabled
@@ -22,6 +23,9 @@ The server stores an anchor `{media, position, at, paused, speed, rev, holding}`
 
 ## Transfers
 4 MiB chunks, each checked against a BLAKE3 manifest before being written or played, then the whole file is hashed again before an atomic rename. A *stream* is the same transfer with a 192 MB window ahead of the playhead; pressing Download upgrades it in place. When the disk or the cache is too small for the whole film, chunks further than 64 MB behind are given back to the disk. The player reads a loopback URL that blocks until the chunk it wants has been verified, and that chunk jumps the queue.
+
+## Smaller versions
+`quality.rs`. The PC that shared a film offers sizes no larger than the original (`/q/<hash>/info`) and makes `/q/<hash>/<height>/<n>` on request, with the same ticket as the original, directly or through the host's relay. FFmpeg writes one MPEG transport stream to a pipe, which is cut at the full pictures it was told to put every four seconds. Not reading the pipe is what makes FFmpeg wait. The friend's engine writes a playlist for its own player, picks a size for each piece from the speed of the last ones and what is buffered, and moves the clock by 10 s (`BASE`, the session's `shift`). At most `max_encoders` run at once; one nobody asks for stops after 45 s and its pieces go after ten minutes.
 
 ## Subtitles
 The host stores each shared file as it was, with `pieces` (from, scale, offset), a room `shift` and a revision. Every player builds its own corrected copy, so a change of timing is a small message. Personal delay is only a player setting. Private tracks stay in `data/my-subs`.

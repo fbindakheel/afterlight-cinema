@@ -25,6 +25,8 @@ export type EngineEvent =
 /** How this PC is getting the current film. There even while there is no player yet. */
 export interface WatchState {
   media: string | null; room?: string | null; solo?: boolean; how?: How | null; stage?: string; note?: string | null; asked?: boolean; done?: number | null; size?: number | null; speed?: number | null; eta?: number | null; kind?: string | null; status?: string | null; shift?: number; struggling?: boolean;
+  /** Picture height now, when it is a smaller version, and what was asked for: auto, original or a height. */
+  quality?: number | null; want?: string;
   check?: { busy: boolean; stage: string; progress?: number; name?: string; note?: string; exact?: boolean } | null;
 }
 export interface PlayerTick {

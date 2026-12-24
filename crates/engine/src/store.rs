@@ -91,6 +91,10 @@ pub struct Settings {
     pub person_up_kbps: u32,
     /// How this person usually watches: a `How` in lower case, or empty to be asked every time.
     pub watch_how: String,
+    /// For streams: `auto`, `original`, or the largest height, such as `720`.
+    pub quality: String,
+    /// Lower-quality versions this PC makes for friends at the same time. 0 turns that off.
+    pub max_encoders: u32,
     pub parallel_downloads: u32,
     /// Off by default: serving copies you downloaded uses your upload bandwidth.
     pub serve_downloads: bool,
@@ -119,6 +123,8 @@ impl Default for Settings {
             up_limit_kbps: 0,
             person_up_kbps: 0,
             watch_how: String::new(),
+            quality: "auto".into(),
+            max_encoders: 2,
             parallel_downloads: 2,
             serve_downloads: false,
             cache_gb: 30,

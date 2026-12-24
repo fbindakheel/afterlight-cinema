@@ -146,7 +146,8 @@ pub async fn shared(e: &Arc<Engine>, room: &str) -> Media {
     .await
 }
 pub fn pos(e: &Arc<Engine>) -> Option<f64> {
-    e.play.player.lock().as_ref()?.num("time-pos")
+    let raw = e.play.player.lock().as_ref()?.num("time-pos")?;
+    Some(raw - e.play.s.lock().shift)
 }
 pub fn paused(e: &Arc<Engine>) -> Option<bool> {
     Some(e.play.player.lock().as_ref()?.flag("pause"))
