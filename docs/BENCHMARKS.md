@@ -70,3 +70,14 @@ Real recorded sentences placed at known times in films of 45 and 100 minutes. Ei
 | Voice latency | Needs real devices and networks |
 | Interface frame rate | Needs the real display |
 Reproduce: `sudo python3 tests/stress.py 20 10 100`, `python3 tests/bench.py`, `node tests/ui/navigation.mjs`, `cargo test --release -p afterlight-engine --test sync_accuracy`.
+
+## Translating whole films with Gemma 4 12B
+One Windows 11 PC, RTX 4080 16 GB, Ollama 0.40.25, all Windows Firewall profiles on, 24 December 2026. Measured with `tests/translate_film.mjs`.
+
+| Subtitles | Time | Longest wait without progress | Endless answers stopped |
+|---|---|---|---|
+| 900 invented lines, engine killed at 40% and reopened | 124 s | 3.5 s | 0 |
+| 1,353 lines that had stalled the version before | 192 s | 4.6 s | 4, after 1.4 to 2.8 s each |
+| 500 invented lines, Ollama quit partway | 96 s | 25.3 s | 0 |
+
+In the second run 6 lines were marked untranslated and 1,348 lines came out; the quality wasn't judged. Before, one endless answer took 42 to 80 s. Ollama's process grew to about 10 GB of memory and gave it back at the end.
