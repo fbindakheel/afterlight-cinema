@@ -2,7 +2,7 @@
 //! Thin native shell: one window, one request command, one event stream.
 #[cfg(windows)]
 mod surface;
-use afterlight_engine::{Dirs, Engine};
+use afterlight_engine::{Dirs, Engine, update::Kind};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Emitter, Manager, State, WindowEvent};
@@ -115,12 +115,17 @@ fn main() {
                 let s = surface::create(window.hwnd()?.0 as _);
                 *engine.play.wid.lock() = Some(s as i64);
             }
+            engine.updates_begin(installed_as(), Box::new(run_installer));
             app.manage(engine.clone());
-            let handle = app.handle().clone();
+            let (handle, shown) = (app.handle().clone(), window.clone());
             tauri::async_runtime::spawn(async move {
                 let mut rx = engine.subscribe();
                 loop {
                     match rx.recv().await {
+                        // An update is next. Closing the window saves everything first.
+                        Ok(v) if v["t"] == "quit" => {
+                            let _ = shown.close();
+                        }
                         Ok(v) => {
                             #[cfg(windows)]
                             match v["t"].as_str() {
@@ -145,13 +150,52 @@ fn main() {
             // Saves transfer maps and tells the host we left, instead of just vanishing.
             if let (WindowEvent::Destroyed, Some(e)) = (e, w.try_state::<Eng>()) {
                 let e = e.inner().clone();
-                tauri::async_runtime::block_on(async move {
+                tauri::async_runtime::block_on(async {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), e.shutdown()).await;
                 });
+                if e.update_on_close() {
+                    w.app_handle().restart();
+                }
             }
         })
         .run(tauri::generate_context!())
         .expect("Afterlight Cinema couldn't start");
+}
+/// The setup program leaves its uninstaller beside the app, the MSI marks the app itself, and the zip does neither.
+fn installed_as() -> Kind {
+    let beside = |n: &str| std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(n).exists())) == Some(true);
+    if cfg!(debug_assertions) {
+        Kind::None
+    } else if beside("uninstall.exe") {
+        Kind::Setup
+    } else if matches!(tauri::utils::platform::bundle_type(), Some(tauri::utils::config::BundleType::Msi)) {
+        Kind::Msi
+    } else {
+        Kind::Portable
+    }
+}
+/// The engine has just checked this file's signature and still holds on to it.
+#[cfg(windows)]
+fn run_installer(p: &std::path::Path, kind: Kind, again: bool) -> anyhow::Result<()> {
+    let w = |s: &std::ffi::OsStr| std::os::windows::ffi::OsStrExt::encode_wide(s).chain([0]).collect::<Vec<u16>>();
+    let (file, args) = if kind == Kind::Msi {
+        let root = std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into());
+        let how = if again { "/passive AUTOLAUNCHAPP=True" } else { "/quiet" };
+        (PathBuf::from(root).join("System32\\msiexec.exe"), format!("/i \"{}\" {how} /norestart", p.display()))
+    } else {
+        (p.to_path_buf(), if again { "/P /UPDATE /R" } else { "/S /UPDATE" }.to_string())
+    };
+    let (verb, file, args) = (w("open".as_ref()), w(file.as_os_str()), w(args.as_ref()));
+    let r = unsafe {
+        let none = std::ptr::null();
+        windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), none, 1)
+    };
+    anyhow::ensure!(r as isize > 32, "code {}", r as isize);
+    Ok(())
+}
+#[cfg(not(windows))]
+fn run_installer(_: &std::path::Path, _: Kind, _: bool) -> anyhow::Result<()> {
+    anyhow::bail!("only on Windows")
 }
 fn mpv_options() -> Vec<(String, String)> {
     let o = if cfg!(windows) { "vo=gpu-next,gpu-api=d3d11,ao=wasapi" } else { "vo=null,ao=null" };

@@ -59,6 +59,21 @@ fn trouble(m: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_GATEWAY, m.into())
 }
 
+/// For the few public web services the app talks to, with ordinary certificate checks. Rooms use pinned ones.
+#[allow(deprecated)] // the same provider the server uses
+pub fn web() -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(6))
+        .user_agent(concat!("AfterlightCinema/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("static client settings")
+}
+
 impl Catalog {
     pub fn set_token(&self, t: Option<String>) {
         *self.token.lock() = t.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
@@ -66,22 +81,8 @@ impl Catalog {
     pub fn has_token(&self) -> bool {
         self.token.lock().is_some()
     }
-    #[allow(deprecated)] // the same provider the server uses
     fn http(&self) -> reqwest::Client {
-        self.http
-            .get_or_init(|| {
-                let _ = rustls::crypto::ring::default_provider().install_default();
-                let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-                let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
-                reqwest::Client::builder()
-                    .use_preconfigured_tls(tls)
-                    .timeout(Duration::from_secs(12))
-                    .connect_timeout(Duration::from_secs(6))
-                    .user_agent(concat!("AfterlightCinema/", env!("CARGO_PKG_VERSION")))
-                    .build()
-                    .expect("static client settings")
-            })
-            .clone()
+        self.http.get_or_init(web).clone()
     }
     /// Asks TMDB whether a key works, before it is kept.
     pub async fn check_token(&self, t: &str) -> anyhow::Result<()> {

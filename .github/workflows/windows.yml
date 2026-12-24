@@ -30,6 +30,8 @@ jobs:
       - name: Build installer
         working-directory: apps/desktop
         run: npm ci && npx tauri build --bundles nsis
+        # Public, so it is a variable and not a secret. Without it, the app announces new versions but doesn't install them.
+        env: { AFTERLIGHT_UPDATE_KEY: "${{ vars.AFTERLIGHT_UPDATE_KEY }}" }
       - name: Collect files
         run: bash scripts/package.sh
       - uses: actions/upload-artifact@v4
@@ -130,6 +132,20 @@ jobs:
           built=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM" -q .head_sha); tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" -q .sha)
           echo "built $built, tagged $tagged"; [ "$built" = "$tagged" ]
       - run: cd release && sha256sum -c SHA256SUMS.txt
+      - name: Sign the installers, so that installed copies accept them as updates
+        # Only here, after every check, and on a machine that built nothing.
+        env: { TAURI_SIGNING_PRIVATE_KEY: "${{ secrets.AFTERLIGHT_SIGNING_KEY }}", TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "${{ secrets.AFTERLIGHT_SIGNING_PASSWORD }}", PUBLIC: "${{ vars.AFTERLIGHT_UPDATE_KEY }}" }
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$PUBLIC" ]; then echo "::warning::No signing key is set up, so this release can't be installed by the app itself. See CONTRIBUTING.md."; exit 0; fi
+          V="$(node -p 'require("./apps/desktop/package.json").version')"
+          for f in release/*-setup.exe release/*.msi; do
+            [ -e "$f" ] || continue
+            npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "$V" "$f" >/dev/null; [ -s "$f.sig" ]
+          done
+          # The key in the app has to be the other half of the one used here, or nobody could update.
+          sudo apt-get install -y --no-install-recommends minisign >/dev/null
+          base64 -d <<< "$PUBLIC" > key.pub
+          for s in release/*.sig; do base64 -d "$s" > one.minisig; minisign -V -p key.pub -x one.minisig -m "${s%.sig}"; done
       - name: Publish
         run: |
           # The release may already exist, when its tag was made on the Releases page.

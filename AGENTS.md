@@ -50,6 +50,7 @@ Then the interface tests for what you touched. They need Linux with Google Chrom
 | Any page | `node tests/ui/navigation.mjs /tmp/shots` |
 | Playback, streaming, downloads, rooms | `node tests/ui/watch.mjs /tmp/media /tmp/shots` |
 | Smaller versions, hosting page | `node tests/ui/quality.mjs /tmp/shots` |
+| Updates | `node tests/ui/update.mjs /tmp/shots` |
 | Ratings | `node tests/ui/ratings.mjs /tmp/media /tmp/shots` |
 | Subtitles | `node tests/ui/subtitles.mjs` (its film: see `CONTRIBUTING.md`) |
 | Translation | `node tests/ui/translator.mjs /tmp/shots`; with real models, `tests/translate_film.mjs` |
@@ -61,7 +62,7 @@ On Windows, run what you can and open a pull request: CI runs all of these. Repo
 - Publish a release, push a tag, or push to `main`. Pushing a `v*` tag starts a release.
 - Force-push, rewrite history, or delete branches, tags or releases.
 - Choose a license, make the app cost money, or add cloud accounts, a paid service, telemetry, or a relay or TURN server.
-- Add automatic updates. They need a signing key that only the owner may hold.
+- Create, ask for or handle the key that signs updates. Only the owner may hold it: see `CONTRIBUTING.md`.
 - Bundle GPL or non-commercial components. Check the license of every new dependency, then run `python3 scripts/notices.py`.
 
 **Never**

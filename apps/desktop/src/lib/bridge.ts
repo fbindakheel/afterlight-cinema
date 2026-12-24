@@ -18,7 +18,7 @@ export type EngineEvent =
   | { t: "roulette"; room: string; by: string; id: string; title: string }
   | { t: "subjob"; job: SubJob }
   | ({ t: "player" } & PlayerTick)
-  | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" }
+  | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" } | { t: "update" } | { t: "quit" }
   | { t: "subs.local" } | { t: "subsync"; job?: { id: string; stage: string; moved?: number; error?: string } | null }
   | { t: "finished"; media: string; room: string }
   | { t: "link"; up: boolean } | { t: "host"; error?: string };

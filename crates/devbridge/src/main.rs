@@ -63,6 +63,13 @@ async fn main() -> anyhow::Result<()> {
         opts,
     )
     .await?;
+    // The interface test for updates brings its own list, files and key.
+    if let Ok(from) = std::env::var("AFTERLIGHT_TEST_UPDATES") {
+        *e.updates.list.lock() = format!("{from}/list");
+        *e.updates.files.lock() = format!("{from}/files");
+        *e.updates.key.lock() = std::env::var("AFTERLIGHT_TEST_KEY").ok();
+        e.updates_begin(afterlight_engine::update::Kind::Setup, Box::new(|_, _, _| Ok(())));
+    }
     let ev =
         get(|State((e, _)): State<S>| async move {
             Sse::new(tokio_stream::wrappers::BroadcastStream::new(e.subscribe()).filter_map(|x| async {

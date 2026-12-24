@@ -15,6 +15,7 @@ pub mod subshare;
 pub mod timing;
 pub mod tls;
 pub mod transfer;
+pub mod update;
 pub mod usage;
 
 use afterlight_protocol::*;
@@ -54,6 +55,7 @@ pub struct Engine {
     pub transfers: Transfers,
     pub quality: quality::Encoders,
     pub(crate) usage: usage::Usage,
+    pub updates: update::Updates,
     #[allow(clippy::type_complexity)]
     pub(crate) offers: Mutex<HashMap<String, (std::time::Instant, Vec<quality::Rung>, bool)>>,
     pub play: session::Playing,
@@ -153,6 +155,7 @@ impl Engine {
             transfers: Default::default(),
             quality: Default::default(),
             usage: Default::default(),
+            updates: Default::default(),
             offers: Default::default(),
             play: Default::default(),
             ev: broadcast::channel(1024).0,
@@ -1167,6 +1170,7 @@ impl Engine {
                 self.emit(json!({"t":"settings"}));
                 ok()
             }
+            m if m.starts_with("update.") => self.update_call(m, v).await,
             _ => bail!("Unknown method {method}."),
         }
     }

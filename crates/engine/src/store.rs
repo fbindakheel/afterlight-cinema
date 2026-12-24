@@ -112,6 +112,15 @@ pub struct Settings {
     pub ai_device: String,
     pub low_resource: bool,
     pub detached_window: bool,
+    /// Days between looking for a new version. 0 means never by itself.
+    pub update_every: u32,
+    /// `stable`, `beta`, or empty: whatever kind is running now.
+    pub update_channel: String,
+    pub update_last: i64,
+    pub update_later: i64,
+    pub update_skip: String,
+    /// The version an installer was started for, to see on the next start whether it arrived.
+    pub update_to: String,
     /// Free-form interface preferences (appearance, subtitle style, shortcuts), owned by the UI.
     pub ui: serde_json::Value,
 }
@@ -140,6 +149,12 @@ impl Default for Settings {
             ai_device: "auto".into(),
             low_resource: false,
             detached_window: false,
+            update_every: 1,
+            update_channel: String::new(),
+            update_last: 0,
+            update_later: 0,
+            update_skip: String::new(),
+            update_to: String::new(),
             ui: serde_json::json!({}),
         }
     }

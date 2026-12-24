@@ -135,7 +135,8 @@ export function startEvents() {
       case "transfers": if (!dlTimer) dlTimer = window.setTimeout(() => { dlTimer = 0; inv("dl"); inv("local"); }, 400); break;
       case "shares": inv("shares"); inv("local"); break;
       case "ai": inv("ai"); break;
-      case "settings": inv("settings"); break;
+      case "settings": inv("settings"); inv("update"); break;
+      case "update": inv("update"); break;
       case "host": inv("host"); if (e.error) toast(e.error, true); break;
     }
   });

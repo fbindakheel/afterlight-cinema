@@ -30,3 +30,10 @@ python3 tests/make_speech_film.py <speech.wav> /tmp/sf && node tests/ui/subtitle
 - Credit people for what they did. Alhariri-1 suggested Ratings; keep that in the README, the app and future release notes.
 
 **Release.** Set the version in `Cargo.toml` and `apps/desktop/package.json`, update `CHANGELOG.md` and `docs/RELEASE_NOTES.md`, commit, then push a tag such as `v0.3.0-beta`. GitHub builds on Windows, installs the result, upgrades the previous release, holds a watch party, uninstalls it, and publishes only if all of that passes. It then downloads the files as a stranger would. The download links in the README name a version: change them too (the build stops if you forget). Tags with a hyphen become pre-releases.
+
+**Signing updates, once, by the owner.** The app installs a new version by itself only if it was signed with the owner's key. Until this is done, it only says that a version is out.
+1. On your own PC: `cd apps/desktop && npm ci && npx tauri signer generate -w "%USERPROFILE%\afterlight-update.key"`, and choose a password. Keep that file and the password somewhere safe, with a copy that isn't on this PC. If they are lost, everyone has to install the next version by hand once. If someone else gets them, they can make updates your friends' PCs accept.
+2. On GitHub, *Settings*, *Secrets and variables*, *Actions*: under *Secrets*, add `AFTERLIGHT_SIGNING_KEY` with the contents of that file, and `AFTERLIGHT_SIGNING_PASSWORD`. Under *Variables*, add `AFTERLIGHT_UPDATE_KEY` with the contents of `afterlight-update.key.pub`.
+3. Release as usual. The workflow signs the installers after all checks have passed and proves that the two halves match. Copies installed from that release on can update themselves; older ones need this version by hand.
+
+Never put the private key in the repository, an issue, a chat or a log.

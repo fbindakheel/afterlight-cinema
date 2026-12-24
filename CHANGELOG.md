@@ -13,6 +13,10 @@
 - On NVIDIA, Intel or AMD graphics when they work, otherwise on the processor. Friends at the same quality share one. *Settings*, *Transfers*: how many at once, or never.
 - *Settings*, *Hosting* shows each friend's picture, bitrate, connection and method, what goes out, and how busy the processor and graphics card are.
 
+**Updates**
+- Afterlight looks for new versions on GitHub every day, week or month, or only when asked. *Settings*, *About* shows what's new, downloads it, and installs it now or when you close the app.
+- A download is installed only if its signature is the owner's. Never during a film, never an older version, and your data stays where it is. The first signed release has to be installed by hand.
+
 **Translation no longer appears to freeze**
 - Gemma sometimes kept writing without end. Each time cost about a minute with nothing moving, and asking again could end the same way. Such answers are now stopped within seconds, their finished lines are kept, and the rest is asked for in smaller groups. This was seen with Windows Firewall on and off: the firewall was not the cause, and no exception is needed.
 - Finished lines are saved as they arrive. A translation goes on from there after an error, after Ollama restarts, and after Afterlight is closed and opened again.
