@@ -32,6 +32,10 @@ enum In {
     Ping {
         c: i64,
     },
+    /// How this person's PC reaches the host.
+    Net {
+        net: Net,
+    },
     /// The room this window is showing; null when none.
     Active {
         room: Option<String>,
@@ -73,7 +77,7 @@ async fn run(app: App, user: String, sock: WebSocket, ip: SocketAddr) {
         l.next_conn += 1;
         let id = l.next_conn;
         let v = l.conns.entry(user.clone()).or_default();
-        v.push(Conn { id, tx: tx.clone(), room: None, endpoint: None });
+        v.push(Conn { id, tx: tx.clone(), room: None, endpoint: None, net: None });
         (id, v.len() == 1)
     };
     // Only the registry owns the sender: dropping a connection there must really close it.
@@ -154,6 +158,19 @@ fn handle(app: &App, user: &str, id: u64, m: In, ip: SocketAddr) {
                 c.endpoint = endpoint;
             }
             rpc::sources_changed(app, user);
+        }
+        In::Net { mut net } => {
+            net.kind.retain(|c| c.is_ascii_lowercase() || c == '-');
+            net.kind.truncate(20);
+            let room = {
+                let mut l = app.live.lock();
+                let Some(c) = l.conns.get_mut(user).and_then(|v| v.iter_mut().find(|c| c.id == id)) else { return };
+                c.net = Some(net.clone());
+                c.room.clone()
+            };
+            if let Some(r) = room {
+                app.broadcast(&r, json!({"t":"net","room":r,"user":user,"net":net}));
+            }
         }
         In::Active { room } => {
             let room = room.filter(|r| member(r).is_some());

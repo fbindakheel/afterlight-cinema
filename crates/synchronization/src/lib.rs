@@ -33,6 +33,16 @@ impl ClockEstimator {
     pub fn rtt(&self) -> Option<f64> {
         self.samples.iter().map(|s| s.0).min_by(f64::total_cmp)
     }
+    /// Typical difference between one round trip and the next.
+    pub fn jitter(&self) -> Option<f64> {
+        let v: Vec<f64> = self.samples.iter().map(|s| s.0).collect();
+        if v.len() < 5 {
+            return None;
+        }
+        let mut d: Vec<f64> = v.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+        d.sort_by(f64::total_cmp);
+        Some(d[d.len() / 2])
+    }
     pub fn reset(&mut self) {
         self.samples.clear();
     }

@@ -1019,6 +1019,7 @@ mod tests {
             return;
         }
         let a: App = Arc::new(Inner {
+            addrs: Default::default(),
             db: Mutex::new(db::open(None).unwrap()),
             live: Default::default(),
             limiter: Default::default(),
@@ -1056,6 +1057,7 @@ mod tests {
     async fn ratings_from_search_to_statistics() {
         sources().await;
         let a: App = Arc::new(Inner {
+            addrs: Default::default(),
             db: Mutex::new(db::open(None).unwrap()),
             live: Default::default(),
             limiter: Default::default(),

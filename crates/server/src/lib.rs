@@ -62,6 +62,7 @@ pub(crate) struct Conn {
     pub tx: Tx,
     pub room: Option<String>,
     pub endpoint: Option<Endpoint>,
+    pub net: Option<Net>,
 }
 #[derive(Default, Clone)]
 pub(crate) struct Seat {
@@ -99,6 +100,8 @@ pub struct Inner {
     pub(crate) key: SigningKey,
     pub(crate) setup_code: String,
     pub catalog: catalog::Catalog,
+    /// Where members can reach this host, as far as its owner allows.
+    pub addrs: Mutex<Vec<String>>,
 }
 pub type App = Arc<Inner>;
 
@@ -232,6 +235,26 @@ impl Drop for Guard {
     }
 }
 
+/// Up to 4 MB of noise for measuring a connection. Members only, and not often.
+async fn speed(State(app): State<App>, h: HeaderMap) -> R<Response> {
+    let user = app.user_of(&h)?;
+    if !app.limiter.lock().allow(&format!("speed:{user}"), 2.0, 0.1) {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Just measured. Try again in a few seconds.".into()));
+    }
+    let mut x = now_ms() as u64 | 1;
+    let noise: Vec<u8> = (0..32 * 1024)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()
+        })
+        .collect();
+    let piece = axum::body::Bytes::from(noise);
+    let s = futures_util::stream::iter((0..16).map(move |_| Ok::<_, std::io::Error>(piece.clone())));
+    Ok(Body::from_stream(s).into_response())
+}
+
 pub struct Running {
     pub addr: SocketAddr,
     pub fingerprint: String,
@@ -251,6 +274,18 @@ impl Running {
     pub fn drop_connections(&self, user: &str) {
         if let Some(v) = self.app.live.lock().conns.get_mut(user) {
             v.clear();
+        }
+    }
+    /// Where this host can be reached. People already connected learn about changes, so an old invitation
+    /// keeps working after the host's network changes.
+    pub fn set_addrs(&self, addrs: Vec<String>) {
+        if *self.app.addrs.lock() == addrs {
+            return;
+        }
+        *self.app.addrs.lock() = addrs.clone();
+        let l: Vec<String> = self.connected();
+        for u in l {
+            self.app.send(&u, &json!({"t":"addrs","addrs":addrs}));
         }
     }
     pub fn connected(&self) -> Vec<String> {
@@ -328,9 +363,11 @@ pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
         key,
         setup_code: auth::invite_code(),
         catalog: Default::default(),
+        addrs: Default::default(),
     });
     let router = Router::new()
         .route("/api/{method}", post(api))
+        .route("/speed", get(speed))
         .route("/ws", get(ws::upgrade))
         .route("/relay/{media}/{source}", get(relay_down))
         .route("/relay-up/{id}", post(relay_up).layer(DefaultBodyLimit::disable()))

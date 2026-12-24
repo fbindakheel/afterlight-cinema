@@ -54,6 +54,12 @@ pub struct Session {
     last_tick: Option<Instant>,
     seek_at: Option<Instant>,
 }
+impl Session {
+    /// Whether the player depends on the connection right now.
+    pub fn how_is_remote(&self) -> bool {
+        self.opened && !halted(&self.playback) && matches!(self.how, Some(How::Stream | How::Progressive))
+    }
+}
 pub struct Playing {
     pub s: Mutex<Session>,
     pub player: Mutex<Option<Arc<Player>>>,
@@ -513,11 +519,9 @@ impl Engine {
             _ => {
                 // While the host thinks about it, the film can already be streamed.
                 let kept = t.as_ref().is_some_and(|t| *t.kind.lock() == crate::transfer::Kind::Download);
-                if how == How::Progressive && !kept {
-                    if self.barred(How::Stream, m).is_some() {
-                        let on = self.transfers.asked.lock().contains_key(&m.hash);
-                        return wait(if on { "asking" } else { "failed" }, note.or_else(|| asked_note("denied")), Some(how));
-                    }
+                if how == How::Progressive && !kept && self.barred(How::Stream, m).is_some() {
+                    let on = self.transfers.asked.lock().contains_key(&m.hash);
+                    return wait(if on { "asking" } else { "failed" }, note.or_else(|| asked_note("denied")), Some(how));
                 }
                 if !kept
                     || t.is_some_and(|t| matches!(t.status(), crate::transfer::Status::Paused | crate::transfer::Status::Failed))

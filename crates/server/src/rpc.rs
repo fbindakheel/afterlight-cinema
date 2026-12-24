@@ -611,7 +611,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
         }
         "me" => js(user(app, &app.db.lock(), me)?),
         "server.info" => js(
-            json!({"name": app.db.lock().query_row("SELECT display_name FROM users ORDER BY created LIMIT 1", [], |r| r.get::<_, String>(0))?, "ticket_key": auth::public_key(&app.key), "version": env!("CARGO_PKG_VERSION")}),
+            json!({"name": app.db.lock().query_row("SELECT display_name FROM users ORDER BY created LIMIT 1", [], |r| r.get::<_, String>(0))?, "ticket_key": auth::public_key(&app.key), "version": env!("CARGO_PKG_VERSION"), "addrs": *app.addrs.lock()}),
         ),
         "profile.update" => {
             #[derive(Deserialize)]
@@ -766,14 +766,19 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let members = ms
                 .into_iter()
                 .map(|(u, r)| {
-                    let s: Seat = app.live.lock().seats.get(&(a.room.clone(), u.clone())).cloned().unwrap_or_default();
+                    let (s, lost, net): (Seat, _, _) = {
+                        let (l, k) = (app.live.lock(), (a.room.clone(), u.clone()));
+                        let net = l.conns.get(&u).and_then(|c| c.iter().rev().find_map(|c| c.net.clone()));
+                        (l.seats.get(&k).cloned().unwrap_or_default(), l.lost.get(&k).copied(), net)
+                    };
                     Ok(Member {
                         in_room: here.contains(&u),
                         user: user(app, &c, &u)?,
                         role: Role::parse(&r),
                         ready: s.ready,
                         watch: s.watch,
-                        lost: app.live.lock().lost.get(&(a.room.clone(), u.clone())).copied(),
+                        net,
+                        lost,
                         progress: s.progress,
                         in_voice: s.voice,
                         muted: s.muted,
@@ -2051,6 +2056,7 @@ mod tests {
     use std::sync::Arc;
     fn app() -> App {
         Arc::new(Inner {
+            addrs: Default::default(),
             db: parking_lot::Mutex::new(db::open(None).unwrap()),
             live: Default::default(),
             limiter: Default::default(),
@@ -2191,6 +2197,7 @@ mod tests {
             tx,
             room: Some(room.into()),
             endpoint: None,
+            net: None,
         });
         entered_room(a, who, room);
     }

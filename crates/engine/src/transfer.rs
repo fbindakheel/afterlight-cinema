@@ -249,6 +249,8 @@ struct St {
     bytes: u64,
     meter: (Instant, u64, f64),
     rejected: u32,
+    /// When a stream that can't keep up last made us look for a better path.
+    looked: Option<Instant>,
 }
 
 impl Transfer {
@@ -266,6 +268,16 @@ impl Transfer {
         }
         self.changed.notify_waiters();
         self.wake.notify_waiters();
+    }
+    /// Slower than the film itself. True at most once in three minutes.
+    fn short(&self) -> bool {
+        let mut s = self.st.lock();
+        let rate = self.media.size as f64 / self.media.info.duration.max(1.0);
+        let yes = s.meter.2 > 0.0 && s.meter.2 < rate && s.looked.is_none_or(|t| t.elapsed().as_secs() > 180);
+        if yes {
+            s.looked = Some(Instant::now());
+        }
+        yes
     }
     /// Whether a player is blocked right now.
     fn hungry(&self) -> bool {
@@ -473,6 +485,16 @@ pub struct Transfers {
     /// Skips direct routes; used to exercise the relay in tests.
     pub relay_only: AtomicBool,
 }
+impl Transfers {
+    /// After a network change every path has to prove itself again.
+    pub fn forget_routes(&self) {
+        self.routes.lock().clear();
+        self.clients.lock().clear();
+        for t in self.map.lock().values() {
+            t.nudge();
+        }
+    }
+}
 #[derive(Clone, Default)]
 pub struct Probe {
     /// Bytes per second. `None` while measuring, 0 when it couldn't be measured.
@@ -670,6 +692,7 @@ impl Engine {
                 bytes,
                 meter: (Instant::now(), 0, 0.0),
                 rejected: 0,
+                looked: None,
             }),
             media,
             host,
@@ -916,6 +939,10 @@ impl Engine {
                     }
                     t.changed.notify_waiters();
                     t.measure();
+                    // Watching, waiting, and too slow for this film: see whether another path does better.
+                    if need == NOW && t.short() {
+                        self.transfers.routes.lock().clear();
+                    }
                     // The map is saved after the data it describes, so a crash can only under-report.
                     if saved.elapsed() > Duration::from_secs(3) {
                         saved = Instant::now();
@@ -981,7 +1008,7 @@ impl Engine {
             bail!("Nobody who has this file is online. It will continue when they come back.");
         }
         let s = &sources[(i + fails as usize) % sources.len()];
-        let (route, label) = self.route(&link, s).await;
+        let (route, label) = self.route(&link, s, &t.media, &v).await;
         let (a, n) = (i as u64 * CHUNK, t.len(i));
         self.transfers.down.take(n as usize).await;
         let req = file_request(&route, &link, &t.media, s, &v, *t.kind.lock() == Kind::Download, need);
@@ -1006,6 +1033,9 @@ impl Engine {
             Ok(b) => b,
             Err(e) => {
                 self.transfers.routes.lock().remove(&s.user);
+                if let Route::Direct(_, a) = &*route {
+                    self.learn(a, |p| p.fails += 1);
+                }
                 *t.sources.lock() = None;
                 tracing::debug!("chunk {i}: {e:?}");
                 bail!("Lost the connection to the source. Retrying.");
@@ -1029,8 +1059,31 @@ impl Engine {
         Ok(label)
     }
 
+    /// A megabyte at most, two seconds at most.
+    async fn try_path(&self, c: &reqwest::Client, addr: &str, m: &Media, v: &Value) -> Option<f64> {
+        let n = m.size.min(1 << 20);
+        if n < 1 << 18 {
+            return None;
+        }
+        let res = c
+            .get(format!("https://{addr}/f/{}", m.hash))
+            .header("x-afterlight-ticket", v["ticket"].as_str().unwrap_or(""))
+            .header("x-afterlight-need", SOON.to_string())
+            .header("range", format!("bytes=0-{}", n - 1))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let (mut s, mut got, t) = (res.bytes_stream(), 0usize, Instant::now());
+        let stop = tokio::time::Instant::now() + Duration::from_secs(2);
+        while let Ok(Some(Ok(b))) = tokio::time::timeout_at(stop, s.next()).await {
+            got += b.len();
+        }
+        (got > 64 * 1024).then(|| got as f64 / t.elapsed().as_secs_f64().max(0.001))
+    }
     /// Direct if any advertised address answers with the right certificate, else through the host.
-    async fn route(&self, link: &Link, s: &Source) -> (Arc<Route>, String) {
+    async fn route(&self, link: &Link, s: &Source, m: &Media, v: &Value) -> (Arc<Route>, String) {
         let label = |r: &Route| match r {
             Route::Direct(_, a) => format!("direct · {a}"),
             Route::Relay => "relayed through the host's PC".into(),
@@ -1054,25 +1107,21 @@ impl Engine {
                     addrs.push(a);
                 }
             }
-            let tries: Vec<_> = addrs
-                .into_iter()
-                .take(14)
-                .map(|a| {
-                    let c = c.clone();
-                    Box::pin(async move {
-                        c.get(format!("https://{a}/ping"))
-                            .timeout(Duration::from_millis(2500))
-                            .send()
-                            .await?
-                            .error_for_status()
-                            .map(|_| a)
-                    })
-                })
-                .collect();
-            if !tries.is_empty()
-                && let Ok((a, _)) = futures_util::future::select_ok(tries).await
-            {
-                route = Route::Direct(c, a);
+            let mut found = self.best(&c, &addrs, "/ping", None).await;
+            // Two ways across the internet and no idea which is faster: a short transfer over each settles it.
+            let far = |a: &crate::paths::Answer| !matches!(a.kind, "loopback" | "lan");
+            if found.len() > 1 && far(&found[0]) && found[0].kind != found[1].kind {
+                for a in found.iter().take(2) {
+                    if self.path_speed(&a.addr).is_none()
+                        && let Some(x) = self.try_path(&c, &a.addr, m, v).await
+                    {
+                        self.learn(&a.addr, |p| p.speed = x);
+                    }
+                }
+                found = self.ranked(found);
+            }
+            if let Some(a) = found.first() {
+                route = Route::Direct(c, a.addr.clone());
             }
         }
         let r = Arc::new(route);
@@ -1345,7 +1394,7 @@ impl Engine {
         }
         let sources: Vec<Source> = serde_json::from_value(v["sources"].clone())?;
         let s = sources.first().ok_or_else(|| anyhow!("Nobody who has this file is online."))?;
-        let (route, _) = self.route(&link, s).await;
+        let (route, _) = self.route(&link, s, m, &v).await;
         let n = m.size.min(CHUNK);
         let res = file_request(&route, &link, m, s, &v, keep, SOON)
             .header("range", format!("bytes=0-{}", n - 1))
@@ -1374,8 +1423,19 @@ impl Engine {
                 self.emit(json!({"t":"watch.probe"}));
             }
         }
-        if let Some(p) = self.transfers.probes.lock().get_mut(&m.hash) {
-            p.chunk = Some(got.freeze());
+        let speed = {
+            let mut l = self.transfers.probes.lock();
+            let p = l.get_mut(&m.hash);
+            p.and_then(|p| {
+                p.chunk = Some(got.freeze());
+                p.speed
+            })
+        };
+        if let Some(x) = speed {
+            self.learn(&format!("host:{}", link.fp()), |p| p.speed = x);
+            if let Route::Direct(_, a) = &*route {
+                self.learn(a, |p| p.speed = x);
+            }
         }
         Ok(())
     }

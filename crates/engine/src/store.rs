@@ -99,6 +99,8 @@ pub struct Settings {
     pub host_port: u16,
     pub peer_port: u16,
     pub public_addr: String,
+    /// The host agreed to be reachable from the internet, so public addresses may go into invitations.
+    pub public_hosting: bool,
     pub auto_subtitles: bool,
     pub asr_model: String,
     pub translator: String,
@@ -124,6 +126,7 @@ impl Default for Settings {
             host_port: 47800,
             peer_port: 47801,
             public_addr: String::new(),
+            public_hosting: false,
             auto_subtitles: true,
             asr_model: "large-v3-turbo".into(),
             translator: "auto".into(),

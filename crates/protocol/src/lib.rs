@@ -93,6 +93,7 @@ wire! {
         #[serde(default)] pub watch: Watching,
         /// When their connection dropped, until they return or leave on purpose.
         #[serde(default)] #[ts(type = "number | null")] pub lost: Option<i64>,
+        #[serde(default)] pub net: Option<Net>,
     }
     /// What one person's computer is doing to get the current film on screen.
     #[derive(Default, PartialEq)]
@@ -103,6 +104,20 @@ wire! {
         pub stage: String,
         /// Bytes per second and seconds left, while downloading.
         pub speed: f64, pub eta: Option<f64>,
+    }
+    /// How someone's PC reaches the host, as measured there. No addresses, so nobody learns where others live.
+    #[derive(Default, PartialEq)]
+    #[serde(default)]
+    pub struct Net {
+        /// local | lan | tailscale-direct | tailscale-relay | tailscale | virtual | public
+        pub kind: String,
+        /// Milliseconds there and back, and how much that varies.
+        pub rtt: Option<f64>, pub jitter: Option<f64>,
+        /// Bytes per second, from the last measured transfer.
+        pub speed: Option<f64>,
+        /// Times the connection dropped since the app opened.
+        pub drops: u32,
+        #[ts(type = "number")] pub at: i64,
     }
     /// What the people who run a room allow. Checked on the host.
     #[derive(PartialEq)]

@@ -4,17 +4,17 @@ use crate::{Engine, store::Host, tls};
 use afterlight_protocol::*;
 use afterlight_sync::ClockEstimator;
 use anyhow::{Result, anyhow, bail};
-use futures_util::{SinkExt, StreamExt, future::select_ok};
+use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::{
     Connector,
     tungstenite::{Message as M, client::IntoClientRequest},
@@ -29,23 +29,37 @@ pub struct Link {
     addr: Mutex<String>,
     tx: mpsc::Sender<Value>,
     pub active: Mutex<Option<String>>,
+    /// Asks for another look at which path is best.
+    pub look: Notify,
+    pub drops: AtomicU32,
+    /// The connection is being moved to a better path on purpose.
+    moving: Mutex<bool>,
 }
 
-/// Finds the first address that answers with the pinned certificate.
-pub async fn locate(http: &reqwest::Client, addrs: &[String]) -> Result<String> {
+/// Finds the best address that answers with the pinned certificate.
+pub async fn locate(eng: &Engine, http: &reqwest::Client, addrs: &[String]) -> Result<String> {
     if addrs.is_empty() {
         bail!("This invitation has no address in it. Ask the host for a new link.");
     }
-    let tries = addrs.iter().take(12).map(|a| {
-        let (h, a) = (http.clone(), a.clone());
-        Box::pin(async move {
-            h.post(format!("https://{a}/api/ping")).json(&json!({})).timeout(Duration::from_secs(5)).send().await.map(|_| a)
-        })
-    });
-    select_ok(tries).await.map(|x| x.0).map_err(|e| {
-        tracing::info!("no route to host: {e:?}");
-        anyhow!("Couldn't reach the host. Check that their Afterlight is open and hosting. If you aren't on the same network, both of you need the same private network (such as Tailscale) or the host needs a forwarded port.")
-    })
+    if let Some(a) = eng.best(http, addrs, "/api/ping", None).await.into_iter().next() {
+        return Ok(a.addr);
+    }
+    // Say what would actually help, as far as this PC can tell.
+    let private = addrs.iter().any(|a| crate::paths::kind_of(a) == "tailscale");
+    let help = match (private, eng.tailscale().await.state.as_str()) {
+        (true, "missing") => {
+            "This host can be reached through Tailscale, which isn't installed on this PC. Install it, ask the host to share their PC with you, then try again."
+        }
+        (true, "login") => "Tailscale is installed but you aren't signed in to it. Sign in, then try again.",
+        (true, "stopped") => "Tailscale is installed but not connected. Open it and connect, then try again.",
+        (true, _) => {
+            "Tailscale is on, but the host's PC didn't answer. Check that their Afterlight is open and hosting, and that they shared their PC with you in Tailscale."
+        }
+        _ => {
+            "Check that their Afterlight is open and hosting. If you aren't on the same network, the easiest fix is Tailscale on both PCs, and then a new invitation."
+        }
+    };
+    bail!("Couldn't reach the host. {help}")
 }
 pub async fn post(http: &reqwest::Client, addr: &str, token: Option<&str>, method: &str, v: &Value) -> Result<Value> {
     let mut r = http.post(format!("https://{addr}/api/{method}")).json(v).timeout(Duration::from_secs(30));
@@ -94,6 +108,9 @@ impl Link {
             addr: Mutex::new(addr),
             tx,
             active: Default::default(),
+            look: Notify::new(),
+            drops: 0.into(),
+            moving: Default::default(),
         });
         (l.clone(), tokio::spawn(l.run(eng, rx)))
     }
@@ -108,15 +125,75 @@ impl Link {
             if self.up.swap(false, Ordering::SeqCst) {
                 eng.emit(json!({"t":"link","up":false}));
                 wait = 400;
+                if !std::mem::take(&mut *self.moving.lock()) {
+                    self.drops.fetch_add(1, Ordering::SeqCst);
+                    eng.learn(&self.addr(), |p| p.fails += 1);
+                }
             }
             tokio::time::sleep(Duration::from_millis(wait)).await;
             wait = (wait * 2).min(8000);
             // The host may have moved to another address, e.g. from home Wi-Fi to a private network.
             let addrs = self.host.lock().addrs.clone();
-            if let Ok(a) = locate(&self.http, &addrs).await {
-                *self.addr.lock() = a;
+            if let Some(a) = eng.best(&self.http, &addrs, "/api/ping", None).await.first() {
+                *self.addr.lock() = a.addr.clone();
             }
         }
+    }
+
+    /// Sees whether another address would be clearly better. The current connection stays up meanwhile.
+    fn look_around(&self, eng: &Arc<Engine>, found: mpsc::Sender<String>) {
+        let (eng, http, addrs, now) = (eng.clone(), self.http.clone(), self.host.lock().addrs.clone(), self.addr());
+        if self.host.lock().own || addrs.len() < 2 {
+            return;
+        }
+        tokio::spawn(async move {
+            let l = eng.best(&http, &addrs, "/api/ping", Some(&now)).await;
+            if let Some(a) = l.first().filter(|a| a.addr != now) {
+                let _ = found.try_send(a.addr.clone());
+            }
+        });
+    }
+    /// The host says where else it can be reached. The certificate still has to match, so a wrong address is
+    /// only a wasted try.
+    pub fn hear_addrs(&self, eng: &Engine, l: Vec<String>) {
+        let mut h = self.host.lock();
+        if h.own || l.is_empty() {
+            return;
+        }
+        let mut all: Vec<String> = l.into_iter().filter(|a| a.len() < 100).take(10).collect();
+        for a in &h.addrs {
+            if !all.contains(a) && all.len() < 16 {
+                all.push(a.clone());
+            }
+        }
+        if all != h.addrs {
+            let new = all.iter().any(|a| !h.addrs.contains(a));
+            h.addrs = all;
+            let _ = eng.store.save_host(&h);
+            if new {
+                self.look.notify_one();
+            }
+        }
+    }
+    /// Bytes per second from the host to here, over at most 4 MB and four seconds.
+    pub async fn speed_test(&self) -> Result<f64> {
+        let url = format!("https://{}/speed", self.addr());
+        let mut s = self.http.get(url).bearer_auth(&self.token).send().await?.error_for_status()?.bytes_stream();
+        let (mut n, mut from) = (0usize, None);
+        let stop = tokio::time::Instant::now() + Duration::from_secs(5);
+        while let Ok(Some(b)) = tokio::time::timeout_at(stop, s.next()).await {
+            let len = b?.len();
+            // The first pieces say more about distance than about speed.
+            n += len;
+            if n >= 256 * 1024 && from.is_none() {
+                from = Some((std::time::Instant::now(), n));
+            }
+        }
+        let (t, n0) = from.ok_or_else(|| anyhow!("too slow to measure"))?;
+        if n <= n0 {
+            bail!("too short to measure");
+        }
+        Ok((n - n0) as f64 / t.elapsed().as_secs_f64().max(0.001))
     }
 
     async fn session(&self, eng: &Arc<Engine>, rx: &mut mpsc::Receiver<Value>) -> Result<()> {
@@ -135,7 +212,10 @@ impl Link {
         for v in [json!({"t":"hello","endpoint":endpoint}), json!({"t":"active","room":*self.active.lock()})] {
             out.send(M::Text(v.to_string().into())).await?;
         }
+        // One look at a time, away from this loop, so nothing here waits for it.
+        let (found, mut better) = mpsc::channel::<String>(1);
         let (mut pings, mut last) = (0u32, now_ms());
+        let mut bad = 0u32;
         let tick = tokio::time::sleep(Duration::ZERO);
         tokio::pin!(tick);
         loop {
@@ -147,6 +227,13 @@ impl Link {
                     pings += 1;
                     tick.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(if pings < 8 { 120 } else { 5000 }));
                 }
+                _ = self.look.notified() => self.look_around(eng, found.clone()),
+                Some(a) = better.recv() => {
+                    tracing::info!("a better path to the host: {}", crate::paths::kind_of(&a));
+                    *self.moving.lock() = true;
+                    *self.addr.lock() = a;
+                    bail!("moving to a better path");
+                }
                 Some(v) = rx.recv() => out.send(M::Text(v.to_string().into())).await?,
                 m = inp.next() => {
                     let Some(m) = m else { bail!("closed") };
@@ -154,7 +241,12 @@ impl Link {
                     let M::Text(t) = m? else { continue };
                     let v: Value = serde_json::from_str(&t)?;
                     if v["t"] == "pong" {
-                        self.clock.lock().add(v["c"].as_i64().unwrap_or(0), v["s"].as_i64().unwrap_or(0), last);
+                        let sent = v["c"].as_i64().unwrap_or(0);
+                        let usual = self.clock.lock().rtt();
+                        self.clock.lock().add(sent, v["s"].as_i64().unwrap_or(0), last);
+                        // Much slower than it was, six times in a row: maybe another path is better now.
+                        bad = if usual.is_some_and(|u| (last - sent) as f64 > u * 4.0 + 150.0) { bad + 1 } else { 0 };
+                        if bad == 6 { self.look.notify_one(); }
                         if !self.up.swap(true, Ordering::SeqCst) { eng.emit(json!({"t":"link","up":true})); eng.clone().on_link_up(); }
                         continue;
                     }

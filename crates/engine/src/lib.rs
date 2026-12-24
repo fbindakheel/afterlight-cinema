@@ -3,6 +3,7 @@
 pub mod check;
 pub mod media;
 pub mod net;
+pub mod paths;
 pub mod player;
 pub mod session;
 pub mod store;
@@ -71,6 +72,9 @@ pub struct Engine {
     pub(crate) runtime_lock: tokio::sync::Mutex<()>,
     pub(crate) installs: Mutex<HashMap<String, Value>>,
     pub(crate) busy: Mutex<HashSet<String>>,
+    pub(crate) tail: tokio::sync::Mutex<Option<(std::time::Instant, paths::Tailscale)>>,
+    pub(crate) tail_direct: Mutex<Option<bool>>,
+    pub(crate) path_past: Mutex<Option<HashMap<String, paths::Past>>>,
 }
 
 fn arg<T: DeserializeOwned>(v: Value) -> Result<T> {
@@ -156,10 +160,14 @@ impl Engine {
             runtime_lock: Default::default(),
             installs: Default::default(),
             busy: Default::default(),
+            tail: Default::default(),
+            tail_direct: Default::default(),
+            path_past: Default::default(),
         });
         e.loopback_port.store(transfer::serve_loopback(e.clone()).await?, SeqCst);
         e.apply_limits();
         tokio::spawn(e.clone().run_session());
+        tokio::spawn(Engine::watch_network(Arc::downgrade(&e)));
         let e2 = e.clone();
         tokio::spawn(async move {
             if e2.store.settings().host_enabled
@@ -204,11 +212,7 @@ impl Engine {
     /// Offered to room members only, through the host. The listener opens the first time we connect.
     pub fn peer_endpoint(&self) -> Option<Endpoint> {
         let (port, fp) = self.peer.lock().clone()?;
-        let mut addrs: Vec<String> = local_ips().into_iter().map(|i| sock(i, port)).collect();
-        let public = self.store.settings().public_addr;
-        if let Ok(ip) = public.parse::<IpAddr>() {
-            addrs.push(sock(ip, port));
-        }
+        let mut addrs = self.advertised(port);
         if addrs.is_empty() {
             addrs.push(format!("127.0.0.1:{port}"));
         }
@@ -246,7 +250,9 @@ impl Engine {
         let addr = if h.own {
             format!("127.0.0.1:{}", self.store.settings().host_port)
         } else {
-            net::locate(&tls::client(&h.fp), &h.addrs).await.unwrap_or_else(|_| h.addrs.first().cloned().unwrap_or_default())
+            net::locate(self, &tls::client(&h.fp), &h.addrs)
+                .await
+                .unwrap_or_else(|_| h.addrs.first().cloned().unwrap_or_default())
         };
         self.adopt(h, token, addr).await
     }
@@ -260,7 +266,7 @@ impl Engine {
         body: Value,
     ) -> Result<()> {
         let http = tls::client(&fp);
-        let addr = net::locate(&http, &addrs).await?;
+        let addr = net::locate(self, &http, &addrs).await?;
         let s = net::post(&http, &addr, None, method, &body).await?;
         let token = s["token"].as_str().unwrap_or_default().to_string();
         let info = net::post(&http, &addr, Some(&token), "server.info", &json!({})).await?;
@@ -280,6 +286,12 @@ impl Engine {
     }
     pub fn on_link_up(self: Arc<Self>) {
         tokio::spawn(async move {
+            if let Ok(l) = self.link()
+                && let Ok(v) = l.call("server.info", json!({})).await
+                && let Ok(a) = serde_json::from_value(v["addrs"].clone())
+            {
+                l.hear_addrs(&self, a);
+            }
             // The room may have moved on while we were away.
             let room = self.play.s.lock().room.clone();
             if let Some(r) = room {
@@ -333,6 +345,12 @@ impl Engine {
                     tokio::spawn(async move { e.watch_open(&room).await });
                 }
             }
+            Some("addrs") => {
+                if let (Ok(l), Ok(a)) = (self.link(), serde_json::from_value(v["addrs"].clone())) {
+                    l.hear_addrs(self, a);
+                }
+                return;
+            }
             Some("grant") => self.on_grant(v["media"].as_str().unwrap_or(""), v["state"].as_str().unwrap_or("")),
             Some("print") => {
                 let (e, get) = (self.clone(), |k: &str| v[k].as_str().unwrap_or("").to_string());
@@ -369,6 +387,7 @@ impl Engine {
         if let Some(t) = self.store.secret("tmdb") {
             r.app.catalog.set_token(Some(t));
         }
+        r.set_addrs(self.advertised(r.addr.port()));
         *self.host_view.lock() = Some(json!({"fp": r.fingerprint, "port": r.addr.port(), "setup": r.setup_code}));
         *g = Some(r);
         self.emit(json!({"t":"host"}));
@@ -379,18 +398,9 @@ impl Engine {
         let h = l.host.lock().clone();
         let mut addrs = vec![];
         if h.own {
-            let (s, port) = (self.store.settings(), self.store.settings().host_port);
-            if !s.public_addr.trim().is_empty() {
-                let a = s.public_addr.trim().to_string();
-                addrs.push(match a.parse::<IpAddr>() {
-                    Ok(ip) => sock(ip, port),
-                    Err(_) if a.contains(':') => a,
-                    _ => format!("{a}:{port}"),
-                });
-            }
-            addrs.extend(local_ips().into_iter().map(|i| sock(i, port)));
+            addrs = self.advertised(self.store.settings().host_port);
             if addrs.is_empty() {
-                addrs.push(format!("127.0.0.1:{port}"));
+                addrs.push(format!("127.0.0.1:{}", self.store.settings().host_port));
             }
         } else {
             addrs.push(l.addr());
@@ -406,17 +416,17 @@ impl Engine {
             None => (false, 0),
         };
         let ips = local_ips();
-        let addrs: Vec<Value> = ips.iter().map(|i| json!({"addr": sock(*i, s.host_port), "kind": address_kind(*i)})).collect();
+        let addrs: Vec<Value> = ips.iter().map(|i| json!({"addr": sock(*i, s.host_port), "kind": paths::kind_of(&sock(*i, s.host_port)), "used": s.public_hosting || !s.public_addr.is_empty() || address_kind(*i) != "public"})).collect();
         let reach = if !s.public_addr.is_empty() {
             "forwarded"
-        } else if ips.iter().any(|i| address_kind(*i) == "public") {
+        } else if s.public_hosting && ips.iter().any(|i| address_kind(*i) == "public") {
             "public"
         } else if ips.iter().any(|i| address_kind(*i) == "virtual") {
             "virtual"
         } else {
             "lan"
         };
-        json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "reach": reach, "uploads": self.uploads_view(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.0)})
+        json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "reach": reach, "tailscale": self.tailscale().await, "public_hosting": s.public_hosting, "up_limit": s.up_limit_kbps, "uploads": self.uploads_view(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.0)})
     }
     /// Runs only when the user presses the button: asks the router to forward the two ports.
     async fn open_ports(&self) -> Result<Value> {
@@ -775,6 +785,8 @@ impl Engine {
                 self.emit(json!({"t":"host"}));
                 ok()
             }
+            "net.now" => Ok(json!({"net": self.net_now(true).await, "tailscale": self.tailscale().await})),
+            "net.test" => self.net_test().await,
             "host.ports" => self.open_ports().await,
 
             "share.add" => {
@@ -1125,6 +1137,9 @@ impl Engine {
                 }
                 self.store.save_settings(&s)?;
                 self.apply_limits();
+                if let Some(h) = &*self.host.lock().await {
+                    h.set_addrs(self.advertised(h.addr.port()));
+                }
                 self.emit(json!({"t":"settings"}));
                 ok()
             }
