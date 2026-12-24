@@ -14,13 +14,13 @@ Private watch parties for Windows: films in step, voice and chat, and Arabic and
 [![Downloads](https://img.shields.io/github/downloads/fbindakheel/afterlight-cinema/total?color=9a8cff)](https://github.com/fbindakheel/afterlight-cinema/releases)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
 
-### [⬇ Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.3.0-beta/Afterlight-Cinema-0.3.0-beta-setup.exe)
+### [⬇ Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.4.0-beta/Afterlight-Cinema-0.4.0-beta-setup.exe)
 
-[Portable version, no installation](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.3.0-beta/Afterlight-Cinema-0.3.0-beta-portable.zip) · [All releases and checksums](https://github.com/fbindakheel/afterlight-cinema/releases) · [Report a problem](https://github.com/fbindakheel/afterlight-cinema/issues/new/choose)
+[Portable version, no installation](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.4.0-beta/Afterlight-Cinema-0.4.0-beta-portable.zip) · [All releases and checksums](https://github.com/fbindakheel/afterlight-cinema/releases) · [Report a problem](https://github.com/fbindakheel/afterlight-cinema/issues/new/choose)
 
 </div>
 
-![A room with shared films and chat](docs/screenshots/03-room.png)
+![Four ways to watch the same film together](docs/screenshots/50-choose.png)
 
 > **This is a beta.** It passes automated tests on real Windows machines, but has had little use between homes. [Known limitations](#known-limitations) says what is unproven.
 
@@ -30,12 +30,15 @@ Private watch parties for Windows: films in step, voice and chat, and Arabic and
 |---|---|
 | **Private rooms** | Invitation only. Owner, moderator and member roles, a queue, a shared watchlist, chat, reactions and voice |
 | **Together, to the moment** | Play, pause and seek reach everyone. Small drifts are corrected without a jump, and late arrivals land in the right place |
-| **The original file** | Stream or download exactly what was shared. Every piece is verified, and downloads resume |
+| **Four ways to watch** | Stream, download first, download while watching, or use your own copy. Mixed freely in one room |
+| **The original file** | Exactly what was shared, never re-encoded. Every piece is verified, and downloads resume |
+| **The best connection** | Tries every way to the host at once, measures it, suggests how to watch, and changes over when one fails |
 | **Subtitles that fit** | Uses the ones in the film, imports yours and matches their timing to the speech, or creates Arabic and English |
 | **Ratings** | A diary of films, series and anime, with ratings from 1 to 10, reviews, friends' opinions and statistics |
 | **Yours** | No company server, subscription, advertising or telemetry. One friend's PC holds the rooms |
 
 <table>
+<tr><td><img src="docs/screenshots/03-room.png" alt="A room with shared films and chat"></td><td><img src="docs/screenshots/51-lobby.png" alt="Waiting until everyone is ready"></td></tr>
 <tr><td><img src="docs/screenshots/30-ratings-discover.png" alt="Ratings"></td><td><img src="docs/screenshots/31-title.png" alt="A title page"></td></tr>
 <tr><td><img src="docs/screenshots/32-statistics.png" alt="Statistics"></td><td><img src="docs/screenshots/42-subtitle-timing.png" alt="Subtitle timing"></td></tr>
 </table>
@@ -44,13 +47,13 @@ Private watch parties for Windows: films in step, voice and chat, and Arabic and
 
 ## Install
 
-1. **[Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.3.0-beta/Afterlight-Cinema-0.3.0-beta-setup.exe)** and open it.
+1. **[Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.4.0-beta/Afterlight-Cinema-0.4.0-beta-setup.exe)** and open it.
 2. Windows shows *Windows protected your PC*. This appears because the app isn't signed: a signing certificate costs money every year. Choose **More info**, then **Run anyway**.
 3. Open **Afterlight Cinema** from the Start menu.
 
 It installs for you only, asks for no administrator rights, and brings everything it needs. You don't need a GitHub account.
 
-**Portable:** unzip [this file](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.3.0-beta/Afterlight-Cinema-0.3.0-beta-portable.zip) anywhere and open `afterlight-cinema.exe`. It uses the same settings folder as the installed app.
+**Portable:** unzip [this file](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.4.0-beta/Afterlight-Cinema-0.4.0-beta-portable.zip) anywhere and open `afterlight-cinema.exe`. It uses the same settings folder as the installed app.
 
 **Updating:** run the newer installer over the old one. Rooms, history, ratings and settings stay. The host should update first.
 
@@ -60,7 +63,7 @@ It installs for you only, asks for no administrator rights, and brings everythin
 
 Download `SHA256SUMS.txt` from the same release, then run this in PowerShell and compare:
 ```powershell
-Get-FileHash .\Afterlight-Cinema-0.3.0-beta-setup.exe
+Get-FileHash .\Afterlight-Cinema-0.4.0-beta-setup.exe
 ```
 </details>
 
@@ -81,7 +84,26 @@ Get-FileHash .\Afterlight-Cinema-0.3.0-beta-setup.exe
 1. Choose **Join a friend** and paste the link.
 2. Pick a name and a password. That's all.
 
-The host's PC has to stay on while you use the rooms. **In different homes** you also need a free private network such as Tailscale, or an opened port: the [hosting guide](HOSTING_GUIDE.md) shows both.
+The host's PC has to stay on while you use the rooms. **In different homes** you also need Tailscale, a free private network. Afterlight shows the steps under *Settings*, *Hosting*, *Show me how*, and so does the [hosting guide](HOSTING_GUIDE.md).
+
+## Choose how to watch
+
+When the host picks a film, everyone is asked once. The host's clock keeps all four in step.
+
+| | Good when | What happens |
+|---|---|---|
+| **Stream now** | Your connection is well above what the film needs | Starts in seconds. Only a buffer is kept, and it is cleared by itself |
+| **Download and watch** | Your connection is slower than the film | You get the original file, checked byte for byte, then join. It plays later without the host too |
+| **Download while watching** | You want a copy but not the wait | Plays from what has arrived. Nothing is fetched twice |
+| **Use existing local file** | You already have the film | Your file is compared with the host's: piece by piece if it has the same size, otherwise by its sound from start to end. A different cut, speed or episode is refused, whatever its name. A copy that starts a little earlier or later is lined up |
+
+Afterlight measures your connection to the film and compares it with what that film really needs. The suggestion is only a suggestion. **Change it any time** with the button in the player, without leaving the room.
+
+**Files that can play before they are complete:** MKV, WebM, MP4, M4V, MOV, TS, M2TS, AVI, FLV, MPG, WMV and OGV. For others, such as disc images, that choice is closed and says why.
+
+**The host decides.** *Room settings* turns each way on or off, asks before anyone keeps a copy, and limits how many download at once. Streams always go first. A finished download is a file on your friend's PC and **can't be taken back**.
+
+**The film waits until everyone is ready**, then starts with a short countdown. The host can start earlier; whoever isn't ready joins at the right moment.
 
 ## Subtitles
 
@@ -115,7 +137,8 @@ Anime works at once. For movies and TV, **only the host** adds a free key:
 The key stays in Windows Credential Manager on the host's PC and is never sent to friends. Don't post it in chats or bug reports.
 
 ## Known limitations
-- Not yet proven between PCs in different homes, with 4K or HDR films, or over long evenings.
+- Not yet proven between PCs in different homes, through real Tailscale, with 4K or HDR pictures, or over long evenings.
+- Your own copy is recognised by its sound, so a file with only other languages, or none, has to be identical.
 - Rooms are available only while the host's PC is on. Voice is comfortable for about eight people.
 - Subtitle matching was measured on films assembled from speech, not on commercial films.
 - No automatic updates. The interface is in English.
@@ -128,7 +151,8 @@ The full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and measurements are in 
 |---|---|
 | "Couldn't reach the host" | Is their Afterlight open? In different homes, follow the [hosting guide](HOSTING_GUIDE.md), then create a **new** invitation |
 | Sound but no picture | *Settings*, *Transfers and performance*, *Open video in its own window* |
-| Friends buffer | Ask them to download the film beforehand |
+| Friends buffer | They can press the button beside the reactions in the player and choose *Download and watch*. *Settings*, *Hosting* shows how each friend is connected |
+| A friend can't connect at all | *Settings*, *Hosting*, *Test* on their side says what is missing |
 | Ratings shows only anime | The host hasn't added a TMDB key |
 | "Not sure it fits" on a subtitle file | It's probably for another version. Adjust it under *Timing*, or try another file |
 | Memory use | Most of it is Microsoft's WebView2, which draws the interface |

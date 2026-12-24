@@ -6,7 +6,7 @@ import type { How } from "./How";
  */
 export type Watching = { how: How | null, 
 /**
- * choosing | asking | connecting | buffering | downloading | verifying | ready | failed, or empty from older versions
+ * choosing | asking | waiting | connecting | buffering | downloading | verifying | ready | failed, or empty from older versions
  */
 stage: string, 
 /**

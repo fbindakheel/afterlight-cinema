@@ -6,9 +6,23 @@
 | random, 127.0.0.1 only | Player ↔ transfer | Always; needs a per-run secret |
 Voice uses UDP chosen by WebRTC.
 
-**Finding a route.** Invitations list the host's LAN, private-network, IPv6 and (if set) public addresses; the app tries all at once and accepts only the pinned certificate. For files it tries the source's addresses directly, then relays through the host's PC. Direct routes are rechecked every 10 minutes, relayed ones every minute.
+**Finding a path.** An invitation lists the host's home-network and private-network addresses, and public ones only if the host turned that on. All are tried at the same time, and only the PC with the pinned certificate counts. Once one has answered, the others get 0.06 to 1.2 s more, so a dead address costs nobody time.
 
-**NAT.** *Open ports* asks the router by UPnP, only when pressed, then checks the router's outside address: a private or 100.64/10 address means CGNAT, and the app says so rather than pretending. There is no hole punching for files. Behind CGNAT use IPv6 or a private network.
+**Choosing.** Home network first. Among the rest, a path measured at least 30 % faster wins; otherwise the shorter round trip, with a handicap for recent failures and a small preference for Tailscale, because nothing is then open to the internet. "Public" is never preferred for its name. When two kinds of path are left and neither has been measured in the last half hour, a transfer of at most 1 MB or 2 s over each decides.
+
+**Staying.** The path in use has a head start, so nobody hops for a few milliseconds. Afterlight looks again when the network changes, when the round trip stays several times worse than usual, when a stream can't keep up with its film (at most every three minutes), and after every drop. Room, position and finished pieces of a download survive the change.
+
+**New addresses.** The host tells connected friends when its addresses change. They are kept beside the old ones, and the certificate still has to match.
+
+**Files** go straight between the two PCs by the same rules, or through the host when that isn't possible. With a PC shared in Tailscale only the friend can open connections, which is exactly what fetching from the host needs.
+
+**Tailscale.** The app runs `tailscale status --json`, at most every few seconds and only when needed, to learn whether it is connected and whether the host is reached directly. If that says nothing, the app says nothing. Addresses in 100.64.0.0/10 and fd7a:115c:a1e0::/48 count as Tailscale. No Tailscale account data is read or stored.
+
+**Measuring.** The first 4 MB of a film are timed when the choice is shown, and kept, so nothing is fetched twice. The *Test* button moves at most 4 MB from the host, at most once every ten seconds. Packet loss isn't visible to an app over TCP; the round trip, its unevenness and the number of drops are shown instead.
+
+**Order on the way out.** Every request says how urgent it is, by how many seconds of film the player still has: under 10, under 30, or more. While something more urgent is going out, the rest gets about 1 Mbps, enough to keep connections alive. The home network is exempt.
+
+**NAT.** *Open ports* asks the router by UPnP, only when pressed, then checks the router's outside address: a private or 100.64/10 address means CGNAT, and the app says so. There is no hole punching of our own; Tailscale does that well. IPv6 works like any other public address.
 
 **Outside services contacted**
 | Service | When | What it learns |
@@ -17,6 +31,7 @@ Voice uses UDP chosen by WebRTC.
 | `api.themoviedb.org`, `kitsu.app` | Someone uses Ratings. Only the host's PC asks | Titles looked up, the host's address |
 | `image.tmdb.org`, `media.kitsu.app` | Posters appear on your screen | Your address and which picture |
 | `www.themoviedb.org` | You open *Settings*, *Ratings* or *About*, which show their logo | Your address |
+| `tailscale.com`, `console.tailscale.com` | You press a link in the Tailscale guide. Opens in your browser | What any website learns |
 | `go.microsoft.com` | The installer, if WebView2 is missing | Your address |
 | `huggingface.co`, `pypi.org`, GitHub, `registry.ollama.ai` | You install a subtitle model | Your address |
 

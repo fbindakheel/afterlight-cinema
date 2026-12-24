@@ -17,6 +17,7 @@ export function standing(m: Member, playing = false): [string, string] {
   switch (m.watch?.stage) {
     case "choosing": return ["Choosing how to watch", "bg-soft"];
     case "asking": return ["Waiting for the host to allow a download", "bg-live"];
+    case "waiting": return ["In line to download", "bg-live"];
     case "connecting": return ["Connecting", "bg-live"];
     case "verifying": return ["Checking the file", "bg-live"];
     case "failed": return ["Can't play this", "bg-bad"];

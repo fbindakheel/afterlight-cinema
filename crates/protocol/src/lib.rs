@@ -100,7 +100,7 @@ wire! {
     #[serde(default)]
     pub struct Watching {
         pub how: Option<How>,
-        /// choosing | asking | connecting | buffering | downloading | verifying | ready | failed, or empty from older versions
+        /// choosing | asking | waiting | connecting | buffering | downloading | verifying | ready | failed, or empty from older versions
         pub stage: String,
         /// Bytes per second and seconds left, while downloading.
         pub speed: f64, pub eta: Option<f64>,

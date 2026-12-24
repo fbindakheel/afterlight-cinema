@@ -1,7 +1,9 @@
 # Known issues and gaps
 
 ## Not proven yet
-- **Several real PCs.** Every party so far ran as separate copies on one machine, some with added delay.
+- **Several real PCs.** Parties of up to 20 ran as separate copies on one machine, each in its own network with limited lines, some with added delay.
+- **Real Tailscale.** Its address range and its status output were used in tests, not the service itself. Direct and relayed connections between two homes still need two people: the [hosting guide](HOSTING_GUIDE.md) has a five-minute test.
+- **Own copies of commercial films.** The comparison was tested with made-up soundtracks, re-encoded, shifted, cut and swapped.
 - **The film showing behind the app.** Fixed from a user's recording, and an automated test on Windows proves the film's window is hidden outside the player. The fault never appeared on that test machine, so the user's PC has to confirm it.
 - **GPU overlays** such as NVIDIA's, 4K films, HDR, hardware decoding, long sessions, real microphones and CUDA.
 - **TMDB's live service.** Tested against a stand-in with the same answers. Kitsu is checked live.
@@ -9,7 +11,7 @@
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
 
 ## Planned, not there yet
-- Media compression.
+- Lower-quality streams for slow connections. See [decision 20](docs/DECISIONS.md).
 - OpenSubtitles or other online providers (needs the owner's API key and account).
 - Progressive subtitles while recognition is still running; subtitles appear when a track is complete.
 - GPU memory limits for models. Low-resource mode stops them entirely instead.
@@ -23,6 +25,9 @@
 - The interface is in English. Arabic content is laid out correctly throughout.
 
 ## Limits to know about
+- A finished download can't be recalled by the host.
+- Your own copy needs a soundtrack in common with the host's, unless it is the identical file. The person who shared the film has to be online for the first comparison.
+- Everyone should update. In rooms that ask before downloads, friends on 0.3 are told to update before they can stream or download.
 - Rooms are available only while the host's PC and Afterlight are on. There is one host per set of rooms; the *playback host* role migrates, the server doesn't.
 - Voice is a mesh: each person sends to every other. Comfortable to about 8 talkers; beyond that a media server would be needed.
 - Dual-language mode shows styled ASS tracks as plain text; single-language mode keeps their full styling.

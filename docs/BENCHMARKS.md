@@ -14,6 +14,30 @@ engine restart: ready 7 ms, hosting and signed in 112 ms
 ## Synchronization (3 real libmpv players, one behind 60–83 ms one-way delay and relayed; debug build)
 Spread between players: median 0–41 ms, worst 45 ms over four runs. The film runs at 24 fps, so 42 ms is one frame. Reconnect and resync after a cut connection: 1.3–1.4 s. Simulated 3-hour session with a 0.05 % clock error: under 60 ms, no seeks.
 
+## Twenty people, each in a network of their own (0.4.0-beta, optimized build, 24 December 2026)
+One Linux machine with 2 cores. Kernel network namespaces give every person a separate network: 5 at home with the host, 4 over the internet at 50 Mbit/s, 6 with Tailscale addresses at 65, 4 with Tailscale addresses at 8. The host's line to all of them but the home is limited too. **Tailscale itself was not running.** The picture is small so that 20 players fit on 2 cores; the data rate is that of a real film.
+
+| | Host line 100 Mbit/s | Host line 50 Mbit/s | 5 people, 50 Mbit/s film, line 200 |
+|---|---|---|---|
+| Film | 10 Mbit/s | 10 Mbit/s | 50 Mbit/s, like a 4K original |
+| Streaming over the line, with downloads beside them | 7, and 5 downloads | 3, and 9 downloads | 2, and 1 download |
+| Join, with an account | 0.2 s | 0.2 s | 0.1 s |
+| All who watch are ready | under 6 s | 4.3 s | 30 s |
+| Apart | same frame (median), one frame at p95 | the same | the same |
+| Stops to buffer in 45 s | 0 | 0 | 0 |
+| Host's engine: memory with everyone in the room, then playing | 25 MB, 153 MB | 43 MB, 164 MB | 22 MB, 126 MB |
+| Host's engine: processor, waiting and playing | 0.2 %, 9 % of one core | 0.2 %, 11 % | 0.1 %, 8 % |
+
+Measured speeds came out at 48 of 50, 62 of 65 and 7 to 8 of 8 Mbit/s, and the suggestion was *stream* for the first two and *download* for the last. The host's memory doesn't grow with the size of the film.
+
+**This is about Afterlight, not about your line.** Nobody streams a 10 Mbit/s film to 19 friends over 100 Mbit/s. The rest have to download first or bring their own copy, as they did here.
+
+**Changing paths:** joining with five addresses, two of them dead: 0.3 s. From a cut connection to another path: 1.1 s, with room, position and download kept.
+
+**Beside a download that takes everything (20 Mbit/s line, 8 Mbit/s film):** the stream starts after 9.6 s including a 3 s countdown, and doesn't stop. Before the urgency rules: 15.7 s.
+
+**Streaming a 604 MB film with no cache allowed:** at most 285 MB on disk.
+
 ## Other
 Message to 19 other people: 2–4 ms on one machine. Five simultaneous 40 MB downloads: 120–171 MB/s total (debug build). Subtitles for 66 s of speech with Whisper Tiny on 2 CPU cores: 21–48 s, including model loading.
 Shell on Linux, debug build: window shown 320 ms after launch.
@@ -45,4 +69,4 @@ Real recorded sentences placed at known times in films of 45 and 100 minutes. Ei
 | Playback resources, hardware decoding | Needs a GPU |
 | Voice latency | Needs real devices and networks |
 | Interface frame rate | Needs the real display |
-Reproduce: `python3 tests/bench.py`, `node tests/ui/navigation.mjs`, `cargo test --release -p afterlight-engine --test sync_accuracy`.
+Reproduce: `sudo python3 tests/stress.py 20 10 100`, `python3 tests/bench.py`, `node tests/ui/navigation.mjs`, `cargo test --release -p afterlight-engine --test sync_accuracy`.

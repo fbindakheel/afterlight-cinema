@@ -513,6 +513,7 @@ impl Engine {
                     S::Failed => "failed",
                     S::Verifying => "verifying",
                     _ if hold == "asked" => "asking",
+                    _ if hold == "full" => "waiting",
                     S::Waiting if v["done"] == 0 => "connecting",
                     _ => "downloading",
                 };
@@ -634,7 +635,7 @@ impl Engine {
                     tracing::debug!("the usual way to watch isn't open here");
                 }
                 self.report(match stage {
-                    "downloading" => Ready::Downloading,
+                    "downloading" | "waiting" => Ready::Downloading,
                     "failed" => Ready::Missing,
                     "choosing" | "asking" => Ready::Idle,
                     _ => Ready::Buffering,
@@ -671,6 +672,10 @@ impl Engine {
         let stalled = p.flag("paused-for-cache");
         let eof = p.flag("eof-reached");
         let dur = p.num("duration").map_or(0.0, |d| d - shift);
+        if let Some(t) = self.playing_hash().and_then(|h| self.transfers.map.lock().get(&h).cloned()) {
+            let steady = !stalled && self.play.s.lock().seek_at.is_none();
+            t.buffered(if steady { p.num("demuxer-cache-duration").unwrap_or(0.0) } else { 0.0 });
+        }
         // Starting on an empty buffer would only stop again a second later.
         let filled = self.play.s.lock().primed || {
             let s = self.play.s.lock();

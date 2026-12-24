@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.0-beta, 24 December 2026
+**Four ways to watch**
+- Stream now, download and watch, download while watching, or use an existing local file. Mixed in one room, and changeable while watching.
+- A measured suggestion that compares your connection with what the film needs.
+- Own copies are compared piece by piece or by sound. Another cut, speed, episode or film is refused; a constant shift is evened out, subtitles included.
+- A waiting room with everyone's progress, and a start when all are ready. *Start now* skips the wait.
+- Downloads need the host's yes in new rooms. The host can pause, resume or stop each one, set how many run at once, and turn each way to watch on or off.
+- Downloaded films play from *Downloads* without the host, with subtitles and position. History catches up with the host later.
+
+**Connections**
+- Every address of the host is tried at once and the best is used: home network first, then the better of the internet and Tailscale by measured speed, distance and past failures.
+- When a path fails or the network changes, another takes over. Room, position and downloads continue.
+- Friends learn the host's new addresses by themselves, so old invitations keep working.
+- *Settings*, *Hosting*: Tailscale status and guide, everyone's connection, what this PC sends, and a connection test.
+- Public addresses are left out of invitations unless allowed. Before, public IPv6 addresses were included without asking.
+
+**Transfers**
+- Three levels of urgency, by what is about to be on screen. Downloads slow down while a stream needs the line.
+- A limit per friend. The home network isn't limited.
+- Streams with little disk space give back what was watched.
+
+**Fixed**
+- Pressing Download on a film being streamed could freeze transfers.
+- A crash after closing the player, when its library was unloaded too early.
+- A changed speed limit took effect only after the pieces under way.
+
 ## 0.3.0-beta, 24 December 2026
 **Ratings.** The new Ratings system was inspired by a community suggestion from [@Alhariri-1](https://github.com/Alhariri-1). Thank you for helping improve Afterlight Cinema!
 - Discover, My Ratings, Friends and Statistics, with movies, series and anime.

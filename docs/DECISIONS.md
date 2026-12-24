@@ -15,3 +15,9 @@
 14. **Timing is stored beside the subtitle file, not in it.** Undo, restore and sharing are then exact, and room timing and personal delay stay separate.
 15. **No automatic updates yet.** A safe updater needs a private signing key that only the owner holds.
 16. **Gemma 4 and Hy-MT2 are optional.** Both are Apache 2.0 and run in Ollama, which people install themselves.
+17. **One transfer core for all ways to watch.** Streaming, downloading and both at once differ only in what is fetched and what is kept, so changing between them never fetches anything twice.
+18. **Own copies are recognised by sound.** Titles and durations lie. A sketch of 24 excerpts (sign of energy changes in 33 bands) survives re-encoding and shows a constant shift, a missing scene and a speed difference apart. It never leaves the room.
+19. **Downloads are tied to short-lived permissions.** A ticket for keeping lasts two minutes and is renewed by the host, so pausing or refusing works at once. What has already arrived can't be recalled, and the app says so.
+20. **No transcoding.** Looked into for this version and left out. The bundled FFmpeg is the LGPL build; a second encoded stream per friend would need bitmap subtitle burning, HDR tone mapping, separate seeking and sync, and the host's graphics card while they watch. Downloading first solves the same problem at original quality.
+21. **No relay, TURN server or hole punching of our own.** Tailscale is free, does it better, and keeps the host off the internet.
+22. **Two lines to the same PC are compared by what they deliver, not by name.** Tailscale direct counts as a full-speed path.

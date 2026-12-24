@@ -21,7 +21,7 @@
 The server stores an anchor `{media, position, at, paused, speed, rev, holding}`. Everyone computes `position + (serverNow − at) × speed`; raw positions are never broadcast. Commands take effect 450 ms ahead so all players start on the same instant. Drift over 40 ms is corrected by up to ±6 % speed until under 12 ms; over 1.2 s it seeks.
 
 ## Transfers
-4 MiB chunks, each checked against a BLAKE3 manifest before being written or played, then the whole file is hashed again before an atomic rename. A *stream* is the same transfer with a 192 MB window ahead of the playhead; pressing Download upgrades it in place. The player reads a loopback URL that blocks until the chunk it wants has been verified, and that chunk jumps the queue.
+4 MiB chunks, each checked against a BLAKE3 manifest before being written or played, then the whole file is hashed again before an atomic rename. A *stream* is the same transfer with a 192 MB window ahead of the playhead; pressing Download upgrades it in place. When the disk or the cache is too small for the whole film, chunks further than 64 MB behind are given back to the disk. The player reads a loopback URL that blocks until the chunk it wants has been verified, and that chunk jumps the queue.
 
 ## Subtitles
 The host stores each shared file as it was, with `pieces` (from, scale, offset), a room `shift` and a revision. Every player builds its own corrected copy, so a change of timing is a small message. Personal delay is only a player setting. Private tracks stay in `data/my-subs`.

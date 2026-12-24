@@ -10,8 +10,13 @@ Please **don't open a public issue**. Use [Report a vulnerability](https://githu
 |---|---|---|
 | Interception | Certificate pinned from the invitation | wrong fingerprint refused |
 | Outsiders finding rooms | Identical "not available" for missing and forbidden | 11 calls as a non-member |
-| Guessing file URLs | Address = content hash + signed ticket for that person and file, 10 min | forged, expired, wrong-file, traversal |
+| Guessing file URLs | Address = content hash + signed ticket for that person and file. 10 min for watching, 2 min and renewed for keeping a copy | forged, expired, wrong-file, traversal |
 | Reading other files | Only explicitly shared files, by hash; no paths or listings; links in folders skipped | yes |
+| Copies nobody agreed to | Asked, refused, paused and full are decided on the host for every ticket; older versions that can't say which they want get nothing in rooms that ask | yes, as member and as outsider |
+| Open to the internet by accident | Public addresses are given out only after the host turns that on | yes |
+| Wrong PC at a known address | Every path is checked against the pinned certificate; new addresses from the host change nothing about that | another host among the addresses |
+| Learning where friends live | Friends see the kind of connection, delay and speed, never addresses | yes |
+| Deleting files | Only films downloaded with Afterlight, after a question; your own files can't be deleted from the app | yes |
 | Tampered source | Per-chunk and whole-file BLAKE3 | corrupted peer: rejected, refetched |
 | Weak roles | Every action checked on the server; only owners change permissions | matrix test |
 | Password theft | Argon2id; session tokens stored only as SHA-256; client side in Credential Manager | yes |
@@ -25,6 +30,6 @@ Please **don't open a public issue**. Use [Report a vulnerability](https://githu
 | Links to web pages | The app opens only addresses on a short list | yes |
 | Auto-running downloads | The app can only select a file in Explorer | by design |
 
-**Residual risks.** FFmpeg and libmpv parse untrusted media in-process with your user rights: accept files from people you trust and keep the app updated. A removed member keeps files already downloaded and a ticket for up to 10 minutes. Whoever obtains an unexpired multi-use invitation can join. TLS keys and the ticket key are files readable by your Windows account.
+**Residual risks.** FFmpeg and libmpv parse untrusted media in-process with your user rights: accept files from people you trust and keep the app updated. A removed member keeps files already downloaded and a ticket for up to 10 minutes. A changed app could keep what it was only allowed to stream; the permission to download is a rule between friends, not copy protection. Whoever obtains an unexpired multi-use invitation can join. TLS keys and the ticket key are files readable by your Windows account.
 
 **Dependencies.** `cargo audit` found two vulnerabilities (SQLite, curve25519); both were fixed by upgrading. None remain; four crates are marked unmaintained, three of them Linux-only. `npm audit`: none. Both checks run on every change. Full output: `docs/AUDIT.txt`.

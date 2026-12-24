@@ -243,6 +243,7 @@ struct St {
     wants: BTreeMap<usize, u32>,
     cursor: usize,
     watched: bool,
+    buffered: f64,
     status: Status,
     error: Option<String>,
     route: String,
@@ -284,7 +285,7 @@ impl Transfer {
     /// Whether a player is blocked right now.
     fn hungry(&self) -> bool {
         let s = self.st.lock();
-        s.wants.keys().any(|i| !s.have[*i])
+        s.wants.keys().any(|i| !s.have[*i] && self.urgency(&s, *i) == NOW)
     }
     pub fn progress(&self) -> f64 {
         let s = self.st.lock();
@@ -301,10 +302,28 @@ impl Transfer {
     fn complete(&self) -> bool {
         self.st.lock().have.iter().all(|x| *x)
     }
-    /// Chunks that make up the next half minute.
-    fn near(&self) -> usize {
-        let rate = self.media.size as f64 / self.media.info.duration.max(1.0);
-        ((rate * 30.0 / CHUNK as f64).ceil() as usize).clamp(2, AHEAD)
+    /// How soon a chunk will be on screen. A player reads far ahead of the picture, so being asked for isn't
+    /// enough to be urgent: what counts is how much it still has in hand.
+    fn urgency(&self, s: &St, i: usize) -> usize {
+        let wanted = s.wants.contains_key(&i);
+        if !wanted && !s.watched && *self.kind.lock() == Kind::Download {
+            return LATER;
+        }
+        let long = CHUNK as f64 / (self.media.size as f64 / self.media.info.duration.max(1.0));
+        let left = match i.checked_sub(s.cursor) {
+            Some(n) => s.buffered + n as f64 * long,
+            None if wanted => 0.0,
+            None => return LATER,
+        };
+        match left {
+            x if x < 10.0 && wanted => NOW,
+            x if x < 30.0 => SOON,
+            _ => LATER,
+        }
+    }
+    /// Told several times a second while someone watches: seconds the player has ready after the picture.
+    pub fn buffered(&self, secs: f64) {
+        self.st.lock().buffered = secs;
     }
     /// How much of what comes next is already here, in seconds of film.
     pub fn ahead(&self) -> f64 {
@@ -325,13 +344,7 @@ impl Transfer {
             Kind::Download => (c..n).chain(0..c).find(|i| free(&s, *i)),
         })?;
         s.busy.insert(i);
-        let need = if s.wants.contains_key(&i) || index == Some(i) {
-            NOW
-        } else if (s.watched || *self.kind.lock() == Kind::Stream) && (c..c + self.near()).contains(&i) {
-            SOON
-        } else {
-            LATER
-        };
+        let need = if index == Some(i) { NOW } else { self.urgency(&s, i) };
         Some((i, need))
     }
     /// Frees what has been watched when the whole film doesn't fit.
@@ -426,7 +439,8 @@ impl Transfer {
     }
     /// The player let go of it.
     pub fn unwatched(&self) {
-        self.st.lock().watched = false;
+        let mut s = self.st.lock();
+        (s.watched, s.buffered) = (false, 0.0);
     }
 }
 struct Want(Arc<Transfer>, usize);
@@ -516,7 +530,14 @@ impl std::fmt::Display for Held {
 }
 impl std::error::Error for Held {}
 
+/// Pretends the disk has this much room. Tests only.
+#[doc(hidden)]
+pub static FREE_FOR_TEST: AtomicU64 = AtomicU64::new(u64::MAX);
 pub fn free_space(p: &Path) -> Option<u64> {
+    let pretend = FREE_FOR_TEST.load(SeqCst);
+    if pretend != u64::MAX {
+        return Some(pretend);
+    }
     let p = p.ancestors().find(|p| p.exists())?.canonicalize().ok()?;
     let d = sysinfo::Disks::new_with_refreshed_list();
     let plain = |x: &Path| PathBuf::from(x.to_string_lossy().trim_start_matches(r"\\?\").to_string());
@@ -688,6 +709,7 @@ impl Engine {
                 wants: Default::default(),
                 cursor: 0,
                 watched: false,
+                buffered: 0.0,
                 status,
                 error,
                 route: String::new(),
@@ -1055,14 +1077,14 @@ impl Engine {
                     .bytes_stream();
                 loop {
                     let next = tokio::time::timeout(Duration::from_millis(400), body.next()).await;
-                    // Someone's player just came to need this piece. Ask for the rest of it as urgent; what is
-                    // here already stays.
-                    if need != NOW && n - got.len() as u64 > 1 << 18 && t.st.lock().wants.contains_key(&i) {
+                    // It became more urgent on the way. Ask for the rest of it as such; what is here already stays.
+                    let now = if need == NOW { NOW } else { t.urgency(&t.st.lock(), i) };
+                    if now < need && n - got.len() as u64 > 1 << 18 {
                         if let Ok(Some(b)) = next {
                             t.flow.fetch_add(b.as_ref().map_or(0, |b| b.len()) as u64, SeqCst);
                             got.extend_from_slice(&b?);
                         }
-                        need = NOW;
+                        need = now;
                         continue 'ask;
                     }
                     let Ok(b) = next else { continue };
