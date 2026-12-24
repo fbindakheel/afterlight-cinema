@@ -36,9 +36,9 @@ try {
   step("chat"); const say = async (p, t) => { await p.getByLabel("Message", { exact: true }).fill(t); await p.keyboard.press("Enter"); await a.getByText(t).first().waitFor(); };
   await say(b, "Popcorn is ready"); await say(c, "وأخيرًا! ليلة الخميس وصلت 🎬"); await say(a, "Salt Road first, then the lanterns, @omar"); await say(b, "deal");
   step("queue a season"); await a.getByText("Queue all").click(); await a.getByRole("tab", { name: /Queue 3/ }).waitFor();
-  step("download"); const dl = c.locator("h3", { hasText: "Low Tide" }).locator("xpath=ancestor::div[contains(@class,'group')][1]"); await dl.getByRole("button", { name: "Download original" }).click(); await dl.getByText("On this PC").waitFor({ timeout: 30000 });
+  step("download"); const dl = c.locator("h3", { hasText: "Low Tide" }).locator("xpath=ancestor::div[contains(@class,'group')][1]"); await dl.getByRole("button", { name: "Download original" }).click(); await a.getByText("wants to keep a copy of").first().waitFor({ timeout: 10000 }); await a.getByRole("button", { name: "Allow", exact: true }).first().click(); await dl.getByText("On this PC").waitFor({ timeout: 30000 });
   await shot(a, "03-room");
-  step("start"); await a.getByRole("button", { name: "Play The Salt Road for everyone" }).click({ force: true });
+  step("start"); await a.getByRole("button", { name: "Play The Salt Road for everyone" }).click({ force: true }); for (const p of [b, c]) await p.getByRole("button", { name: "Stream now" }).click();
   for (const p of [a, b, c]) await p.getByText("Everyone's ready").waitFor({ timeout: 30000 });
   await a.waitForTimeout(3500); const pos = async () => { const rooms = await rpc(7001, "api", { method: "room.list" }); return Promise.all([7001, 7002, 7003].map((x) => rpc(x, "player.tracks").then(() => rooms))); }; await pos();
   await a.mouse.move(600, 500); await a.waitForTimeout(200); await shot(a, "04-player");

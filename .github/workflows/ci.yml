@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, ratings, subtitles]
+    branches: [main, ratings, subtitles, watch-choice]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
 permissions:
@@ -34,8 +34,10 @@ jobs:
       - run: cargo test --locked
       - name: Page switching in a real browser
         run: cargo build --locked -p afterlight-devbridge && node tests/ui/navigation.mjs shots
+      - name: Four people, four ways to watch, in a real browser
+        run: pip install --quiet pillow && python3 tests/make_media.py /tmp/media && node tests/ui/watch.mjs /tmp/media shots
       - name: Ratings, by three people in a real browser
-        run: pip install --quiet pillow && python3 tests/make_media.py /tmp/media && node tests/ui/ratings.mjs /tmp/media shots
+        run: node tests/ui/ratings.mjs /tmp/media shots
       - name: Subtitles matched, shared, corrected and replaced between four separate apps
         run: |
           espeak-ng -v en-us -s 150 -w /tmp/speech.wav "The lamps were lit early that evening. She waited by the harbor wall, and nobody came. Did you hear that? I told him we would leave at dawn. He never listens to anyone. You said the same thing last winter, and the winter before. Close the door, please. There is a letter for you on the table. It arrived this morning. I have not opened it. Why would anyone write to us here? Perhaps they know about the boat."
