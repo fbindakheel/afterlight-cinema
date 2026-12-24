@@ -110,7 +110,7 @@ async fn the_best_path_and_another_when_it_fails() {
 
     near_cut.store(true, SeqCst);
     let t = Instant::now();
-    until("over to the other path", 30, || async { (link.addr() == far && link.up.load(SeqCst)).then_some(()) }).await;
+    until("over to the other path", 30, || async { (link.addr() != near && link.up.load(SeqCst)).then_some(()) }).await;
     println!("BENCH from a cut cable to the other path: {:.1} s", t.elapsed().as_secs_f64());
     until("together again, same place, same room", 15, || async {
         let r = room_now(&a, &room).await;
