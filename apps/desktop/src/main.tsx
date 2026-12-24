@@ -7,7 +7,7 @@ import { Sidebar } from "./components/Sidebar";
 import { cx } from "./components/ui";
 import { RatingWindows } from "./components/rating";
 import { Home, Rooms } from "./features/home";
-import { Mark, Onboarding } from "./features/onboarding";
+import { ClickedInvite, Mark, Onboarding } from "./features/onboarding";
 import { onDrop, rpc, type SubJob, type WatchState } from "./lib/bridge";
 import { subFile, useImport } from "./features/subtitles";
 import type { Media } from "./lib/types";
@@ -57,7 +57,7 @@ export function App() {
   const room = page.p === "room" ? page.id : null, last = useApp((s) => s.page.p === "room" ? s.page.id : null); useEffect(() => { if (last) lastRoom = last; }, [last]);
   if (!conn || !boot.data) return <div className="grid h-full place-items-center bg-ground"><Mark size={44} /></div>;
   const view = !conn.current ? <Onboarding /> : !prefs.setup ? <Suspense fallback={<div className="h-full bg-ground" />}><Setup /></Suspense> : <div className={cx("flex h-full flex-col bg-ground", watching && (room || solo) && "invisible")} inert={!!(watching && (room || solo))}><div className="flex min-h-0 flex-1"><Sidebar /><main className="min-w-0 flex-1"><Suspense fallback={<PageLoading />}>{room ? <RoomPage key={room} id={room} /> : <Scroller>{page.p === "ratings" ? <Ratings /> : page.p === "title" ? <TitlePage key={page.key} k={page.key} /> : <div className={cx("page pb-12", page.p === "home" ? "px-10" : "mx-auto max-w-[1720px] px-10")}>{page.p === "home" ? <Home /> : page.p === "rooms" ? <Rooms /> : page.p === "downloads" ? <Downloads /> : page.p === "history" ? <History /> : page.p === "watchlist" ? <Watchlist /> : page.p === "friends" ? <Friends /> : page.p === "settings" ? <Settings tab={page.tab} /> : null}</div>}</Scroller>}</Suspense></main></div>{player.media && !watching && !solo && lastRoom && <Suspense fallback={<div className="h-16 shrink-0 border-t border-line bg-raised" />}><MiniPlayer roomId={lastRoom} /></Suspense>}</div>;
-  return <>{view}<Suspense fallback={null}>{conn.current && prefs.setup && watching && (solo ? <SoloPlayer /> : room && <Watching id={room} />)}{conn.current && prefs.setup && <RatingWindows />}{editing && <Editor id={editing} />}</Suspense>
+  return <>{view}<ClickedInvite /><Suspense fallback={null}>{conn.current && prefs.setup && watching && (solo ? <SoloPlayer /> : room && <Watching id={room} />)}{conn.current && prefs.setup && <RatingWindows />}{editing && <Editor id={editing} />}</Suspense>
     <div role="status" className="pointer-events-none fixed inset-x-0 bottom-20 z-[95] flex flex-col items-center gap-2"><LazyMotion features={domAnimation}><AnimatePresence>{toasts.map((t) => <m.div key={t.id} dir="auto" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: prefs.reduced ? 0 : 0.15 }} className={cx("max-w-[560px] rounded-md bg-lift px-4 py-2.5 text-sm shadow-2xl ring-1", t.bad ? "text-ink ring-bad/60" : "ring-line")}>{t.text}</m.div>)}</AnimatePresence></LazyMotion></div></>;
 }
 let lastRoom: string | null = null;

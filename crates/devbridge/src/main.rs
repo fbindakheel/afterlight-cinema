@@ -84,6 +84,8 @@ async fn main() -> anyhow::Result<()> {
         });
     let app = Router::new()
         .route("/rpc/{method}", post(rpc))
+        // What Windows does when somebody clicks a link.
+        .route("/clicked", post(|State((e, _)): State<S>, link: String| async move { e.clicked([link]) }))
         .route("/events", ev)
         .fallback(asset)
         .with_state((e.clone(), a.get(3).cloned().unwrap_or_default().into()));

@@ -78,7 +78,7 @@ export function startEvents() {
     const set = useApp.setState;
     switch (e.t) {
       case "link": set({ up: e.up }); inv("conn"); if (e.up) void qc.invalidateQueries(); break;
-      case "conn": qc.removeQueries({ predicate: (q) => !["conn", "settings", "dl", "local"].includes(String(q.queryKey[0])) }); inv("conn"); set({ watching: false, page: { p: "home" }, trail: [] }); break;
+      case "conn": qc.removeQueries({ predicate: (q) => !["conn", "settings", "dl", "local", "invite"].includes(String(q.queryKey[0])) }); inv("conn"); set({ watching: false, page: { p: "home" }, trail: [] }); break;
       case "changed": {
         if (e.part === "all") { void qc.invalidateQueries(); break; }
         if (e.part === "deleted") { const p = useApp.getState().page; if (p.p === "room" && p.id === e.room) set({ page: { p: "rooms" }, watching: false }); inv("rooms"); break; }
@@ -135,6 +135,7 @@ export function startEvents() {
       case "transfers": if (!dlTimer) dlTimer = window.setTimeout(() => { dlTimer = 0; inv("dl"); inv("local"); }, 400); break;
       case "shares": inv("shares"); inv("local"); break;
       case "ai": inv("ai"); break;
+      case "invite": inv("invite"); break;
       case "settings": inv("settings"); inv("update"); break;
       case "update": inv("update"); break;
       case "host": inv("host"); if (e.error) toast(e.error, true); break;

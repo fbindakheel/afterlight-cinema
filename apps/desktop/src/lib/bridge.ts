@@ -18,7 +18,7 @@ export type EngineEvent =
   | { t: "roulette"; room: string; by: string; id: string; title: string }
   | { t: "subjob"; job: SubJob }
   | ({ t: "player" } & PlayerTick)
-  | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" } | { t: "update" } | { t: "quit" }
+  | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" } | { t: "update" } | { t: "quit" } | { t: "invite" }
   | { t: "subs.local" } | { t: "subsync"; job?: { id: string; stage: string; moved?: number; error?: string } | null }
   | { t: "finished"; media: string; room: string }
   | { t: "link"; up: boolean } | { t: "host"; error?: string };
@@ -86,5 +86,7 @@ export async function setFullscreen(on: boolean) {
 export async function openLink(url: string) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("open_link", { url }); } else window.open(url, "_blank", "noopener"); }
 /** Puts the film's window on screen, or takes it off, on Windows. The film keeps playing either way. */
 export async function playerView(on: boolean) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("player_view", { on }).catch(() => {}); } }
+/** Asks Windows which copy opens invitation links, or changes it. */
+export async function invitationLinks(on?: boolean) { const { invoke } = await import("@tauri-apps/api/core"); return invoke<"here" | "another" | "nobody">("invitation_links", { on: on ?? null }); }
 /** Shows a file in Explorer. It never opens or runs the file. */
 export async function reveal(path: string) { if (native) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("reveal", { path }); } }

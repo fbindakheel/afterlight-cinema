@@ -52,6 +52,7 @@ Then the interface tests for what you touched. They need Linux with Google Chrom
 | Smaller versions, hosting page | `node tests/ui/quality.mjs /tmp/shots` |
 | Updates | `node tests/ui/update.mjs /tmp/shots` |
 | Ratings | `node tests/ui/ratings.mjs /tmp/media /tmp/shots` |
+| Invitation links | `node tests/ui/invite.mjs /tmp/shots` |
 | Subtitles found online | `node tests/ui/find.mjs /tmp/media /tmp/shots` |
 | Subtitles | `node tests/ui/subtitles.mjs` (its film: see `CONTRIBUTING.md`) |
 | Translation | `node tests/ui/translator.mjs /tmp/shots`; with real models, `tests/translate_film.mjs` |

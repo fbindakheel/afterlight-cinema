@@ -31,7 +31,8 @@ jobs:
         working-directory: apps/desktop
         run: npm ci && npx tauri build --bundles nsis
         # Public, so it is a variable and not a secret. Without it, the app announces new versions but doesn't install them.
-        env: { AFTERLIGHT_UPDATE_KEY: "${{ vars.AFTERLIGHT_UPDATE_KEY }}" }
+        # The page that makes invitations clickable in Discord. Also optional: see CONTRIBUTING.md.
+        env: { AFTERLIGHT_UPDATE_KEY: "${{ vars.AFTERLIGHT_UPDATE_KEY }}", AFTERLIGHT_JOIN_PAGE: "${{ vars.AFTERLIGHT_JOIN_PAGE }}" }
       - name: Collect files
         run: bash scripts/package.sh
       - uses: actions/upload-artifact@v4

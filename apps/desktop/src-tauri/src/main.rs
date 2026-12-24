@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Thin native shell: one window, one request command, one event stream.
+mod links;
 #[cfg(windows)]
 mod surface;
 use afterlight_engine::{Dirs, Engine, update::Kind};
@@ -49,6 +50,15 @@ async fn player_view(on: bool) {
     surface::set_in_view(on);
     let _ = on;
 }
+/// Which copy opens `afterlight://` links, after changing it if asked to.
+#[tauri::command]
+fn invitation_links(engine: State<'_, Eng>, on: Option<bool>) -> links::Owner {
+    let Some(on) = on else { return links::owner() };
+    if let Some(p) = engine.dirs.data.parent().map(|d| d.join("no-links")) {
+        let _ = if on { std::fs::remove_file(p) } else { std::fs::write(p, "") };
+    }
+    links::set(on)
+}
 /// Opens Explorer with the file selected. Files are never launched from here.
 #[tauri::command]
 fn reveal(path: String) -> Result<(), String> {
@@ -79,14 +89,17 @@ fn main() {
     let started = std::time::Instant::now();
     tauri::Builder::default()
         // A second copy would fight over the same database and ports, so focus the first one.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if let Some(e) = app.try_state::<Eng>() {
+                e.clicked(&args);
+            }
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![rpc, reveal, open_link, player_view])
+        .invoke_handler(tauri::generate_handler![rpc, reveal, open_link, player_view, invitation_links])
         .setup(move |app| {
             let p = app.path();
             let data = std::env::var("AFTERLIGHT_PROFILE").map(PathBuf::from).unwrap_or(p.app_local_data_dir()?);
@@ -117,7 +130,13 @@ fn main() {
                 let s = surface::create(window.hwnd()?.0 as _);
                 *engine.play.wid.lock() = Some(s as i64);
             }
-            engine.updates_begin(installed_as(), Box::new(run_installer));
+            let kind = installed_as();
+            // A portable copy has no installer to do this. Never taken from a copy that is still there, nor after being turned off.
+            if kind == Kind::Portable && links::owner() == links::Owner::Nobody && !data.join("no-links").exists() {
+                links::set(true);
+            }
+            engine.clicked(std::env::args().skip(1));
+            engine.updates_begin(kind, Box::new(run_installer));
             app.manage(engine.clone());
             let (handle, shown) = (app.handle().clone(), window.clone());
             tauri::async_runtime::spawn(async move {

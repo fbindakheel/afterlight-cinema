@@ -58,6 +58,7 @@ pub struct Engine {
     pub(crate) usage: usage::Usage,
     pub updates: update::Updates,
     pub finder: find::Finder,
+    clicked: Mutex<Option<String>>,
     #[allow(clippy::type_complexity)]
     pub(crate) offers: Mutex<HashMap<String, (std::time::Instant, Vec<quality::Rung>, bool)>>,
     pub play: session::Playing,
@@ -159,6 +160,7 @@ impl Engine {
             usage: Default::default(),
             updates: Default::default(),
             finder: Default::default(),
+            clicked: Default::default(),
             offers: Default::default(),
             play: Default::default(),
             ev: broadcast::channel(1024).0,
@@ -418,6 +420,20 @@ impl Engine {
         *g = Some(r);
         self.emit(json!({"t":"host"}));
         Ok(())
+    }
+    /// The shell hands over whatever Windows started the app with. Only an invitation is kept, and it is never logged.
+    pub fn clicked<S: AsRef<str>>(&self, args: impl IntoIterator<Item = S>) {
+        let is = |s: &S| s.as_ref().get(..11).is_some_and(|h| h.eq_ignore_ascii_case("afterlight:"));
+        let Some(s) = args.into_iter().find(is) else { return };
+        // An empty one stands for a damaged link, so the person hears why nothing happens.
+        *self.clicked.lock() = Some(InviteLink::decode(s.as_ref()).map(|l| l.encode()).unwrap_or_default());
+        self.emit(json!({"t": "invite"}));
+    }
+    fn invite_look(&self, s: &str) -> Value {
+        let Some(l) = InviteLink::decode(s) else { return json!({"bad": true}) };
+        let h = self.store.hosts().into_iter().find(|h| h.fp == l.f);
+        json!({"link": s, "host": h.as_ref().map(|h| &h.name), "known": h.is_some() && self.store.secret(&l.f).is_some(),
+            "own": h.as_ref().is_some_and(|h| h.own), "here": self.link().is_ok_and(|c| c.fp() == l.f), "at": l.h[0]})
     }
     fn invite_link(&self, code: &str) -> Result<String> {
         let l = self.link()?;
@@ -698,6 +714,15 @@ impl Engine {
                 self.store.save_settings(&s)?;
                 ok()
             }
+            // An invitation somebody clicked. Nothing is contacted until the person says yes.
+            "invite.waiting" => Ok(match &*self.clicked.lock() {
+                Some(s) => self.invite_look(s),
+                None => Value::Null,
+            }),
+            "invite.dismiss" => {
+                *self.clicked.lock() = None;
+                ok()
+            }
             "conn.join" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -711,6 +736,10 @@ impl Engine {
                 }
                 let a: A = arg(v)?;
                 let l = InviteLink::decode(&a.link);
+                // Short codes hold no more than letters, digits and dashes.
+                if l.is_none() && a.link.trim().len() > 16 {
+                    bail!("That invitation link isn't complete. Copy the whole link, or ask for a new one.");
+                }
                 if let Some(l) = &l {
                     let known = self.store.hosts().iter().any(|h| h.fp == l.f) && self.store.secret(&l.f).is_some();
                     let on = self.link().is_ok_and(|c| c.fp() == l.f);
@@ -790,7 +819,11 @@ impl Engine {
                 let a: A = arg(v)?;
                 let r = self.link()?.call("invite.create", json!({"room": a.room, "hours": a.hours, "uses": a.uses})).await?;
                 let c = r["code"].as_str().unwrap_or("");
-                Ok(json!({"code": c, "link": self.invite_link(c)?, "expires": r["expires"]}))
+                let link = self.invite_link(c)?;
+                // Discord and some others only make web addresses clickable. The page opens the app; what follows # stays in the browser.
+                let web = option_env!("AFTERLIGHT_JOIN_PAGE").filter(|p| p.starts_with("https://") && p.ends_with("/join/"));
+                let web = web.map(|p| link.replacen("afterlight://join/", &format!("{p}#"), 1));
+                Ok(json!({"code": c, "link": link, "web": web, "expires": r["expires"]}))
             }
 
             "host.status" => Ok(self.host_status().await),

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ArrowLeft, ArrowRight } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { rpc } from "../lib/bridge";
 import { act, qc, useApp, useConn } from "../lib/state";
 import { Button, Dialog, Field, Input, cx } from "../components/ui";
@@ -16,9 +17,9 @@ function Account({ existing, submit, busy, button }: { existing?: boolean; submi
     <Button type="submit" tone="solid" size="lg" className="w-full" disabled={busy}>{busy ? "One moment" : button}</Button></form>;
 }
 /** Handles links for new hosts, known hosts and rooms with a password, in one place. */
-export function JoinFlow({ onDone }: { onDone: () => void }) {
-  const [link, setLink] = useState(""), [step, setStep] = useState<"link" | "account" | "password">("link"), [existing, setEx] = useState(false), [pw, setPw] = useState(""), [busy, setBusy] = useState(false);
-  const [acc, setAcc] = useState<object>({});
+export function JoinFlow({ onDone, given }: { onDone: () => void; given?: Clicked }) {
+  const [link, setLink] = useState(given?.link ?? ""), [step, setStep] = useState<"link" | "account" | "password">("link"), [existing, setEx] = useState(false), [pw, setPw] = useState(""), [busy, setBusy] = useState(false);
+  const [acc, setAcc] = useState<object>({}), { data: conn } = useConn(), moving = conn?.current?.name;
   const go = async (extra: object = {}) => {
     setBusy(true); setAcc(extra);
     try {
@@ -28,7 +29,18 @@ export function JoinFlow({ onDone }: { onDone: () => void }) {
   };
   if (step === "account") return <><p className="mb-5 text-sm text-soft">{existing ? "Sign in with the account you already have on this host." : "This is your first time on this host, so create an account there."}</p><Account key={String(existing)} existing={existing} busy={busy} button={existing ? "Sign in and join" : "Create account and join"} submit={(v) => void go(v)} /><button className="mt-4 text-sm text-soft hover:text-ink" onClick={() => setEx(!existing)}>{existing ? "I need a new account" : "I already have an account here"}</button></>;
   if (step === "password") return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void go(acc); }}><Field label="Room password"><Input autoFocus type="password" value={pw} onChange={(e) => setPw(e.target.value)} dir="ltr" /></Field><Button type="submit" tone="solid" size="lg" className="w-full" disabled={busy || !pw}>Join room</Button></form>;
+  if (given) return <div className="space-y-4 text-sm"><p className="text-base">{given.own ? "This invitation is for a room on your own PC." : given.host ? <>Join a room in <b dir="auto" className="font-medium">{given.host}</b>?</> : "Join a room on a host you haven't met before?"}</p>
+    {!given.host && <p className="text-soft">Only continue if you know who sent it. Joining connects your PC to theirs at <bdi dir="ltr" className="num text-ink">{given.at}</bdi>, and they'll see your address, as in any direct connection.</p>}{!given.here && moving && <p className="text-soft">You'll leave {moving}. You can switch back at any time.</p>}
+    <div className="flex gap-2 pt-1"><Button tone="solid" size="lg" className="flex-1" autoFocus disabled={busy} onClick={() => void go()}>{busy ? "Finding the host" : "Join"}</Button><Button size="lg" disabled={busy} onClick={onDone}>Not now</Button></div></div>;
   return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void go(); }}><Field label="Invitation link or room code" hint="Codes work once you've joined that host before."><Input autoFocus value={link} onChange={(e) => setLink(e.target.value)} placeholder="afterlight://join/…" dir="ltr" /></Field><Button type="submit" tone="solid" size="lg" className="w-full" disabled={busy || !link.trim()}>{busy ? "Finding the host" : "Continue"}</Button></form>;
+}
+/** An invitation that was clicked in a browser or a chat. It asks before anything is contacted. */
+interface Clicked { link: string; host: string | null; known: boolean; own: boolean; here: boolean; at: string; bad?: boolean }
+export function ClickedInvite() {
+  const { data } = useQuery({ queryKey: ["invite"], queryFn: () => rpc<Clicked | null>("invite.waiting") });
+  const close = () => { qc.setQueryData(["invite"], null); void rpc("invite.dismiss"); };
+  if (!data?.link && !data?.bad) return null;
+  return <Dialog open onClose={close} title={data.bad ? "That invitation doesn't work" : "You're invited"}>{data.bad ? <div className="space-y-4 text-sm"><p className="text-soft">The link is damaged or incomplete, so nothing was opened. Ask your friend to copy it again.</p><Button tone="solid" onClick={close}>Close</Button></div> : <JoinFlow key={data.link} given={data} onDone={close} />}</Dialog>;
 }
 export function JoinDialog({ open, onClose }: { open: boolean; onClose: () => void }) { return <Dialog open={open} onClose={onClose} title="Join a room">{open && <JoinFlow onDone={onClose} />}</Dialog>; }
 

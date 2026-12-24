@@ -345,9 +345,29 @@ impl InviteLink {
     pub fn encode(&self) -> String {
         format!("afterlight://join/{}", B64.encode(serde_json::to_vec(self).unwrap()))
     }
+    /// Reads a link that anybody may have written: pasted, clicked in a browser, or wrapped in a web page's address.
+    /// Only a complete and harmless one comes back.
     pub fn decode(s: &str) -> Option<InviteLink> {
-        let raw = s.trim().trim_start_matches("afterlight://join/").trim_end_matches('/');
-        serde_json::from_slice(&B64.decode(raw).ok()?).ok()
+        let s = s.trim().trim_matches(['<', '>', '"']);
+        if s.len() > 4096 {
+            return None;
+        }
+        let head = "afterlight://join/";
+        let raw = match s.get(..head.len()) {
+            Some(h) if h.eq_ignore_ascii_case(head) => &s[head.len()..],
+            _ if s.starts_with("https://") => s.split_once("/join/#")?.1,
+            _ => s,
+        };
+        let l: InviteLink = serde_json::from_slice(&B64.decode(raw.trim_end_matches('/')).ok()?).ok()?;
+        let addr = |a: &String| {
+            let port = a.rsplit_once(':').and_then(|(h, p)| (!h.is_empty()).then(|| p.parse::<u16>().ok())?);
+            a.len() <= 260
+                && port.is_some_and(|p| p > 0)
+                && a.bytes().all(|b| b.is_ascii_alphanumeric() || b".:-_[]%".contains(&b))
+        };
+        let plain = |s: &str, most| (1..=most).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        let ok = (1..=16).contains(&l.h.len()) && l.h.iter().all(addr) && plain(&l.f, 128) && plain(&l.c, 32);
+        ok.then_some(l)
     }
 }
 
@@ -359,6 +379,59 @@ mod tests {
         let l = InviteLink { h: vec!["100.64.0.1:47800".into()], f: "ab".into(), c: "K7QM-2XPA".into() };
         let d = InviteLink::decode(&l.encode()).unwrap();
         assert_eq!((d.h, d.f, d.c), (l.h, l.f, l.c));
-        assert!(InviteLink::decode("afterlight://join/%%%").is_none());
+        let raw = l_encoded(&["100.64.0.1:47800", "[fd7a::1]:47800", "pc.example.ts.net:47800"], "ab", "K7QM-2XPA");
+        for s in [
+            raw.clone(),
+            format!("  {raw}/ "),
+            format!("<{raw}>"),
+            raw.replace("afterlight", "AfterLight"),
+            raw.replace("afterlight://join/", "https://example.github.io/afterlight-cinema/join/#"),
+            raw.replace("afterlight://join/", ""),
+        ] {
+            assert_eq!(InviteLink::decode(&s).unwrap().h.len(), 3, "{s}");
+        }
+    }
+    fn l_encoded(h: &[&str], f: &str, c: &str) -> String {
+        InviteLink { h: h.iter().map(|s| s.to_string()).collect(), f: f.into(), c: c.into() }.encode()
+    }
+    #[test]
+    fn a_link_from_a_stranger_can_do_nothing_but_invite() {
+        let bad = |s: &str| assert!(InviteLink::decode(s).is_none(), "{s}");
+        for s in [
+            "",
+            "afterlight://join/",
+            "afterlight://join/%%%",
+            "afterlight://join/../../x",
+            "afterlight://run/calc.exe",
+            "afterlight:",
+            "https://example.com/other#abc",
+            "file:///c:/windows/system32/calc.exe",
+            "--flag",
+            "أهلا",
+            "afterlight://jo\u{301}in/abc",
+        ] {
+            bad(s);
+        }
+        let ok = "100.64.0.1:47800";
+        for h in [
+            "",
+            "nowhere",
+            "host:0",
+            "host:99999",
+            ":80",
+            "a b:80",
+            "\\\\server\\share:80",
+            "x\"&calc:80",
+            "http://x/:80",
+            "a@b:80",
+        ] {
+            bad(&l_encoded(&[h], "ab", "K7QM-2XPA"));
+        }
+        bad(&l_encoded(&[], "ab", "K7QM-2XPA"));
+        bad(&l_encoded(&[ok; 17], "ab", "K7QM-2XPA"));
+        bad(&l_encoded(&[ok], "", "K7QM-2XPA"));
+        bad(&l_encoded(&[ok], "../ab", "K7QM-2XPA"));
+        bad(&l_encoded(&[ok], "ab", "'; DROP TABLE rooms"));
+        bad(&format!("afterlight://join/{}", "A".repeat(5000)));
     }
 }

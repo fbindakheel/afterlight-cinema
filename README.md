@@ -81,7 +81,7 @@ Get-FileHash .\Afterlight-Cinema-0.4.0-beta-setup.exe
 3. Drop a film, or a season's folder, into the room. Point at it and press play.
 
 **If you're joining**
-1. Choose **Join a friend** and paste the link.
+1. Click the invitation link, or choose **Join a friend** and paste it. In Discord, where such links can't be clicked, paste it.
 2. Pick a name and a password. That's all.
 
 The host's PC has to stay on while you use the rooms. **In different homes** you also need Tailscale, a free private network. Afterlight shows the steps under *Settings*, *Hosting*, *Show me how*, and so does the [hosting guide](HOSTING_GUIDE.md).

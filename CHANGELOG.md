@@ -13,6 +13,11 @@
 - On NVIDIA, Intel or AMD graphics when they work, otherwise on the processor. Friends at the same quality share one. *Settings*, *Transfers*: how many at once, or never.
 - *Settings*, *Hosting* shows each friend's picture, bitrate, connection and method, what goes out, and how busy the processor and graphics card are.
 
+**Invitations you can click**
+- An `afterlight://` link in a browser or a chat opens Afterlight, or the window that is already open, and asks before joining. Until you say yes, nothing is contacted. Damaged links are refused; expired and revoked ones say so.
+- The installer registers the links. The portable version does it itself when no other copy has them, and *Settings*, *About* can turn that off.
+- Pasting a link or a room code works as before.
+
 **Subtitles found online**
 - *Subtitles*, *Find online* searches OpenSubtitles and SubDL in up to six languages and puts what fits your copy first. You see the lines before anything is added, and nothing already there is replaced unless you choose it.
 - Optional. Each needs a free key of your own, under *Settings*, *Subtitles*. Without one, nothing is ever sent.

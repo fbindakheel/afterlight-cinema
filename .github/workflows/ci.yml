@@ -42,6 +42,8 @@ jobs:
         run: node tests/ui/update.mjs shots
       - name: Finding subtitles online, seen before they are added
         run: node tests/ui/find.mjs /tmp/media shots
+      - name: Invitations clicked, damaged, revoked and opened from Discord
+        run: node tests/ui/invite.mjs shots
       - name: The translator working, running away, out of memory and closed
         run: node tests/ui/translator.mjs shots
       - name: Ratings, by three people in a real browser

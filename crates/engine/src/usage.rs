@@ -95,13 +95,13 @@ mod gpu {
                 if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 {
                     return None;
                 }
-                let me = Counter(q as isize, 0);
+                let me = Counter(q, 0);
                 if PdhAddEnglishCounterW(q, path.as_ptr(), 0, &mut c) != 0 || PdhCollectQueryData(q) != 0 {
                     return None;
                 }
                 std::mem::forget(me);
             }
-            Some(Counter(q as isize, c as isize))
+            Some(Counter(q, c))
         }
         pub fn read(&self) -> Option<f64> {
             unsafe {
