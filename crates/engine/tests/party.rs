@@ -311,7 +311,7 @@ async fn specialist_translator_downloads_and_translates() {
     // SAFETY: the only other test that sets this runs in its own process or is skipped.
     unsafe { std::env::set_var("AFTERLIGHT_OLLAMA", url) };
     let e = person(d.path(), "a").await;
-    go(&e, "settings.set", json!({"translator": id})).await;
+    go(&e, "settings.set", json!({"translator": id.trim_end_matches("-3b")})).await;
     let room = host(&e).await;
     let film = d.path().join("Talk (2020).mp4");
     assert!(
