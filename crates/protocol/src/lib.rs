@@ -19,6 +19,26 @@ pub fn steady_ms() -> i64 {
     wall + t.elapsed().as_millis() as i64
 }
 
+/// Whether another PC may be told to connect here: one computer, by number or name, with a port. Nothing else fits in,
+/// so an address can't smuggle in a path or a sign-in.
+pub fn is_address(a: &str) -> bool {
+    if a.len() > 100 {
+        return false;
+    }
+    if let Ok(s) = a.parse::<std::net::SocketAddr>() {
+        let ip = s.ip().to_canonical();
+        let wide = matches!(ip, std::net::IpAddr::V4(v) if v.is_broadcast() || v.is_link_local() || v.octets()[0] == 0);
+        return s.port() > 0 && !(ip.is_unspecified() || ip.is_multicast() || wide);
+    }
+    let Some((name, port)) = a.rsplit_once(':') else { return false };
+    let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'.';
+    // A name ends in letters. What ends in digits would be a number in disguise.
+    let end = name.rsplit('.').next().unwrap_or("");
+    port.parse::<u16>().is_ok_and(|p| p > 0)
+        && name.bytes().all(plain)
+        && !name.starts_with(['-', '.'])
+        && end.bytes().next().is_some_and(|c| c.is_ascii_alphabetic())
+}
 /// What names a file everywhere: 64 lowercase hexadecimal digits, so it is always safe as a file name too.
 pub fn is_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -170,6 +190,8 @@ wire! {
         pub temporary: bool, pub has_password: bool, pub member_limit: u32,
         pub autoplay: bool, pub smart_pause: bool, pub pause_on_leave: bool, pub perms: Perms, pub my_role: Role,
         #[serde(default)] pub rules: Rules,
+        /// Someone who runs the room lets each new person in.
+        #[serde(default)] pub ask: bool,
         pub members: Vec<Member>, pub playback: Playback, pub queue: Vec<String>,
         #[ts(type = "number")] pub server_time: i64,
     }
@@ -252,6 +274,8 @@ wire! {
         #[ts(type = "number")] pub created: i64, pub edited: bool,
         pub reactions: Vec<Reaction>,
     }
+    /// Someone with an invitation, waiting to be let in.
+    pub struct Knock { pub user: User, #[ts(type = "number")] pub at: i64 }
     pub struct Reaction { pub emoji: String, pub users: Vec<String> }
     pub struct WatchItem {
         pub id: String, pub title: String, pub kind: String, pub genre: String,
@@ -399,6 +423,32 @@ impl InviteLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_address_is_one_computer() {
+        for a in ["192.168.1.4:47800", "[fd7a:115c:a1e0::1]:47800", "cinema.example.org:47800", "layla-pc:1"] {
+            assert!(is_address(a), "{a}");
+        }
+        for a in [
+            "",
+            "x",
+            "a.b:0",
+            "0.0.0.0:80",
+            "255.255.255.255:80",
+            "224.0.0.1:80",
+            "169.254.169.254:80",
+            "[::]:1",
+            "[ff02::1]:1",
+            "evil.org/x?:80",
+            "user@evil.org:80",
+            "evil.org#:80",
+            "127.0.0.0x1:80",
+            "a b:80",
+            "x:99999",
+            "[::ffff:169.254.169.254]:80",
+        ] {
+            assert!(!is_address(a), "{a}");
+        }
+    }
     #[test]
     fn a_fingerprint_is_never_a_path() {
         let read = |h: &str| {

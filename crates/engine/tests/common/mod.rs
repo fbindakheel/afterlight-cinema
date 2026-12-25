@@ -131,7 +131,7 @@ pub fn video(dir: &Path) -> PathBuf {
 pub async fn host(e: &Arc<Engine>) -> String {
     go(e, "conn.host", json!({"username": "layla", "display_name": "Layla", "password": "a good password"})).await;
     until("host link", 10, || async { e.link().ok().filter(|l| l.up.load(SeqCst)) }).await;
-    api(e, "room.create", json!({"name": "Friday"})).await["id"].as_str().unwrap().into()
+    api(e, "room.create", json!({"name": "Friday", "ask": false})).await["id"].as_str().unwrap().into()
 }
 pub async fn join(e: &Arc<Engine>, link: &str, name: &str) {
     assert_eq!(go(e, "conn.join", json!({"link": link})).await["needs"], "account");

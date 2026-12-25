@@ -1069,7 +1069,8 @@ mod tests {
         };
         let me = reg("layla", "SETUP");
         let sync = |u: &str, m: &str, v: Value| rpc::call(&a, u, m, v);
-        let room = |u: &str| sync(u, "room.create", json!({"name": "R"})).unwrap()["id"].as_str().unwrap().to_string();
+        let room =
+            |u: &str| sync(u, "room.create", json!({"name": "R", "ask": false})).unwrap()["id"].as_str().unwrap().to_string();
         let (r1, r2) = (room(&me), room(&me));
         let code = |r: &str| sync(&me, "invite.create", json!({"room": r})).unwrap()["code"].as_str().unwrap().to_string();
         // Omar shares a room with Layla. Sara has an account here but shares no room with anyone.

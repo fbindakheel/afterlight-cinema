@@ -483,7 +483,7 @@ fn host(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
             }
             let count = |s: &str| c.query_row(s, params![now_ms() - DAY], |r| r.get::<_, i64>(0));
             let links: i64 = c.query_row(
-                "SELECT count(*) FROM invites WHERE (expires IS NULL OR expires>?) AND (uses_left IS NULL OR uses_left>0)",
+                "SELECT count(*) FROM invites WHERE expires>? AND (uses_left IS NULL OR uses_left>0)",
                 [now_ms()],
                 |r| r.get(0),
             )?;
@@ -624,7 +624,7 @@ mod tests {
     fn setup() -> (App, Who, Who) {
         let a = crate::test_app();
         let own = person(&a, "owner", "SETUP", &from("127.0.0.1", true));
-        let room = rpc::call(&a, &own.user, "room.create", json!({"name": "R"})).unwrap()["id"].clone();
+        let room = rpc::call(&a, &own.user, "room.create", json!({"name": "R", "ask": false})).unwrap()["id"].clone();
         let code =
             rpc::call(&a, &own.user, "invite.create", json!({"room": room})).unwrap()["code"].as_str().unwrap().to_string();
         let m = person(&a, "member", &code, &from("192.168.1.20", false));

@@ -61,7 +61,7 @@ pub fn register(app: &App, from: &account::From, v: Value) -> R<Value> {
     let name = need(&a.display_name, 40, "Display name")?;
     let invited = |c: &Connection| -> R<()> {
         let empty: bool = c.query_row("SELECT count(*)=0 FROM users", [], |r| r.get(0))?;
-        if if empty { a.code == app.setup_code } else { valid_invite(c, &a.code)?.is_some() } {
+        if if empty { a.code == app.setup_code } else { invite_has_room(c, &a.code)? } {
             return Ok(());
         }
         Err(ApiError(StatusCode::FORBIDDEN, "That invitation is invalid or has expired. Ask for a new one.".into()))
@@ -79,16 +79,24 @@ pub fn register(app: &App, from: &account::From, v: Value) -> R<Value> {
     if n == 0 {
         return Err(ApiError(StatusCode::CONFLICT, "That username is taken on this host.".into()));
     }
+    c.execute("INSERT INTO arrivals VALUES(?,?)", [&id, &a.code.trim().to_uppercase()])?;
     account::note(&c, "joined", Some(&id), &from.shown(), "");
     account::open_session(&c, &id, from, &account::device(&a.device))
 }
-fn valid_invite(c: &Connection, code: &str) -> R<Option<String>> {
+/// The room behind an invitation that hasn't ended, and how many more people it lets in.
+fn invite(c: &Connection, code: &str) -> R<Option<(String, Option<i64>)>> {
     Ok(c.query_row(
-        "SELECT room FROM invites WHERE code=? AND (expires IS NULL OR expires>?) AND (uses_left IS NULL OR uses_left>0)",
+        "SELECT i.room,i.uses_left FROM invites i LEFT JOIN users u ON u.id=i.by WHERE i.code=? AND i.expires>? AND coalesce(u.blocked,0)=0",
         params![code.trim().to_uppercase(), now_ms()],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .optional()?)
+}
+/// One for a single person makes a single account, also while that person hasn't joined yet.
+fn invite_has_room(c: &Connection, code: &str) -> R<bool> {
+    let Some((_, left)) = invite(c, code)? else { return Ok(false) };
+    let n: i64 = c.query_row("SELECT count(*) FROM arrivals WHERE code=?", [code.trim().to_uppercase()], |r| r.get(0))?;
+    Ok(n < left.unwrap_or(30))
 }
 
 pub fn role(c: &Connection, room: &str, user: &str) -> R<Role> {
@@ -706,12 +714,33 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 #[serde(default)]
                 temporary: bool,
                 password: Option<String>,
+                /// Whether someone lets each new person in. On unless they say otherwise.
+                ask: Option<bool>,
             }
             let a: A = de(v)?;
+            let may = |c: &Connection| -> R<()> {
+                let (rooms, own): (i64, i64) =
+                    c.query_row("SELECT count(*),coalesce(sum(role='owner'),0) FROM members WHERE user=?", [me], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?;
+                // Having an account isn't being let in: a stranger with a leaked link can't settle here.
+                if rooms == 0 && account::admin(c)? != me {
+                    return Err(ApiError(
+                        StatusCode::FORBIDDEN,
+                        "Join a room here first. After that you can make your own.".into(),
+                    ));
+                }
+                if own >= 50 {
+                    return Err(ApiError::bad("You already have 50 rooms here. Delete one first."));
+                }
+                Ok(())
+            };
+            may(&app.db.lock())?;
             let pass = a.password.filter(|p| !p.is_empty()).map(|p| auth::hash_password(&p));
             let (id, c) = (auth::random_id(), app.db.lock());
+            may(&c)?;
             c.execute(
-                "INSERT INTO rooms(id,name,description,temporary,pass,perms,playback,created,rules) VALUES(?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO rooms(id,name,description,temporary,pass,perms,playback,created,rules,ask) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 params![
                     id,
                     need(&a.name, 60, "Room name")?,
@@ -722,6 +751,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                     serde_json::to_string(&Playback::default()).unwrap(),
                     now_ms(),
                     serde_json::to_string(&Rules::for_new_rooms()).unwrap(),
+                    a.ask.unwrap_or(true),
                 ],
             )?;
             c.execute(
@@ -801,8 +831,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 .collect::<R<Vec<_>>>()?;
             let (perms, playback, queue, rules) =
                 (perms(&c, &a.room)?, playback(&c, &a.room)?, queue(&c, &a.room)?, rules(&c, &a.room)?);
-            js(c.query_row("SELECT name,description,artwork,temporary,pass IS NOT NULL,member_limit,autoplay,smart_pause,pause_on_leave FROM rooms WHERE id=?", [&a.room], |r| Ok(Room {
-                id: a.room.clone(), name: r.get(0)?, description: r.get(1)?, artwork: r.get(2)?, temporary: r.get(3)?, has_password: r.get(4)?, member_limit: r.get(5)?, autoplay: r.get(6)?, smart_pause: r.get(7)?, pause_on_leave: r.get(8)?,
+            js(c.query_row("SELECT name,description,artwork,temporary,pass IS NOT NULL,member_limit,autoplay,smart_pause,pause_on_leave,ask FROM rooms WHERE id=?", [&a.room], |r| Ok(Room {
+                id: a.room.clone(), name: r.get(0)?, description: r.get(1)?, artwork: r.get(2)?, temporary: r.get(3)?, has_password: r.get(4)?, member_limit: r.get(5)?, autoplay: r.get(6)?, smart_pause: r.get(7)?, pause_on_leave: r.get(8)?, ask: r.get(9)?,
                 perms, my_role, rules, members, playback, queue, server_time: steady_ms() }))?)
         }
         "room.update" => {
@@ -821,8 +851,12 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 password: Option<String>,
                 /// Missing from older versions, which then leave the rules alone.
                 rules: Option<Rules>,
+                ask: Option<bool>,
             }
             let a: A = de(v)?;
+            allow(&app.db.lock(), &a.room, me, |p| p.manage, "change room settings")?;
+            // Slow on purpose, so everybody else goes on meanwhile.
+            let pass = a.password.map(|p| if p.is_empty() { None } else { Some(auth::hash_password(&p)) });
             let c = app.db.lock();
             let r = allow(&c, &a.room, me, |p| p.manage, "change room settings")?;
             let old = perms(&c, &a.room)?;
@@ -830,7 +864,13 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             if r != Role::Owner && serde_json::to_value(&a.perms).unwrap() != serde_json::to_value(&old).unwrap() {
                 return Err(ApiError::denied("change permissions"));
             }
-            c.execute("UPDATE rooms SET name=?,description=?,artwork=?,member_limit=?,autoplay=?,smart_pause=?,pause_on_leave=?,temporary=?,perms=? WHERE id=?", params![need(&a.name, 60, "Room name")?, text(&a.description, 300, "Description")?, picture(a.artwork, 700_000)?, a.member_limit.clamp(2, 50), a.autoplay, a.smart_pause, a.pause_on_leave, a.temporary, serde_json::to_string(&a.perms).unwrap(), a.room])?;
+            let (temporary, ask): (bool, bool) =
+                c.query_row("SELECT temporary,ask FROM rooms WHERE id=?", [&a.room], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            // A temporary room deletes itself, and an open one lets in whoever has a link.
+            if r != Role::Owner && (a.temporary != temporary || a.ask.is_some_and(|x| x != ask)) {
+                return Err(ApiError::denied("change who gets in, or how long the room lasts"));
+            }
+            c.execute("UPDATE rooms SET name=?,description=?,artwork=?,member_limit=?,autoplay=?,smart_pause=?,pause_on_leave=?,temporary=?,perms=?,ask=? WHERE id=?", params![need(&a.name, 60, "Room name")?, text(&a.description, 300, "Description")?, picture(a.artwork, 700_000)?, a.member_limit.clamp(2, 50), a.autoplay, a.smart_pause, a.pause_on_leave, a.temporary, serde_json::to_string(&a.perms).unwrap(), a.ask.unwrap_or(ask), a.room])?;
             if let Some(mut x) = a.rules {
                 x.max_downloads = x.max_downloads.min(50);
                 if !(x.stream || x.download || x.local) {
@@ -838,11 +878,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 }
                 c.execute("UPDATE rooms SET rules=? WHERE id=?", params![serde_json::to_string(&x).unwrap(), a.room])?;
             }
-            if let Some(p) = a.password {
-                c.execute(
-                    "UPDATE rooms SET pass=? WHERE id=?",
-                    params![if p.is_empty() { None } else { Some(auth::hash_password(&p)) }, a.room],
-                )?;
+            if let Some(p) = pass {
+                c.execute("UPDATE rooms SET pass=? WHERE id=?", params![p, a.room])?;
             }
             activity(&c, &a.room, me, "updated the room settings")?;
             drop(c);
@@ -863,45 +900,171 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             struct A {
                 code: String,
                 password: Option<String>,
+                /// The app knows about waiting to be let in. Versions before 0.6 get it explained instead.
+                #[serde(default)]
+                knock: bool,
             }
             let a: A = de(v)?;
             if !app.limiter.lock().allow(&format!("join:{me}"), 10.0, 0.1) {
                 return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into()));
             }
-            let c = app.db.lock();
-            let room = valid_invite(&c, &a.code)?
-                .ok_or(ApiError(StatusCode::NOT_FOUND, "That invitation is invalid or has expired. Ask for a new one.".into()))?;
-            if role(&c, &room, me).is_ok() {
-                return js(json!({"id": room}));
-            }
-            let (pass, limit, n): (Option<String>, u32, u32) = c.query_row(
-                "SELECT pass,member_limit,(SELECT count(*) FROM members WHERE room=r.id) FROM rooms r WHERE id=?",
-                [&room],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
-            if let Some(h) = pass
-                && !auth::check_password(a.password.as_deref().unwrap_or(""), &h)
-            {
-                return Err(ApiError(
+            // The same answer for a wrong code, one that ran out, and one that isn't for this person any more.
+            let bad = || ApiError(StatusCode::NOT_FOUND, "That invitation is invalid or has expired. Ask for a new one.".into());
+            let waiting = || {
+                if a.knock {
+                    return Ok(json!({"waiting": true}));
+                }
+                Err(ApiError(
                     StatusCode::FORBIDDEN,
-                    if a.password.is_some() { "Wrong room password." } else { "This room needs a password." }.into(),
-                ));
+                    "The people who run this room were asked to let you in. Use the invitation again once they have.".into(),
+                ))
+            };
+            enum Now {
+                In(String),
+                Waiting,
+                Try(String, Option<String>),
             }
-            if n >= limit {
-                return Err(ApiError::bad("This room is full."));
+            let look = |c: &Connection| -> R<Now> {
+                let (room, left) = invite(c, &a.code)?.ok_or_else(bad)?;
+                if role(c, &room, me).is_ok() {
+                    return Ok(Now::In(room));
+                }
+                let state: Option<(String, i64)> = c
+                    .query_row("SELECT state,at FROM knocks WHERE room=? AND user=?", [&room, me], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                match state {
+                    Some((s, _)) if s == "asked" => return Ok(Now::Waiting),
+                    // A no stands for a day, so nobody can be pestered.
+                    Some((_, at)) if now_ms() - at < 86_400_000 => return Err(bad()),
+                    _ => {}
+                }
+                let banned: bool =
+                    c.query_row("SELECT count(*)>0 FROM bans WHERE room=? AND user=?", [&room, me], |r| r.get(0))?;
+                if banned || left.is_some_and(|n| n <= 0) {
+                    return Err(bad());
+                }
+                let pass = c.query_row("SELECT pass FROM rooms WHERE id=?", [&room], |r| r.get(0))?;
+                Ok(Now::Try(room, pass))
+            };
+            let first = look(&app.db.lock())?;
+            let pass = match first {
+                Now::In(room) => return js(json!({"id": room})),
+                Now::Waiting => return waiting(),
+                Now::Try(room, Some(h)) => {
+                    let Some(p) = a.password.as_deref().filter(|p| !p.is_empty()) else {
+                        return Err(ApiError(StatusCode::FORBIDDEN, "This room needs a password.".into()));
+                    };
+                    // Several accounts together guess no faster than one.
+                    if !app.limiter.lock().allow(&format!("roompass:{room}"), 20.0, 0.05) {
+                        return Err(ApiError(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            "Too many attempts. Wait a minute and try again.".into(),
+                        ));
+                    }
+                    if !auth::check_password(p, &h) {
+                        return Err(ApiError(StatusCode::FORBIDDEN, "Wrong room password.".into()));
+                    }
+                    Some(h)
+                }
+                Now::Try(_, None) => None,
+            };
+            let (room, bosses) = {
+                let c = app.db.lock();
+                // Looked at again: the password took a moment, and things may have changed.
+                let room = match look(&c)? {
+                    Now::Try(room, now) if now == pass => room,
+                    Now::In(room) => return js(json!({"id": room})),
+                    Now::Waiting => return waiting(),
+                    _ => return Err(bad()),
+                };
+                let (limit, n, ask): (u32, u32, bool) = c.query_row(
+                    "SELECT member_limit,(SELECT count(*) FROM members WHERE room=r.id),ask FROM rooms r WHERE id=?",
+                    [&room],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                if n >= limit {
+                    return Err(ApiError::bad("This room is full."));
+                }
+                c.execute(
+                    "UPDATE invites SET uses_left=uses_left-1 WHERE code=? AND uses_left IS NOT NULL",
+                    [a.code.trim().to_uppercase()],
+                )?;
+                c.execute("DELETE FROM arrivals WHERE user=?", [me])?;
+                if !ask {
+                    enter_room(&c, &room, me)?;
+                    (room, None)
+                } else {
+                    let waits: i64 =
+                        c.query_row("SELECT count(*) FROM knocks WHERE room=? AND state='asked'", [&room], |r| r.get(0))?;
+                    if waits >= 50 {
+                        return Err(ApiError::bad("Too many people are waiting to be let in. Try again later."));
+                    }
+                    c.execute("INSERT OR REPLACE INTO knocks VALUES(?,?,'asked',?)", params![room, me, now_ms()])?;
+                    let who: Vec<String> = c
+                        .prepare("SELECT user FROM members WHERE room=?")?
+                        .query_map([&room], |r| r.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    let most = perms(&c, &room)?.manage;
+                    let l = who.into_iter().filter(|u| role(&c, &room, u).is_ok_and(|r| r >= most)).collect::<Vec<_>>();
+                    let name: String = c.query_row("SELECT name FROM rooms WHERE id=?", [&room], |r| r.get(0))?;
+                    let ev = json!({"t":"knock","room":room,"name":name,"user":user(app, &c, me)?});
+                    (room, Some((l, ev)))
+                }
+            };
+            if let Some((l, ev)) = bosses {
+                for u in l {
+                    app.send(&u, &ev);
+                }
+                return waiting();
             }
-            c.execute(
-                "INSERT INTO members(room,user,role,joined,read_at) VALUES(?,?,'member',?,?)",
-                params![room, me, now_ms(), now_ms()],
-            )?;
-            c.execute(
-                "UPDATE invites SET uses_left=uses_left-1 WHERE code=? AND uses_left IS NOT NULL",
-                [a.code.trim().to_uppercase()],
-            )?;
-            activity(&c, &room, me, "joined")?;
-            drop(c);
             app.changed(&room, "members");
             js(json!({"id": room}))
+        }
+        "room.knocks" => {
+            let a: RoomArg = de(v)?;
+            let c = app.db.lock();
+            allow(&c, &a.room, me, |p| p.manage, "let people in")?;
+            let mut q = c.prepare("SELECT user,at FROM knocks WHERE room=? AND state='asked' ORDER BY at")?;
+            let l: Vec<(String, i64)> = q.query_map([&a.room], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            js(l.into_iter().map(|(u, at)| Ok(Knock { user: user(app, &c, &u)?, at })).collect::<R<Vec<_>>>()?)
+        }
+        "room.admit" => {
+            #[derive(Deserialize)]
+            struct A {
+                room: String,
+                user: String,
+                yes: bool,
+            }
+            let a: A = de(v)?;
+            {
+                let c = app.db.lock();
+                allow(&c, &a.room, me, |p| p.manage, "let people in")?;
+                let n = if a.yes {
+                    let (limit, n): (u32, u32) = c.query_row(
+                        "SELECT member_limit,(SELECT count(*) FROM members WHERE room=r.id) FROM rooms r WHERE id=?",
+                        [&a.room],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?;
+                    if n >= limit {
+                        return Err(ApiError::bad("This room is full."));
+                    }
+                    c.execute("DELETE FROM knocks WHERE room=? AND user=? AND state='asked'", [&a.room, &a.user])?
+                } else {
+                    c.execute(
+                        "UPDATE knocks SET state='denied',at=? WHERE room=? AND user=? AND state='asked'",
+                        params![now_ms(), a.room, a.user],
+                    )?
+                };
+                if n == 0 {
+                    return Err(ApiError::bad("They aren't waiting any more."));
+                }
+                if a.yes {
+                    enter_room(&c, &a.room, &a.user)?;
+                }
+            }
+            app.send(&a.user, &json!({"t":"admitted","room":a.room,"yes":a.yes}));
+            app.changed(&a.room, "members");
+            ok()
         }
         "room.leave" => {
             let a: RoomArg = de(v)?;
@@ -931,17 +1094,25 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let a: A = de(v)?;
             let c = app.db.lock();
             allow(&c, &a.room, me, |p| p.invite, "invite people")?;
-            let (code, expires) = (auth::invite_code(), a.hours.map(|h| now_ms() + h as i64 * 3_600_000));
-            c.execute("INSERT INTO invites VALUES(?,?,?,?,?)", params![code, a.room, me, expires, a.uses])?;
+            // Every invitation ends: after a week unless they choose, and after thirty days at the latest.
+            let hours = a.hours.unwrap_or(24 * 7).clamp(1, 24 * 30);
+            let (code, expires) = (auth::invite_code(), now_ms() + i64::from(hours) * 3_600_000);
+            let n: i64 = c.query_row("SELECT count(*) FROM invites WHERE room=? AND by=?", [&a.room, me], |r| r.get(0))?;
+            if n >= 100 {
+                return Err(ApiError::bad("You have a lot of invitations open already. Revoke some first."));
+            }
+            let uses = a.uses.map(|u| u.clamp(1, 50));
+            c.execute("INSERT INTO invites VALUES(?,?,?,?,?)", params![code, a.room, me, expires, uses])?;
             js(json!({"code": code, "expires": expires}))
         }
         "invite.list" => {
             let a: RoomArg = de(v)?;
             let c = app.db.lock();
-            allow(&c, &a.room, me, |p| p.invite, "see invitations")?;
-            let mut q =
-                c.prepare("SELECT code,expires,uses_left FROM invites WHERE room=? AND (expires IS NULL OR expires>?)")?;
-            js(q.query_map(params![a.room, now_ms()], |r| Ok(json!({"code": r.get::<_, String>(0)?, "expires": r.get::<_, Option<i64>>(1)?, "uses_left": r.get::<_, Option<i64>>(2)?})))?.collect::<Result<Vec<_>, _>>()?)
+            // Whoever runs the room sees them all, others only their own.
+            let r = allow(&c, &a.room, me, |p| p.invite, "see invitations")?;
+            let all = r >= perms(&c, &a.room)?.manage;
+            let mut q = c.prepare("SELECT code,expires,uses_left FROM invites WHERE room=? AND expires>? AND (?3 OR by=?4)")?;
+            js(q.query_map(params![a.room, now_ms(), all, me], |r| Ok(json!({"code": r.get::<_, String>(0)?, "expires": r.get::<_, Option<i64>>(1)?, "uses_left": r.get::<_, Option<i64>>(2)?})))?.collect::<Result<Vec<_>, _>>()?)
         }
         "invite.revoke" => {
             #[derive(Deserialize)]
@@ -951,8 +1122,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             }
             let a: A = de(v)?;
             let c = app.db.lock();
-            allow(&c, &a.room, me, |p| p.invite, "revoke invitations")?;
-            c.execute("DELETE FROM invites WHERE code=? AND room=?", [&a.code, &a.room])?;
+            let all = role(&c, &a.room, me)? >= perms(&c, &a.room)?.manage;
+            c.execute("DELETE FROM invites WHERE code=? AND room=? AND (?3 OR by=?4)", params![a.code, a.room, all, me])?;
             ok()
         }
         "member.role" => {
@@ -993,16 +1164,50 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             struct A {
                 room: String,
                 user: String,
+                /// Keep them out from now on, whatever invitation they find.
+                #[serde(default)]
+                ban: bool,
             }
             let a: A = de(v)?;
             {
                 let c = app.db.lock();
                 let mine = allow(&c, &a.room, me, |p| p.manage, "remove people")?;
-                if role(&c, &a.room, &a.user)? >= mine {
-                    return Err(ApiError::denied("remove that person"));
+                let waits: bool =
+                    c.query_row("SELECT count(*)>0 FROM knocks WHERE room=? AND user=?", [&a.room, &a.user], |r| r.get(0))?;
+                // Someone who only knocks can be kept out as well.
+                match role(&c, &a.room, &a.user) {
+                    Ok(r) if r >= mine => return Err(ApiError::denied("remove that person")),
+                    Err(e) if !(a.ban && waits) => return Err(e),
+                    _ => {}
                 }
+                if a.ban {
+                    c.execute("INSERT OR IGNORE INTO bans VALUES(?,?,?,?)", params![a.room, a.user, me, now_ms()])?;
+                }
+                c.execute("DELETE FROM knocks WHERE room=? AND user=?", [&a.room, &a.user])?;
+                account::note(&c, if a.ban { "banned" } else { "removed" }, Some(&a.user), "", "");
+                activity(&c, &a.room, me, if a.ban { "banned someone" } else { "removed someone" })?;
             }
             remove_member(app, &a.room, &a.user)?;
+            ok()
+        }
+        "room.bans" => {
+            let a: RoomArg = de(v)?;
+            let c = app.db.lock();
+            allow(&c, &a.room, me, |p| p.manage, "see who is banned")?;
+            let mut q = c.prepare("SELECT user FROM bans WHERE room=? ORDER BY at DESC")?;
+            let l: Vec<String> = q.query_map([&a.room], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            js(l.into_iter().map(|u| user(app, &c, &u)).collect::<R<Vec<_>>>()?)
+        }
+        "room.unban" => {
+            #[derive(Deserialize)]
+            struct A {
+                room: String,
+                user: String,
+            }
+            let a: A = de(v)?;
+            let c = app.db.lock();
+            allow(&c, &a.room, me, |p| p.manage, "lift a ban")?;
+            c.execute("DELETE FROM bans WHERE room=? AND user=?", [&a.room, &a.user])?;
             ok()
         }
 
@@ -1055,6 +1260,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let id = {
                 let c = app.db.lock();
                 allow(&c, &a.room, me, |p| p.upload, "share files")?;
+                has_space(&c, me, man.len())?;
                 c.execute("INSERT INTO media(id,room,hash,size,name,kind,title,season,episode,year,info,uploader,created,thumb,manifest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(room,hash) DO NOTHING",
                     params![auth::random_id(), a.room, a.hash, a.size as i64, name, kind, need(&a.title, 200, "Title")?, a.season, a.episode, a.year, about, me, now_ms(), thumb, man])?;
                 activity(&c, &a.room, me, &format!("shared {name}"))?;
@@ -1613,6 +1819,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 let c = app.db.lock();
                 let room = media_room(&c, &a.media)?;
                 let r = allow(&c, &room, me, |p| p.upload, "add subtitles")?;
+                has_space(&c, me, a.body.len())?;
                 // The same file twice is one track.
                 let twin: Option<String> = c
                     .query_row("SELECT id FROM subs WHERE media=? AND hash=? AND lang=?", [&a.media, &hash, &lang], |r| r.get(0))
@@ -1921,6 +2128,9 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let m = {
                 let c = app.db.lock();
                 role(&c, &a.room, me)?;
+                if let Some(i) = &img {
+                    has_space(&c, me, i.len())?;
+                }
                 c.execute("INSERT INTO messages(id,room,author,text,reply_to,media_time,media,image,attachment,created) VALUES(?,?,?,?,?,?,?,?,?,?)", params![id, a.room, me, t, a.reply_to, a.media_time, a.media, img, a.attachment, now_ms()])?;
                 c.execute("UPDATE members SET read_at=? WHERE room=? AND user=?", params![now_ms(), a.room, me])?;
                 messages(app, &c, "id=?", &[&id])?.remove(0)
@@ -2234,6 +2444,30 @@ fn good_timing(p: &[Piece], shift: f64) -> R<()> {
         && shift.abs() <= 3600.0;
     if ok { Ok(()) } else { Err(ApiError::bad("That timing isn't valid.")) }
 }
+fn enter_room(c: &Connection, room: &str, user: &str) -> R<()> {
+    c.execute(
+        "INSERT OR IGNORE INTO members(room,user,role,joined,read_at) VALUES(?,?,'member',?,?)",
+        params![room, user, now_ms(), now_ms()],
+    )?;
+    c.execute("DELETE FROM knocks WHERE room=? AND user=?", [room, user])?;
+    activity(c, room, user, "joined")
+}
+/// What one person may keep in this PC's database: far more than anyone shares, far less than a full disk.
+const SHARE: i64 = 1 << 30;
+fn has_space(c: &Connection, me: &str, more: usize) -> R<()> {
+    let n: i64 = c.query_row(
+        "SELECT (SELECT coalesce(sum(length(manifest)+coalesce(length(thumb),0)+length(info)),0) FROM media WHERE uploader=?1)
+              + (SELECT coalesce(sum(length(jpeg)),0) FROM media_frames WHERE media IN (SELECT id FROM media WHERE uploader=?1))
+              + (SELECT coalesce(sum(length(cast(image AS BLOB))),0) FROM messages WHERE author=?1)
+              + (SELECT coalesce(sum(length(cast(body AS BLOB))),0) FROM subs WHERE by_user=?1)",
+        [me],
+        |r| r.get(0),
+    )?;
+    if n + more as i64 > SHARE {
+        return Err(ApiError::bad("You've used all the space you have on the host's PC. Remove some files or pictures first."));
+    }
+    Ok(())
+}
 /// Tells the PCs that send films to stop sending to this person now, instead of when a ticket runs out. Whoever still
 /// has a right to something asks again and gets a new ticket.
 fn cut_off(app: &App, holders: &[String], user: &str) {
@@ -2305,7 +2539,8 @@ mod tests {
     fn setup() -> (App, String, String, String) {
         let a = app();
         let own = reg(&a, "owner", "SETUP").unwrap();
-        let room = call(&a, &own, "room.create", json!({"name": "R"})).unwrap()["id"].as_str().unwrap().to_string();
+        // Tests about something else let people straight in.
+        let room = call(&a, &own, "room.create", json!({"name": "R", "ask": false})).unwrap()["id"].as_str().unwrap().to_string();
         let code = call(&a, &own, "invite.create", json!({"room": room})).unwrap()["code"].as_str().unwrap().to_string();
         let m = reg(&a, "member", &code).unwrap();
         call(&a, &m, "room.join", json!({"code": code})).unwrap();
@@ -2896,10 +3131,11 @@ mod tests {
     fn a_fingerprint_opens_nothing_elsewhere() {
         let (a, own, m, room) = setup();
         let x = media(&a, &own, &room, 'a', 60.0);
+        // They have a room of their own, get the sharer into it, and claim to have the same file.
+        let mine =
+            call(&a, &m, "room.create", json!({"name": "Trap", "ask": false})).unwrap()["id"].as_str().unwrap().to_string();
         call(&a, &own, "member.remove", json!({"room": room, "user": m})).unwrap();
         assert_eq!(call(&a, &m, "source.list", json!({"id": x, "keep": true})).unwrap_err().0, StatusCode::NOT_FOUND);
-        // They make a room of their own, get the sharer into it, and claim to have the same file.
-        let mine = call(&a, &m, "room.create", json!({"name": "Trap"})).unwrap()["id"].as_str().unwrap().to_string();
         let code = call(&a, &m, "invite.create", json!({"room": mine})).unwrap()["code"].as_str().unwrap().to_string();
         call(&a, &own, "room.join", json!({"code": code})).unwrap();
         let y = media(&a, &m, &mine, 'a', 60.0);
@@ -2913,6 +3149,97 @@ mod tests {
         // The sharer turning copies on for the first room says nothing about the second.
         call(&a, &own, "source.set", json!({"hash": "a".repeat(64), "on": true, "media": x})).unwrap();
         assert_eq!(sources(&a.db.lock(), &y).unwrap(), vec![m.clone()]);
+    }
+    #[test]
+    fn nobody_walks_in() {
+        let (a, own, m, _) = setup();
+        let room = call(&a, &own, "room.create", json!({"name": "Q"})).unwrap()["id"].as_str().unwrap().to_string();
+        let link = |v: Value| {
+            let mut q = json!({"room": room});
+            v.as_object().unwrap().iter().for_each(|(k, x)| q[k] = x.clone());
+            call(&a, &own, "invite.create", q).unwrap()["code"].as_str().unwrap().to_string()
+        };
+        let (code, one) = (link(json!({})), link(json!({"uses": 1})));
+        let ends: i64 = a.db.lock().query_row("SELECT max(expires) FROM invites WHERE code=?", [&code], |r| r.get(0)).unwrap();
+        assert!(ends < now_ms() + 8 * 86_400_000, "invitations end by themselves");
+        // One for a single person makes a single account, even before that person has joined.
+        let g = reg(&a, "guest", &one).unwrap();
+        assert!(reg(&a, "second", &one).is_err());
+        let join = |u: &str, c: &str| call(&a, u, "room.join", json!({"code": c, "knock": true}));
+        assert_eq!(join(&g, &one).unwrap(), json!({"waiting": true}));
+        assert_eq!(join(&g, &one).unwrap(), json!({"waiting": true}), "asking twice is one question");
+        assert!(reg(&a, "third", &one).is_err(), "and it is used up");
+        let old = call(&a, &g, "room.join", json!({"code": one})).unwrap_err();
+        assert!(old.0 == StatusCode::FORBIDDEN && old.1.contains("let you in"), "older versions get it explained");
+        // Waiting is being outside, also for making rooms.
+        for (k, v) in [
+            ("room.get", json!({"room": room})),
+            ("media.list", json!({"room": room})),
+            ("room.knocks", json!({"room": room})),
+            ("room.admit", json!({"room": room, "user": g, "yes": true})),
+            ("room.bans", json!({"room": room})),
+            ("room.unban", json!({"room": room, "user": g})),
+        ] {
+            assert_eq!(call(&a, &g, k, v).unwrap_err().0, StatusCode::NOT_FOUND, "{k}");
+        }
+        assert_eq!(call(&a, &g, "room.create", json!({"name": "Mine"})).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert!(
+            call(&a, &m, "room.admit", json!({"room": room, "user": g, "yes": true})).is_err(),
+            "nor someone from another room"
+        );
+        let l = call(&a, &own, "room.knocks", json!({"room": room})).unwrap();
+        assert_eq!((l.as_array().unwrap().len(), &l[0]["user"]["id"]), (1, &json!(g)));
+        call(&a, &own, "room.admit", json!({"room": room, "user": g, "yes": true})).unwrap();
+        assert_eq!(join(&g, &one).unwrap()["id"], json!(room));
+        // An ordinary member lets nobody in.
+        assert_eq!(join(&m, &code).unwrap(), json!({"waiting": true}));
+        assert_eq!(
+            call(&a, &g, "room.admit", json!({"room": room, "user": m, "yes": true})).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+        call(&a, &own, "room.admit", json!({"room": room, "user": m, "yes": false})).unwrap();
+        assert_eq!(join(&m, &code).unwrap_err().1, join(&m, "WRONG").unwrap_err().1, "a no looks like a dead link");
+        // A ban holds against every link, until it is lifted.
+        call(&a, &own, "member.remove", json!({"room": room, "user": g, "ban": true})).unwrap();
+        assert!(join(&g, &link(json!({}))).is_err());
+        assert_eq!(call(&a, &own, "room.bans", json!({"room": room})).unwrap()[0]["id"], json!(g));
+        call(&a, &own, "room.unban", json!({"room": room, "user": g})).unwrap();
+        assert_eq!(join(&g, &code).unwrap(), json!({"waiting": true}));
+        call(&a, &own, "room.admit", json!({"room": room, "user": g, "yes": true})).unwrap();
+        // Members see and end only their own links. Only the owner decides who gets in and whether the room lasts.
+        call(&a, &g, "invite.create", json!({"room": room})).unwrap();
+        assert_eq!(call(&a, &g, "invite.list", json!({"room": room})).unwrap().as_array().unwrap().len(), 1);
+        call(&a, &g, "invite.revoke", json!({"room": room, "code": code})).unwrap();
+        assert!(invite(&a.db.lock(), &code).unwrap().is_some());
+        call(&a, &own, "member.role", json!({"room": room, "user": g, "role": "moderator"})).unwrap();
+        let mut r = call(&a, &g, "room.get", json!({"room": room})).unwrap();
+        r["room"] = json!(room);
+        assert!(call(&a, &g, "room.update", r.clone()).is_ok());
+        for (k, x) in [("ask", false), ("temporary", true)] {
+            let mut r = r.clone();
+            r[k] = json!(x);
+            assert_eq!(call(&a, &g, "room.update", r).unwrap_err().0, StatusCode::FORBIDDEN, "{k}");
+        }
+        r.as_object_mut().unwrap().remove("ask");
+        call(&a, &own, "room.update", r).unwrap();
+        assert_eq!(call(&a, &own, "room.get", json!({"room": room})).unwrap()["ask"], true, "an older version changes nothing");
+    }
+    #[test]
+    fn everyone_has_a_share_of_the_disk() {
+        let (a, own, m, room) = setup();
+        media(&a, &m, &room, 'a', 60.0);
+        a.db.lock().execute("UPDATE media SET thumb=zeroblob(900000000)", []).unwrap();
+        a.db.lock().execute("INSERT INTO media_frames SELECT id,zeroblob(173741824) FROM media", []).unwrap();
+        let add = |u: &str| {
+            call(
+                &a,
+                u,
+                "media.add",
+                json!({"room": room, "hash": "b".repeat(64), "size": 10, "name": "a.mkv", "kind": "video", "title": "A", "info": {}, "manifest": B64S.encode([0u8; 32])}),
+            )
+        };
+        assert!(add(&m).unwrap_err().1.contains("space"));
+        assert!(add(&own).is_ok(), "only for whoever used it up");
     }
     #[test]
     fn leaving_takes_links_and_permissions_along() {

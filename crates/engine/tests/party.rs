@@ -170,7 +170,7 @@ async fn interrupted_download_resumes_and_strangers_get_nothing() {
         .to_string();
     assert!(e.contains("invalid or has expired"), "{e}");
     // Eve gets an account through another room, then tries to reach this one.
-    let other = api(&a, "room.create", json!({"name": "Other"})).await["id"].as_str().unwrap().to_string();
+    let other = api(&a, "room.create", json!({"name": "Other", "ask": false})).await["id"].as_str().unwrap().to_string();
     join(&x, &link(go(&a, "invite.link", json!({"room": other})).await), "eve").await;
     for (m2, v) in [
         ("room.get", json!({"room": room})),

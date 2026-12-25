@@ -142,6 +142,18 @@ ALTER TABLE users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE recovery(user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, hash BLOB NOT NULL, PRIMARY KEY(user,hash));
 CREATE TABLE security(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, user TEXT, addr TEXT NOT NULL, detail TEXT NOT NULL);
 "#,
+    r#"
+-- 0.6: someone who runs a room lets new people in. That holds for the rooms there are already; whoever is in them stays.
+ALTER TABLE rooms ADD COLUMN ask INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE knocks(room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  state TEXT NOT NULL CHECK(state IN ('asked','denied')), at INTEGER NOT NULL, PRIMARY KEY(room,user));
+CREATE TABLE bans(room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  by_user TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(room,user));
+-- Accounts made with an invitation that hasn't been used to join yet, so one for a single person makes a single account.
+CREATE TABLE arrivals(user TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, code TEXT NOT NULL);
+-- Invitations that never ended get an end.
+UPDATE invites SET expires=unixepoch()*1000+2592000000 WHERE expires IS NULL;
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {
