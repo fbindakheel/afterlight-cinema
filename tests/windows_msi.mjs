@@ -49,7 +49,7 @@ try {
   // For this user
   run(`/i "${msi}"`); only(mine); assert.ok(existsSync(join(mine, "..", "licenses", "Libraries.txt"))); step(`installed ${plain} for this user, with shortcuts, icon, publisher and links`);
   const s = await opened(mine); assert.equal(s.kind, "msi"); assert.equal(s.now, V); step("it opens, and knows it came from the MSI");
-  rmSync(join(mine, "..", "uv.exe")); run(`/i "${msi}"`); assert.ok(existsSync(join(mine, "..", "uv.exe"))); only(mine); step("installing it again repairs it");
+  rmSync(join(mine, "..", "uv.exe")); run(`/f "${msi}"`); assert.ok(existsSync(join(mine, "..", "uv.exe"))); only(mine); run(`/i "${msi}"`); only(mine); step("it can be repaired, and installing it again changes nothing");
   rmSync(links().find((x) => /Desktop/.test(x)).split("|")[1]); run(`/i "${next}"`); only(mine, { v: "99.0.0", desktop: false }); step("an upgrade replaces it, and a desktop shortcut that was removed stays removed");
   run(`/i "${msi}"`, [1603]); only(mine, { v: "99.0.0", desktop: false }); step("an older one is refused, and changes nothing"); run(`/x "${next}"`); await none(); step("removing it leaves nothing but rooms and settings");
   run(`/i "${msi}" DESKTOPSHORTCUT=0`); only(mine, { desktop: false }); run(`/x "${msi}"`); await none(); step("no desktop shortcut when asked not to");

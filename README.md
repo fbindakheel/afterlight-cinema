@@ -63,6 +63,7 @@ It installs for you only, asks for no administrator rights, and brings everythin
 ```
 msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn                          silently, for you
 msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn DESKTOPSHORTCUT=0        without a desktop shortcut
+msiexec /f Afterlight-Cinema-0.5.0-beta.msi /qn                          repair it
 msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn ALLUSERS=1               for everyone, from an administrator's prompt
 ```
 

@@ -35,7 +35,6 @@
     <Media Id="1" Cabinet="app.cab" EmbedCab="yes" />
     <Icon Id="ProductIcon" SourceFile="{{icon_path}}" />
     <Property Id="ARPPRODUCTICON" Value="ProductIcon" />
-    <Property Id="ARPNOREPAIR" Value="yes" Secure="yes" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/fbindakheel/afterlight-cinema" />
     <SetProperty Id="ARPNOMODIFY" Value="1" After="InstallValidate" Sequence="execute" />
     <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize" />
