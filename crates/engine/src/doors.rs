@@ -3,7 +3,7 @@
 #[cfg(windows)]
 use crate::tools;
 use crate::{Engine, address_kind, paths::kind_of};
-use afterlight_server::gate::Net;
+use afterlight_server::gate::{Gone, Net};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -282,10 +282,11 @@ impl Engine {
         let want = |port| -> Vec<(SocketAddr, Vec<Net>)> {
             open.iter().map(|n| (SocketAddr::new(n.ip, port), who(n, s.public_hosting))).collect()
         };
-        let mut bad = vec![];
+        let (mut bad, mut gone) = (vec![], vec![]);
         let mut ips: Vec<IpAddr> = open.iter().map(|n| n.ip).collect();
         if let Some(h) = &*host {
             bad.extend(h.listen(&want(h.addr.port())));
+            gone.push(h.gone());
         }
         // Files: only while signed in to a host, and only when there is something to fetch.
         let share = !s.halted && self.link().is_ok_and(|l| self.store.serves(&l.fp()));
@@ -300,9 +301,15 @@ impl Engine {
             }
             if let Some(p) = &*p {
                 bad.extend(p.doors.set(p.at, &want(p.at.port())));
+                gone.push(p.doors.gone());
             }
         } else {
-            news |= self.peer.lock().take().is_some();
+            let files = self.shut_files();
+            news |= files.is_some();
+            gone.extend(files);
+        }
+        for g in gone {
+            g.await;
         }
         for (a, e) in &bad {
             tracing::warn!("couldn't listen on an address ({}): {e}", kind_of(&a.to_string()));
@@ -353,6 +360,12 @@ impl Engine {
         json!({"running": running, "advise_two": advise_two, "halted": s.halted, "networks": nets, "listening": listening, "refused": refused, "internet": s.public_hosting,
             "tailscale_hosting": s.tailscale_hosting, "tailscale": self.tailscale().await.state, "firewall": firewall().await, "port": s.host_port, "peer_port": s.peer_port})
     }
+    /// Closes what others fetch files through. What it returns resolves once the ports are shut.
+    fn shut_files(&self) -> Option<Gone> {
+        let p = self.peer.lock().take()?;
+        p.doors.close();
+        Some(p.doors.gone())
+    }
     /// Called where files start or stop being shared.
     pub fn doors_soon(&self) {
         self.doors_knob.notify_one();
@@ -364,12 +377,17 @@ impl Engine {
         (s.halted, s.host_enabled, s.public_hosting) = (true, false, false);
         // A full disk is no reason to stay open: everything closes now, and what couldn't be written is said at the end.
         let kept = self.store.save_settings(&s);
-        *self.peer.lock() = None;
+        let mut gone = vec![];
+        gone.extend(self.shut_files());
         self.watch_close();
         let dir = self.dirs.data.join("server");
         let mut g = self.host.lock().await;
         let r = match g.take() {
-            Some(h) => h.stop_everything(&dir),
+            Some(h) => {
+                let r = h.stop_everything(&dir);
+                gone.push(h.gone());
+                r
+            }
             // Hosting was off, but links and sessions would work again the next time.
             None if dir.join("server.db").exists() => match self.serve_here(([127, 0, 0, 1], 0).into()).await {
                 Ok(h) => h.stop_everything(&dir),
@@ -378,9 +396,12 @@ impl Engine {
             None => Ok(()),
         };
         // Again, now that nothing else opens or closes anything.
-        *self.peer.lock() = None;
+        gone.extend(self.shut_files());
         self.open.lock().clear();
         drop(g);
+        for g in gone {
+            g.await;
+        }
         *self.host_view.lock() = None;
         let mut forgot = Ok(());
         for h in self.store.hosts().iter().filter(|h| h.own) {

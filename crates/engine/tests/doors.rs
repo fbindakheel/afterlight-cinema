@@ -46,8 +46,24 @@ async fn closed_until_opened_and_closed_for_good() {
         for other in ips.iter().filter(|x| **x != ip) {
             assert!(!answers(*other, port));
         }
-        go(&a, "net.open", json!({"key": n["key"], "on": false})).await;
-        assert!(!answers(ip, port));
+        // Closed means closed by the time the answer is there, however busy this PC is.
+        let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        for _ in 0..8 {
+            let b = busy.clone();
+            tokio::spawn(async move {
+                while b.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(3));
+                    tokio::task::yield_now().await;
+                }
+            });
+        }
+        for _ in 0..12 {
+            go(&a, "net.open", json!({"key": n["key"], "on": true})).await;
+            assert!(answers(ip, port));
+            go(&a, "net.open", json!({"key": n["key"], "on": false})).await;
+            assert!(!answers(ip, port));
+        }
+        busy.store(false, SeqCst);
     }
     assert!(a.dispatch("net.open", json!({"key": "somewhere else 10.0.0.0/8", "on": true})).await.is_err());
 

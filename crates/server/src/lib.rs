@@ -467,6 +467,10 @@ impl Running {
     pub fn listen(&self, want: &[(SocketAddr, Vec<gate::Net>)]) -> Vec<(SocketAddr, String)> {
         self.doors.set(self.addr, want)
     }
+    /// Resolves once every address closed so far is really shut.
+    pub fn gone(&self) -> gate::Gone {
+        self.doors.gone()
+    }
     /// Whether the host's own account has two-step sign-in. Recommended, since others can reach the sign-in.
     pub fn owner_two(&self) -> bool {
         account::owner_two(&self.app.db.lock())

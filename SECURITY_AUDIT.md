@@ -93,6 +93,8 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | 35 | Low | A release made from an earlier build could have been checked on another commit | Build, checks and tag have to be the same one | by reading |
 | 36 | Low | A package was installed while the signing key was in reach | Installed before | by reading |
 
+Found last, by the Windows tests on GitHub: closing a network was reported a moment before its port was shut. Nobody could come in, because the gate behind it closes first. Now Afterlight waits until the port is shut (`doors.rs`, test and code).
+
 ## Before and after
 | | 0.5.0-beta | Now |
 |---|---|---|
@@ -170,7 +172,7 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | Interface unit tests | 34 pass; type check and lint clean |
 | Interface tests in Chrome | 17 of 17: navigation, watch, quality, update, ratings, together, idle, invite, pip, live, skip, find, translator, security, party, subtitles, languages (88 pages in each language). *Watch* failed twice before that and had found a real fault: a friend who joined could land on Home. It is fixed, with a test of its own |
 | `tests/attack.py` | 92 checks pass on the final code. First run: 2 real weaknesses (18, 19), fixed, repeated |
-| Windows 11 PC with an RTX 4080, final code | `cargo test`: 104 pass, 0 fail, 1 skipped because it could change a network setting. In Windows Sandbox, a fresh one each time: clean install 19 steps, upgrade from 0.5.0-beta 22, the app on the screen 21, the MSI 13, all pass. The upgrade and the app test first failed because of the tests: one counted firewall rules that Windows had made for 0.5.0-beta (0.6.0-beta adds none), one pressed a button after it had hidden itself. Both were corrected and repeated |
+| Windows 11 PC with an RTX 4080, commit `3043218`. Two small changes came after it, to how ports close and how Windows' permission lists are read; GitHub's Windows machines test those | `cargo test`: 104 pass, 0 fail, 1 skipped because it could change a network setting. In Windows Sandbox, a fresh one each time: clean install 19 steps, upgrade from 0.5.0-beta 22, the app on the screen 21, the MSI 13, all pass. The upgrade and the app test first failed because of the tests: one counted firewall rules that Windows had made for 0.5.0-beta (0.6.0-beta adds none), one pressed a button after it had hidden itself. Both were corrected and repeated |
 | Windows on GitHub | This version is merged only once the installer, MSI, upgrade and watch party pass there too: [runs](https://github.com/fbindakheel/afterlight-cinema/actions/workflows/windows.yml) |
 | OSV-Scanner 2.8.1, on the final code | 0 known weaknesses; 3 unmaintained libraries accepted, below |
 | cargo audit, npm audit | 0 weaknesses |

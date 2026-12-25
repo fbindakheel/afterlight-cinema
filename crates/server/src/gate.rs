@@ -204,11 +204,15 @@ pub struct Doors {
     pub gate: Gate,
     tls: Arc<rustls::ServerConfig>,
     app: axum::Router,
-    open: Mutex<HashMap<SocketAddr, axum_server::Handle<SocketAddr>>>,
+    open: Mutex<HashMap<SocketAddr, Door>>,
+    leaving: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
+/// Waits until closed ports are really shut.
+pub type Gone = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+type Door = (axum_server::Handle<SocketAddr>, tokio::task::JoinHandle<()>);
 impl Doors {
     pub fn new(tls: rustls::ServerConfig, gate: Gate, app: axum::Router) -> Self {
-        Doors { gate, tls: Arc::new(tls), app, open: Default::default() }
+        Doors { gate, tls: Arc::new(tls), app, open: Default::default(), leaving: Default::default() }
     }
     /// The first door, which stays open until everything closes.
     pub fn first(&self, at: SocketAddr) -> io::Result<SocketAddr> {
@@ -219,14 +223,10 @@ impl Doors {
     /// Opens and closes doors until exactly `first` and these are left. Returns the ones that didn't open.
     pub fn set(&self, first: SocketAddr, want: &[(SocketAddr, Vec<Net>)]) -> Vec<(SocketAddr, String)> {
         let (mut open, mut bad) = (self.open.lock(), vec![]);
-        open.retain(|a, h| {
-            let keep = *a == first || want.iter().any(|w| w.0 == *a);
-            if !keep {
-                h.shutdown();
-                self.gate.allow(a.ip(), None);
-            }
-            keep
-        });
+        let shut: Vec<_> = open.keys().filter(|a| **a != first && !want.iter().any(|w| w.0 == **a)).copied().collect();
+        for a in shut {
+            self.shut(a, open.remove(&a));
+        }
         for (a, who) in want {
             self.gate.allow(a.ip(), Some(who.clone()));
             if open.contains_key(a) {
@@ -251,10 +251,25 @@ impl Doors {
     }
     /// Closes them all, with every connection made through them.
     pub fn close(&self) {
-        for (a, h) in self.open.lock().drain() {
-            h.shutdown();
-            self.gate.allow(a.ip(), None);
+        for (a, d) in self.open.lock().drain() {
+            self.shut(a, Some(d));
         }
+    }
+    fn shut(&self, a: SocketAddr, d: Option<Door>) {
+        // From here on nobody is let in; the port itself goes as soon as its task has seen this.
+        self.gate.allow(a.ip(), None);
+        if let Some((h, t)) = d {
+            h.shutdown();
+            self.leaving.lock().push(t);
+        }
+    }
+    /// Resolves once the ports closed so far don't answer any more, so that "closed" is true when it is said.
+    pub fn gone(&self) -> Gone {
+        let l = std::mem::take(&mut *self.leaving.lock());
+        Box::pin(async move {
+            // It takes a moment at most. Whoever waits is told in any case; the gate is shut already.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), futures_util::future::join_all(l)).await;
+        })
     }
 }
 impl Drop for Doors {
@@ -264,12 +279,7 @@ impl Drop for Doors {
 }
 
 /// Serves `app` on one address behind the gate. Dropping or shutting down the handle closes that address only.
-fn serve(
-    at: SocketAddr,
-    tls: Arc<rustls::ServerConfig>,
-    gate: Gate,
-    app: axum::Router,
-) -> io::Result<(SocketAddr, axum_server::Handle<SocketAddr>)> {
+fn serve(at: SocketAddr, tls: Arc<rustls::ServerConfig>, gate: Gate, app: axum::Router) -> io::Result<(SocketAddr, Door)> {
     use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
     let l = listen(at)?;
     let at = l.local_addr()?;
@@ -277,12 +287,12 @@ fn serve(
     let door = RustlsAcceptor::new(RustlsConfig::from_config(tls)).acceptor(gate);
     let mut srv = axum_server::from_tcp(l)?.acceptor(door).handle(h.clone());
     crate::hang_up_on_silence(srv.http_builder());
-    tokio::spawn(async move {
+    let t = tokio::spawn(async move {
         if let Err(e) = srv.serve(app.into_make_service_with_connect_info::<SocketAddr>()).await {
             tracing::error!("stopped listening: {e}");
         }
     });
-    Ok((at, h))
+    Ok((at, (h, t)))
 }
 /// std sets nothing that lets a second program share the port, on Windows or elsewhere.
 fn listen(at: SocketAddr) -> io::Result<std::net::TcpListener> {

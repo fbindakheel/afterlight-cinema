@@ -955,6 +955,7 @@ impl Engine {
                     self.host_start().await?;
                 } else if let Some(r) = self.host.lock().await.take() {
                     r.stop();
+                    r.gone().await;
                 }
                 self.emit(json!({"t":"host"}));
                 ok()
