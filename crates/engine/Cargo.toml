@@ -38,6 +38,6 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Network
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 [dev-dependencies]
-minisign = "0.7"
+minisign = "0.11"
 tempfile.workspace = true
 serde_json.workspace = true
