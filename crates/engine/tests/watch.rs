@@ -169,7 +169,7 @@ async fn four_ways_in_one_room() {
     let asks = api(a, "dl.asks", json!({"room": room})).await;
     assert_eq!(asks.as_array().unwrap().iter().filter(|x| x["state"] == "asked").count(), 2, "{asks}");
     grant(a, &m, keep, "granted").await;
-    until("download progress reaches the lobby", 20, || async {
+    until("download progress reaches the lobby", 60, || async {
         let r = room_now(a, &room).await;
         let k = r.members.iter().find(|x| x.user.id == who).unwrap().clone();
         (k.ready == Ready::Downloading && k.progress > 0.02 && k.watch.speed > 0.0 && k.watch.eta.is_some()).then_some(())

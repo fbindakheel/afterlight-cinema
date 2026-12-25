@@ -65,6 +65,11 @@ impl Gate {
     pub fn allow_any(&self, who: Vec<Net>) {
         self.0.lock().any = who;
     }
+    /// Whether anyone but this PC may come in at all.
+    pub fn lets_others_in(&self) -> bool {
+        let g = self.0.lock();
+        !g.any.is_empty() || g.allowed.values().any(|w| !w.is_empty())
+    }
     pub fn view(&self) -> Value {
         let g = self.0.lock();
         let mut l: Vec<_> = g.refused.iter().collect();

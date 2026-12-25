@@ -72,7 +72,8 @@ fn totp(secret: &[u8], step: i64) -> String {
     let n = u32::from_be_bytes([h[at] & 0x7f, h[at + 1], h[at + 2], h[at + 3]]);
     format!("{:06}", n % 1_000_000)
 }
-#[cfg(test)]
+/// What an authenticator app shows at that moment. Only tests need it.
+#[doc(hidden)]
 pub fn totp_now(secret: &[u8], secs: i64) -> String {
     totp(secret, secs / 30)
 }

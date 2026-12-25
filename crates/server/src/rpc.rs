@@ -2939,7 +2939,7 @@ mod tests {
         Box::leak(Box::new(rx));
         a.live.lock().conns.entry(who.into()).or_default().push(crate::Conn {
             id: 1,
-            session: vec![],
+            session: String::new(),
             from: String::new(),
             tx,
             room: Some(room.into()),

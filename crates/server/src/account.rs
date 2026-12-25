@@ -13,8 +13,12 @@ use std::{
 
 const DAY: i64 = 86_400_000;
 /// A sign-in ends after this long at the latest, and sooner when nobody uses it.
-const LIFE: i64 = 60 * DAY;
-const UNUSED: i64 = 30 * DAY;
+const LIFE: i64 = 30 * DAY;
+const UNUSED: i64 = 14 * DAY;
+/// The host's own account is worth the most to a thief, so away from the host's PC it lasts a day.
+const OWNER_AWAY: i64 = DAY;
+/// After a token was exchanged for a new one, requests already on their way may still show the old one for this long.
+const OVERLAP: i64 = 2 * 60_000;
 /// Old sign-ins give way, so a stolen password can't pile them up unseen.
 const SESSIONS: usize = 12;
 
@@ -86,18 +90,27 @@ pub fn cleanup(c: &Connection) {
     let _ = c.execute("DELETE FROM sessions WHERE expires<? OR seen<?", [now_ms(), now_ms() - UNUSED]);
 }
 
+/// The account that rules over this host has two-step sign-in. Until then nothing beyond this PC is served.
+pub fn owner_two(c: &Connection) -> bool {
+    c.query_row("SELECT totp IS NOT NULL FROM users ORDER BY created LIMIT 1", [], |r| r.get(0)).unwrap_or(false)
+}
+/// What may still be called from elsewhere without it: signing in and turning it on, for a server without a screen.
+pub fn before_two(m: &str) -> bool {
+    matches!(m, "me" | "server.info" | "logout" | "password.change") || m.starts_with("two.") || m.starts_with("session.")
+}
 pub fn admin(c: &Connection) -> R<String> {
     Ok(c.query_row("SELECT id FROM users ORDER BY created LIMIT 1", [], |r| r.get(0))?)
 }
 
 pub fn open_session(c: &Connection, user: &str, from: &From, device: &str) -> R<Value> {
     let t = auth::random_token();
+    let life = if !from.here && admin(c)? == user { OWNER_AWAY } else { LIFE };
     c.execute(
         "INSERT INTO sessions(hash,user,expires,id,created,seen,device,addr,here) VALUES(?,?,?,?,?,?,?,?,?)",
         params![
             auth::token_hash(&t),
             user,
-            now_ms() + LIFE,
+            now_ms() + life,
             auth::random_id(),
             now_ms(),
             now_ms(),
@@ -124,14 +137,38 @@ impl From {
         if self.here { "this PC".into() } else { self.ip.to_canonical().to_string() }
     }
 }
-/// The session behind a token, if it still counts. One opened by the host's own app only works there.
+fn gone() -> ApiError {
+    ApiError(StatusCode::UNAUTHORIZED, "Your session has expired. Sign in again.".into())
+}
+/// The session behind a token, if it still counts. Apps exchange their token now and then. Whoever shows one that was
+/// exchanged a while ago has a copy: the session ends for both, and its owner signs in again.
 pub fn session(c: &Connection, hash: &[u8], from: &From) -> R<Who> {
-    let gone = || ApiError(StatusCode::UNAUTHORIZED, "Your session has expired. Sign in again.".into());
+    let (id, user, now_, old, turned): (String, String, bool, bool, i64) = c
+        .query_row(
+            "SELECT id,user,hash=?1,coalesce(prev=?1,0),turned FROM sessions WHERE hash=?1 OR next=?1 OR prev=?1",
+            [hash],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .map_err(|_| gone())?;
+    if old && now_ms() - turned > OVERLAP {
+        c.execute("DELETE FROM sessions WHERE id=?", [&id])?;
+        note(c, "copied", Some(&user), &from.shown(), "");
+        return Err(gone());
+    }
+    let who = alive(c, &id, from)?;
+    if !now_ && !old {
+        // Its first use: from now on it is the token, and the one before has had its time.
+        c.execute("UPDATE sessions SET prev=hash,hash=next,next=NULL,turned=? WHERE id=?", params![now_ms(), id])?;
+    }
+    Ok(who)
+}
+/// Whether a session still counts. One opened by the host's own app only works there.
+pub fn alive(c: &Connection, id: &str, from: &From) -> R<Who> {
     let now = now_ms();
     let (user, seen, bound): (String, i64, bool) = c
         .query_row(
-            "SELECT s.user,s.seen,s.here FROM sessions s JOIN users u ON u.id=s.user WHERE s.hash=? AND s.expires>? AND s.seen>? AND u.blocked=0",
-            params![hash, now, now - UNUSED],
+            "SELECT s.user,s.seen,s.here FROM sessions s JOIN users u ON u.id=s.user WHERE s.id=? AND s.expires>? AND s.seen>? AND u.blocked=0",
+            params![id, now, now - UNUSED],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|_| gone())?;
@@ -140,16 +177,16 @@ pub fn session(c: &Connection, hash: &[u8], from: &From) -> R<Who> {
         return Err(gone());
     }
     if now - seen > 5 * 60_000 {
-        c.execute("UPDATE sessions SET seen=?,addr=? WHERE hash=?", params![now, from.shown(), hash])?;
+        c.execute("UPDATE sessions SET seen=?,addr=? WHERE id=?", params![now, from.shown(), id])?;
     }
-    Ok(Who { user, session: hash.to_vec(), from: from.clone() })
+    Ok(Who { user, session: id.into(), from: from.clone() })
 }
 
 /// Ends sessions, and everything that hangs on them: open connections and films on their way.
 fn end(app: &App, cond: &str, args: &[&dyn rusqlite::types::ToSql]) -> R<usize> {
-    let gone: Vec<(Vec<u8>, String)> = {
+    let gone: Vec<(String, String)> = {
         let c = app.db.lock();
-        let mut q = c.prepare(&format!("SELECT hash,user FROM sessions WHERE {cond}"))?;
+        let mut q = c.prepare(&format!("SELECT id,user FROM sessions WHERE {cond}"))?;
         let l = q.query_map(args, |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
         c.execute(&format!("DELETE FROM sessions WHERE {cond}"), args)?;
         l
@@ -318,7 +355,8 @@ pub fn call(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
                 token: String,
             }
             let a: A = de(v)?;
-            end(app, "hash=? AND user=?", &[&auth::token_hash(&a.token), &me])?;
+            let h = auth::token_hash(&a.token);
+            end(app, "?1 IN (hash,next,prev) AND user=?2", &[&h, &me])?;
             note(&app.db.lock(), "signout", Some(me), &who.from.shown(), "");
             ok()
         }
@@ -339,10 +377,17 @@ pub fn call(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
             open_session(&c, me, &who.from, "")
         }
 
+        // The app does this by itself now and then, so a token copied from it is worth little for long. The old one
+        // counts until the new one is first used, in case the answer never arrives.
+        "session.renew" => {
+            let t = auth::random_token();
+            app.db.lock().execute("UPDATE sessions SET next=? WHERE id=?", params![auth::token_hash(&t), who.session])?;
+            Ok(json!({"token": t}))
+        }
         "session.list" => {
             let c = app.db.lock();
             let mut q = c.prepare(
-                "SELECT id,device,addr,created,seen,hash=?2 FROM sessions WHERE user=?1 AND expires>?3 ORDER BY seen DESC",
+                "SELECT id,device,addr,created,seen,id=?2 FROM sessions WHERE user=?1 AND expires>?3 ORDER BY seen DESC",
             )?;
             let l: Vec<Value> = q
                 .query_map(params![me, who.session, now_ms()], |r| {
@@ -361,7 +406,7 @@ pub fn call(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
             let a: A = de(v)?;
             let n = match &a.id {
                 Some(id) => end(app, "user=? AND id=?", &[&me, id])?,
-                None => end(app, "user=? AND hash<>?", &[&me, &who.session])?,
+                None => end(app, "user=? AND id<>?", &[&me, &who.session])?,
             };
             note(&app.db.lock(), "ended", Some(me), &who.from.shown(), &n.to_string());
             Ok(json!({"ended": n}))
@@ -417,7 +462,7 @@ pub fn call(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
                 codes
             };
             // Whoever got in with the password alone has to come in again.
-            end(app, "user=? AND hash<>?", &[&me, &who.session])?;
+            end(app, "user=? AND id<>?", &[&me, &who.session])?;
             Ok(json!({"codes": codes}))
         }
         "two.off" | "two.codes" => {
@@ -442,6 +487,11 @@ pub fn call(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
             if method == "two.codes" {
                 note(&c, "codes", Some(me), &who.from.shown(), "");
                 return Ok(json!({"codes": new_codes(&c, me)?}));
+            }
+            if admin(&c)? == me && app.gate.lets_others_in() {
+                return Err(ApiError::bad(
+                    "While friends can reach this PC, your account needs two-step sign-in. Close every network on the Security page first.",
+                ));
             }
             c.execute("UPDATE users SET totp=NULL,totp_new=NULL WHERE id=?", [me])?;
             c.execute("DELETE FROM recovery WHERE user=?", [me])?;
@@ -534,7 +584,7 @@ fn host(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
         }
         "host.admin.signout" => {
             let a: U = de(v)?;
-            let n = end(app, "user=? AND hash<>?", &[&a.user, &who.session])?;
+            let n = end(app, "user=? AND id<>?", &[&a.user, &who.session])?;
             note(&app.db.lock(), "ended", Some(&a.user), "", &n.to_string());
             Ok(json!({"ended": n}))
         }
@@ -544,7 +594,7 @@ fn host(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
             ok()
         }
         "host.admin.signout_all" => {
-            let n = end(app, "hash<>?", &[&who.session])?;
+            let n = end(app, "id<>?", &[&who.session])?;
             note(&app.db.lock(), "ended-all", Some(me), "", &n.to_string());
             Ok(json!({"ended": n}))
         }
@@ -640,7 +690,7 @@ mod tests {
         login(a, f, json!({"username": name, "password": pass, "second": second, "device": "Windows <b>"}))
     }
     fn still(a: &App, w: &Who) -> bool {
-        session(&a.db.lock(), &w.session, &w.from).is_ok()
+        alive(&a.db.lock(), &w.session, &w.from).is_ok()
     }
 
     #[test]
@@ -703,13 +753,53 @@ mod tests {
             who(&a, &call(&a, &m, "password.change", json!({"old": "long enough", "new": "something else"})).unwrap(), &m.from);
         assert!(!still(&a, &b) && !still(&a, &m) && still(&a, &n));
         // Unused ones end by themselves.
-        a.db.lock().execute("UPDATE sessions SET seen=? WHERE hash=?", params![now_ms() - UNUSED - 1, n.session]).unwrap();
+        a.db.lock().execute("UPDATE sessions SET seen=? WHERE id=?", params![now_ms() - UNUSED - 1, n.session]).unwrap();
         assert!(!still(&a, &n));
         for _ in 0..20 {
             enter(&a, &far, "member", "something else", "").unwrap();
         }
         let n: i64 = a.db.lock().query_row("SELECT count(*) FROM sessions WHERE user=?", [&m.user], |r| r.get(0)).unwrap();
         assert_eq!(n, SESSIONS as i64);
+    }
+    #[test]
+    fn a_copied_token_gives_itself_away() {
+        let (a, _, m) = setup();
+        let far = from("100.64.0.9", false);
+        let t1 = enter(&a, &far, "member", "long enough", "").unwrap()["token"].as_str().unwrap().to_string();
+        let try_ = |t: &str| session(&a.db.lock(), &auth::token_hash(t), &far);
+        let renew = |t: &str| {
+            let w = try_(t).unwrap();
+            call(&a, &w, "session.renew", json!({})).unwrap()["token"].as_str().unwrap().to_string()
+        };
+        // An answer that got lost costs nothing: the old one still counts, and the lost one doesn't.
+        let lost = renew(&t1);
+        let t2 = renew(&t1);
+        assert!(try_(&t1).is_ok() && try_(&lost).is_err());
+        let w = try_(&t2).unwrap();
+        assert!(try_(&t1).is_ok(), "what was on its way still arrives");
+        a.db.lock().execute("UPDATE sessions SET turned=turned-?", [OVERLAP + 1]).unwrap();
+        assert!(still(&a, &w));
+        assert!(try_(&t1).is_err());
+        assert!(!still(&a, &w) && try_(&t2).is_err(), "nobody can tell who the thief is, so it ends for both");
+        assert!(still(&a, &m), "other sessions stay");
+        let n: i64 = a.db.lock().query_row("SELECT count(*) FROM security WHERE kind='copied'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        // Signing out works with any of them.
+        let t1 = enter(&a, &far, "member", "long enough", "").unwrap()["token"].as_str().unwrap().to_string();
+        let t2 = renew(&t1);
+        let w = try_(&t2).unwrap();
+        call(&a, &w, "logout", json!({"token": t1})).unwrap();
+        assert!(!still(&a, &w));
+    }
+    #[test]
+    fn the_hosts_account_away_from_home_lasts_a_day() {
+        let (a, own, m) = setup();
+        let far = from("100.64.0.9", false);
+        let away = who(&a, &enter(&a, &far, "owner", "long enough", "").unwrap(), &far);
+        let left = |w: &Who| -> i64 {
+            a.db.lock().query_row("SELECT expires-created FROM sessions WHERE id=?", [&w.session], |r| r.get(0)).unwrap()
+        };
+        assert!(left(&away) <= OWNER_AWAY + 1000 && left(&own) > 20 * DAY && left(&m) > 20 * DAY);
     }
     #[test]
     fn asking_again_for_the_password_is_limited_too() {
@@ -781,8 +871,8 @@ mod tests {
             }
         }
         // Their session from this PC is worth nothing anywhere else.
-        assert!(session(&a.db.lock(), &own.session, &far).is_err());
-        assert!(session(&a.db.lock(), &own.session, &from("127.0.0.1", false)).is_err());
+        assert!(alive(&a.db.lock(), &own.session, &far).is_err());
+        assert!(alive(&a.db.lock(), &own.session, &from("127.0.0.1", false)).is_err());
         assert!(still(&a, &own));
         let v = call(&a, &own, "host.admin.overview", json!({})).unwrap();
         assert_eq!(v["people"].as_array().unwrap().len(), 2);

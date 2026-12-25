@@ -154,6 +154,16 @@ CREATE TABLE arrivals(user TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCA
 -- Invitations that never ended get an end.
 UPDATE invites SET expires=unixepoch()*1000+2592000000 WHERE expires IS NULL;
 "#,
+    r#"
+-- 0.6: tokens are exchanged now and then, and a sign-in lasts a month at most.
+ALTER TABLE sessions ADD COLUMN next BLOB;
+ALTER TABLE sessions ADD COLUMN prev BLOB;
+ALTER TABLE sessions ADD COLUMN turned INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX session_next ON sessions(next);
+CREATE INDEX session_prev ON sessions(prev);
+CREATE UNIQUE INDEX session_id ON sessions(id);
+UPDATE sessions SET expires=min(expires,unixepoch()*1000+2592000000);
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {

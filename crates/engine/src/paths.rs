@@ -41,6 +41,8 @@ pub struct Answer {
     pub kind: &'static str,
     /// Milliseconds there and back, on a connection that is already open.
     pub rtt: f64,
+    /// Which edition of the rules it follows.
+    pub wire: u32,
 }
 /// What was learned about an address before. Kept between runs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -92,13 +94,15 @@ pub async fn survey(http: &reqwest::Client, addrs: &[String], path: &str) -> Vec
                 let ask = || async {
                     // Any reply will do: only the right PC holds the key to the certificate.
                     let r = if path.starts_with("/api") { h.post(&url).json(&json!({})) } else { h.get(&url) };
-                    r.timeout(Duration::from_secs(5)).send().await.ok()?.bytes().await.ok()
+                    let r = r.timeout(Duration::from_secs(5)).send().await.ok()?;
+                    let wire = afterlight_server::wire_of(r.headers());
+                    r.bytes().await.ok().map(|_| wire)
                 };
                 // The first call sets the connection up; only the second one shows the distance.
                 ask().await?;
                 let t = Instant::now();
-                ask().await?;
-                Some(Answer { kind: kind_of(&a), addr: a, rtt: t.elapsed().as_secs_f64() * 1000.0 })
+                let wire = ask().await?;
+                Some(Answer { kind: kind_of(&a), addr: a, rtt: t.elapsed().as_secs_f64() * 1000.0, wire })
             }
         })
         .collect();
@@ -221,7 +225,9 @@ impl Engine {
         rank(v, &self.past(), None, now_ms())
     }
     pub async fn best(&self, http: &reqwest::Client, addrs: &[String], path: &str, now: Option<&str>) -> Vec<Answer> {
-        rank(survey(http, addrs, path).await, &self.past(), now, now_ms())
+        let mut l = survey(http, addrs, path).await;
+        l.retain(|a| a.wire >= OLDEST);
+        rank(l, &self.past(), now, now_ms())
     }
     /// Addresses to give to others: the open ones, and nothing about networks this PC is closed to.
     pub fn advertised(&self, port: u16) -> Vec<String> {
@@ -269,6 +275,10 @@ impl Engine {
             if !l.up.load(SeqCst) {
                 told.0 = Net::default();
                 continue;
+            }
+            if round % 720 == 0 {
+                // About once an hour. It asks the host only when half a day has passed.
+                let _ = l.renew(&e).await;
             }
             if round % 3 != 0 && !told.0.kind.is_empty() {
                 continue;
@@ -358,7 +368,7 @@ impl Engine {
 mod tests {
     use super::*;
     fn a(addr: &str, rtt: f64) -> Answer {
-        Answer { addr: addr.into(), kind: kind_of(addr), rtt }
+        Answer { addr: addr.into(), kind: kind_of(addr), rtt, wire: WIRE }
     }
     #[test]
     fn kinds() {

@@ -1734,6 +1734,17 @@
  "That file has been moved or deleted.": "Diese Datei wurde verschoben oder gelöscht.",
  "The app's window is closed.": "Das Fenster der App ist geschlossen.",
  "The small window is closed.": "Das kleine Fenster ist geschlossen.",
+ "Turn on two-step sign-in first": "Schalte zuerst die Anmeldung in zwei Schritten ein",
+ "Your PC stays closed until your account has it, because a password alone shouldn't guard a host. It's free and takes a minute.": "Dein PC bleibt geschlossen, bis dein Konto sie hat, denn ein Passwort allein sollte keinen Host schützen. Sie ist kostenlos und dauert eine Minute.",
+ "Switch to your own host to turn it on.": "Wechsle zu deinem eigenen Host, um sie einzuschalten.",
+ "Tailscale (recommended)": "Tailscale (empfohlen)",
+ "Needed before friends can reach this PC. Someone who learns your password still can't sign in without your phone. Works with any free authenticator app.": "Nötig, bevor Freunde diesen PC erreichen können. Wer dein Passwort kennt, kommt ohne dein Handy trotzdem nicht hinein. Funktioniert mit jeder kostenlosen Authenticator-App.",
+ "Ended a sign-in that was used in two places": "Eine Anmeldung beendet, die an zwei Orten benutzt wurde",
+ "Your account needs two-step sign-in before friends can join. Turn it on below.": "Dein Konto braucht die Anmeldung in zwei Schritten, bevor Freunde beitreten können. Schalte sie unten ein.",
+ "This host uses an older version of Afterlight Cinema, without today's protections. Ask them to update their app, then try again.": "Dieser Host benutzt eine ältere Version von Afterlight Cinema ohne die heutigen Schutzmaßnahmen. Bitte ihn, seine App zu aktualisieren, und versuche es dann noch einmal.",
+ "While friends can reach this PC, your account needs two-step sign-in. Close every network on the Security page first.": "Solange Freunde diesen PC erreichen können, braucht dein Konto die Anmeldung in zwei Schritten. Schließe zuerst alle Netzwerke auf der Seite Sicherheit.",
+ "The host still has to turn on two-step sign-in before anyone can come in.": "Der Host muss erst die Anmeldung in zwei Schritten einschalten, bevor jemand hereinkommen kann.",
+ "This host needs a newer version of Afterlight Cinema. Update the app on this PC, then try again.": "Dieser Host braucht eine neuere Version von Afterlight Cinema. Aktualisiere die App auf diesem PC und versuche es dann noch einmal.",
  "Watched once|Watched {n} times": {
   "one": "Einmal gesehen",
   "other": "{n}-mal gesehen"

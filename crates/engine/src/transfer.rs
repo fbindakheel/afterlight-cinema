@@ -474,7 +474,7 @@ fn file_request(
         Route::Relay => link
             .http
             .get(format!("https://{}/relay/{}/{}", link.addr(), m.id, s.user))
-            .bearer_auth(&link.token)
+            .bearer_auth(link.token())
             .header("x-afterlight-keep", if keep { "1" } else { "0" }),
     }
     .header("x-afterlight-need", need.to_string())
@@ -1657,7 +1657,7 @@ impl Engine {
             Route::Relay => link
                 .http
                 .get(format!("https://{}/relay/{}/{}", link.addr(), m.id, s.user))
-                .bearer_auth(&link.token)
+                .bearer_auth(link.token())
                 .header("x-afterlight-keep", "0")
                 // An older version knows nothing of parts and would send the film itself: let it send little.
                 .header("range", "bytes=0-0")
@@ -1738,7 +1738,7 @@ impl Engine {
         let (a, b) = parse_range(v["range"].as_str().unwrap_or("bytes=0-"), f.size).ok_or_else(|| anyhow!("bad range"))?;
         if let Some(part) = v["part"].as_str().filter(|p| !p.is_empty()) {
             let send = |b: reqwest::Body| {
-                link.http.post(format!("https://{}/relay-up/{id}", link.addr())).bearer_auth(&link.token).body(b).send()
+                link.http.post(format!("https://{}/relay-up/{id}", link.addr())).bearer_auth(link.token()).body(b).send()
             };
             let need = v["need"].as_u64().unwrap_or(1) as usize;
             match self.quality_part(&f, part).await {
@@ -1767,7 +1767,7 @@ impl Engine {
         );
         link.http
             .post(format!("https://{}/relay-up/{id}", link.addr()))
-            .bearer_auth(&link.token)
+            .bearer_auth(link.token())
             .body(reqwest::Body::wrap_stream(body))
             .send()
             .await?;
@@ -1854,7 +1854,7 @@ pub fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<Peers> {
         .route("/f/{hash}", get(file))
         .route("/q/{hash}/{*part}", get(part))
         .with_state(S(eng, Arc::new(Semaphore::new(64))));
-    let doors = afterlight_server::gate::Doors::new(cfg, Default::default(), app);
+    let doors = afterlight_server::gate::Doors::new(cfg, Default::default(), afterlight_server::only_current(app));
     let here = |port| SocketAddr::from(([127, 0, 0, 1], port));
     let at = doors.first(here(port)).or_else(|_| doors.first(here(0)))?;
     Ok(Peers { at, fp, doors })

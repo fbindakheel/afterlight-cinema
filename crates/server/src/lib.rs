@@ -65,12 +65,12 @@ pub type R<T> = Result<T, ApiError>;
 #[derive(Clone)]
 pub struct Who {
     pub user: String,
-    pub session: Vec<u8>,
+    pub session: String,
     pub from: account::From,
 }
 pub(crate) struct Conn {
     pub id: u64,
-    pub session: Vec<u8>,
+    pub session: String,
     pub from: String,
     pub tx: Tx,
     pub room: Option<String>,
@@ -195,8 +195,20 @@ impl Inner {
             .ok_or(ApiError(StatusCode::UNAUTHORIZED, "Sign in first.".into()))?;
         account::session(&self.db.lock(), &auth::token_hash(t), &self.from(h, ip))
     }
+    /// From elsewhere nothing is served until the host's account has two-step sign-in. Its owner may come in to turn it
+    /// on, which matters only for a server without a screen: the desktop app opens no network before that.
+    pub(crate) fn ready_for(&self, who: &Who, method: &str) -> R<()> {
+        if who.from.ip.to_canonical().is_loopback() {
+            return Ok(());
+        }
+        let c = self.db.lock();
+        if account::owner_two(&c) || (account::before_two(method) && account::admin(&c)? == who.user) {
+            return Ok(());
+        }
+        Err(ApiError(StatusCode::FORBIDDEN, "The host still has to turn on two-step sign-in before anyone can come in.".into()))
+    }
     /// Closes open connections and lets their rooms know. Whoever may, connects again.
-    pub(crate) fn hang_up(self: &Arc<Self>, which: impl Fn(&str, &[u8]) -> bool) {
+    pub(crate) fn hang_up(self: &Arc<Self>, which: impl Fn(&str, &str) -> bool) {
         let mut left = vec![];
         for (u, l) in self.live.lock().conns.iter_mut() {
             l.retain(|c| {
@@ -220,6 +232,28 @@ impl Inner {
 }
 /// Carries the secret that only the app on the host's own PC has.
 pub const HERE: &str = "x-afterlight-here";
+
+/// Says which edition of the rules an app follows, on every request and every answer.
+pub const WIRE_HEADER: &str = "x-afterlight-wire";
+pub fn wire_of(h: &HeaderMap) -> u32 {
+    h.get(WIRE_HEADER).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(1)
+}
+/// Nothing is served to an app from before these protections, whatever it asks for. An app that lies about its edition
+/// gains nothing by it: every rule is still checked here.
+pub fn only_current(r: Router) -> Router {
+    async fn look(q: axum::extract::Request, next: axum::middleware::Next) -> Response {
+        let mut a = if wire_of(q.headers()) < afterlight_protocol::OLDEST {
+            // Version 0.5 shows this sentence as it is.
+            let t = "This host needs a newer version of Afterlight Cinema. Update the app on this PC, then try again.";
+            (StatusCode::UPGRADE_REQUIRED, Json(json!({"error": t}))).into_response()
+        } else {
+            next.run(q).await
+        };
+        a.headers_mut().insert(WIRE_HEADER, afterlight_protocol::WIRE.into());
+        a
+    }
+    r.layer(axum::middleware::from_fn(look))
+}
 
 async fn api(
     State(app): State<App>,
@@ -264,6 +298,7 @@ async fn api(
         .map(Json);
     }
     let who = app.user_of(&h, ip)?;
+    app.ready_for(&who, &method)?;
     let user = who.user.clone();
     if !app.limiter.lock().allow(&user, 120.0, 40.0) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Slow down a little.".into()));
@@ -290,7 +325,9 @@ async fn relay_down(
     P((media, source)): P<(String, String)>,
     h: HeaderMap,
 ) -> R<Response> {
-    let user = app.user_of(&h, ip)?.user;
+    let who = app.user_of(&h, ip)?;
+    app.ready_for(&who, "")?;
+    let user = who.user;
     let keep = h.get("x-afterlight-keep").and_then(|v| v.to_str().ok()).map(|v| v == "1");
     let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1);
     let (hash, ticket) = rpc::ticket(&app, &user, &media, keep)?.map_err(|h| ApiError(StatusCode::FORBIDDEN, h.note().into()))?;
@@ -354,7 +391,9 @@ async fn relay_up(
     h: HeaderMap,
     body: Body,
 ) -> R<StatusCode> {
-    let user = app.user_of(&h, ip)?.user;
+    let who = app.user_of(&h, ip)?;
+    app.ready_for(&who, "")?;
+    let user = who.user;
     let tx = {
         let mut l = app.live.lock();
         // Only the member who was asked may answer.
@@ -384,7 +423,9 @@ impl Drop for Guard {
 
 /// Up to 4 MB of noise for measuring a connection. Members only, and not often.
 async fn speed(State(app): State<App>, ConnectInfo(ip): ConnectInfo<SocketAddr>, h: HeaderMap) -> R<Response> {
-    let user = app.user_of(&h, ip)?.user;
+    let who = app.user_of(&h, ip)?;
+    app.ready_for(&who, "")?;
+    let user = who.user;
     if !app.limiter.lock().allow(&format!("speed:{user}"), 2.0, 0.1) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Just measured. Try again in a few seconds.".into()));
     }
@@ -436,7 +477,13 @@ impl Running {
     /// Opens and closes addresses until exactly these are open, each only to the networks named with it.
     /// One that can't be opened stays closed and is returned.
     pub fn listen(&self, want: &[(SocketAddr, Vec<gate::Net>)]) -> Vec<(SocketAddr, String)> {
+        // Decided here as well, whatever the caller thinks.
+        let want = if self.owner_two() { want } else { &[] };
         self.doors.set(self.addr, want)
+    }
+    /// Whether the host's own account has two-step sign-in, without which no network is opened.
+    pub fn owner_two(&self) -> bool {
+        account::owner_two(&self.app.db.lock())
     }
     pub fn drop_connections(&self, user: &str) {
         if let Some(v) = self.app.live.lock().conns.get_mut(user) {
@@ -570,7 +617,7 @@ pub async fn start_with(dir: Option<&Path>, addr: SocketAddr, o: Options) -> Res
         .route("/relay-up/{id}", post(relay_up).layer(DefaultBodyLimit::disable()))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .with_state(app.clone());
-    let doors = gate::Doors::new(tls, app.gate.clone(), router);
+    let doors = gate::Doors::new(tls, app.gate.clone(), only_current(router));
     let addr = doors.first(addr)?;
     let a = app.clone();
     let t2 = tokio::spawn(async move {

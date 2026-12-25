@@ -1734,6 +1734,17 @@
  "That file has been moved or deleted.": "そのファイルは移動または削除されています。",
  "The app's window is closed.": "アプリのウィンドウが閉じています。",
  "The small window is closed.": "小さいウィンドウが閉じています。",
+ "Turn on two-step sign-in first": "先に2段階サインインをオンにしてください",
+ "Your PC stays closed until your account has it, because a password alone shouldn't guard a host. It's free and takes a minute.": "アカウントで有効にするまで、このPCは閉じたままです。パスワードだけでホストを守るのは不十分だからです。無料で、1分ほどで終わります。",
+ "Switch to your own host to turn it on.": "自分のホストに切り替えてオンにしてください。",
+ "Tailscale (recommended)": "Tailscale（おすすめ）",
+ "Needed before friends can reach this PC. Someone who learns your password still can't sign in without your phone. Works with any free authenticator app.": "友だちがこのPCにアクセスするには必要です。パスワードを知られても、あなたのスマートフォンがなければサインインできません。無料の認証アプリならどれでも使えます。",
+ "Ended a sign-in that was used in two places": "2か所で使われたサインインを終了しました",
+ "Your account needs two-step sign-in before friends can join. Turn it on below.": "友だちが参加するには、あなたのアカウントに2段階サインインが必要です。下でオンにしてください。",
+ "This host uses an older version of Afterlight Cinema, without today's protections. Ask them to update their app, then try again.": "このホストは、現在の保護機能がない古いバージョンのAfterlight Cinemaを使っています。アプリの更新を頼んでから、もう一度お試しください。",
+ "While friends can reach this PC, your account needs two-step sign-in. Close every network on the Security page first.": "友だちがこのPCにアクセスできる間は、あなたのアカウントに2段階サインインが必要です。先に「セキュリティ」ページですべてのネットワークを閉じてください。",
+ "The host still has to turn on two-step sign-in before anyone can come in.": "ホストが2段階サインインをオンにするまで、誰も入れません。",
+ "This host needs a newer version of Afterlight Cinema. Update the app on this PC, then try again.": "このホストには新しいバージョンのAfterlight Cinemaが必要です。このPCのアプリを更新してから、もう一度お試しください。",
  "Watched once|Watched {n} times": {
   "other": "{n}回視聴"
  },

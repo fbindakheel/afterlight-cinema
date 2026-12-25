@@ -1734,6 +1734,17 @@
  "That file has been moved or deleted.": "O dosya taşınmış veya silinmiş.",
  "The app's window is closed.": "Uygulamanın penceresi kapalı.",
  "The small window is closed.": "Küçük pencere kapalı.",
+ "Turn on two-step sign-in first": "Önce iki adımlı oturum açmayı aç",
+ "Your PC stays closed until your account has it, because a password alone shouldn't guard a host. It's free and takes a minute.": "Hesabında açılana kadar bilgisayarın kapalı kalır, çünkü bir sunucuyu yalnızca parola korumamalı. Ücretsizdir ve bir dakika sürer.",
+ "Switch to your own host to turn it on.": "Açmak için kendi sunucuna geç.",
+ "Tailscale (recommended)": "Tailscale (önerilen)",
+ "Needed before friends can reach this PC. Someone who learns your password still can't sign in without your phone. Works with any free authenticator app.": "Arkadaşların bu bilgisayara erişebilmesi için gerekli. Parolanı öğrenen biri, telefonun olmadan yine de oturum açamaz. Ücretsiz her doğrulama uygulamasıyla çalışır.",
+ "Ended a sign-in that was used in two places": "İki yerde kullanılan bir oturumu sonlandırdı",
+ "Your account needs two-step sign-in before friends can join. Turn it on below.": "Arkadaşların katılabilmesi için hesabında iki adımlı oturum açma gerekli. Aşağıdan aç.",
+ "This host uses an older version of Afterlight Cinema, without today's protections. Ask them to update their app, then try again.": "Bu sunucu, Afterlight Cinema'nın bugünkü korumaları olmayan eski bir sürümünü kullanıyor. Uygulamasını güncellemesini iste, sonra yeniden dene.",
+ "While friends can reach this PC, your account needs two-step sign-in. Close every network on the Security page first.": "Arkadaşların bu bilgisayara erişebildiği sürece hesabında iki adımlı oturum açma gerekli. Önce Güvenlik sayfasında tüm ağları kapat.",
+ "The host still has to turn on two-step sign-in before anyone can come in.": "Birinin girebilmesi için sunucu sahibinin önce iki adımlı oturum açmayı açması gerekiyor.",
+ "This host needs a newer version of Afterlight Cinema. Update the app on this PC, then try again.": "Bu sunucu, Afterlight Cinema'nın daha yeni bir sürümünü gerektiriyor. Bu bilgisayardaki uygulamayı güncelle, sonra yeniden dene.",
  "Watched once|Watched {n} times": {
   "one": "Bir kez izlendi",
   "other": "{n} kez izlendi"

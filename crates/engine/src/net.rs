@@ -20,9 +20,12 @@ use tokio_tungstenite::{
     tungstenite::{Message as M, client::IntoClientRequest},
 };
 
+/// How long a token is used before it is exchanged.
+const RENEW: i64 = 12 * 3_600_000;
+
 pub struct Link {
     pub host: Mutex<Host>,
-    pub token: String,
+    token: Mutex<String>,
     pub http: reqwest::Client,
     pub clock: Mutex<ClockEstimator>,
     pub up: AtomicBool,
@@ -38,13 +41,21 @@ pub struct Link {
     moving: Mutex<bool>,
 }
 
+const OLD_HOST: &str = "This host uses an older version of Afterlight Cinema, without today's protections. Ask them to update their app, then try again.";
+
 /// Finds the best address that answers with the pinned certificate.
 pub async fn locate(eng: &Engine, http: &reqwest::Client, addrs: &[String]) -> Result<String> {
     if addrs.is_empty() {
         bail!("This invitation has no address in it. Ask the host for a new link.");
     }
-    if let Some(a) = eng.best(http, addrs, "/api/ping", None).await.into_iter().next() {
+    let all = crate::paths::survey(http, addrs, "/api/ping").await;
+    let (now, old): (Vec<_>, Vec<_>) = all.into_iter().partition(|a| a.wire >= OLDEST);
+    if let Some(a) = eng.ranked(now).into_iter().next() {
         return Ok(a.addr);
+    }
+    // Known before a name or password is sent anywhere.
+    if !old.is_empty() {
+        bail!("{OLD_HOST}");
     }
     // Say what would actually help, as far as this PC can tell.
     let private = addrs.iter().any(|a| crate::paths::kind_of(a) == "tailscale");
@@ -69,6 +80,9 @@ pub async fn post(http: &reqwest::Client, addr: &str, token: Option<&str>, metho
         r = r.bearer_auth(t);
     }
     let r = r.send().await.map_err(|_| anyhow!("The host isn't responding. Reconnecting."))?;
+    if afterlight_server::wire_of(r.headers()) < OLDEST {
+        bail!("{OLD_HOST}");
+    }
     let ok = r.status().is_success();
     let v: Value = r.json().await.unwrap_or(Value::Null);
     if ok { Ok(v) } else { bail!("{}", v["error"].as_str().unwrap_or("The host refused that request.")) }
@@ -77,7 +91,26 @@ pub async fn post(http: &reqwest::Client, addr: &str, token: Option<&str>, metho
 impl Link {
     pub async fn call(&self, method: &str, v: Value) -> Result<Value> {
         let a = self.addr.lock().clone();
-        post(&self.http, &a, Some(&self.token), method, &v).await
+        post(&self.http, &a, Some(&self.token()), method, &v).await
+    }
+    pub fn token(&self) -> String {
+        self.token.lock().clone()
+    }
+    /// Exchanges the token for a new one now and then, so that a copy of it is worth little for long.
+    pub async fn renew(&self, eng: &Engine) -> Result<()> {
+        let key = format!("renewed:{}", self.fp());
+        let at = eng.store.kv(&key).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+        if (0..RENEW).contains(&(now_ms() - at)) {
+            return Ok(());
+        }
+        let v = self.call("session.renew", json!({})).await?;
+        let t = v["token"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| anyhow!("no new token"))?;
+        // Kept first: the host counts the old one until this one is used.
+        eng.store.set_secret(&self.fp(), Some(t))?;
+        *self.token.lock() = t.into();
+        eng.store.put_kv(&key, &now_ms().to_string())?;
+        // Used at once, which ends the old one.
+        self.call("me", json!({})).await.map(|_| ())
     }
     pub fn addr(&self) -> String {
         self.addr.lock().clone()
@@ -108,7 +141,7 @@ impl Link {
         let l = Arc::new(Link {
             http: tls::client_as(&host.fp, host.own.then_some(&eng.here)),
             host: Mutex::new(host),
-            token,
+            token: Mutex::new(token),
             clock: Default::default(),
             up: false.into(),
             addr: Mutex::new(addr),
@@ -193,7 +226,7 @@ impl Link {
     /// Bytes per second from the host to here, over at most 4 MB and four seconds.
     pub async fn speed_test(&self) -> Result<f64> {
         let url = format!("https://{}/speed", self.addr());
-        let mut s = self.http.get(url).bearer_auth(&self.token).send().await?.error_for_status()?.bytes_stream();
+        let mut s = self.http.get(url).bearer_auth(self.token()).send().await?.error_for_status()?.bytes_stream();
         let (mut n, mut from) = (0usize, None);
         let stop = tokio::time::Instant::now() + Duration::from_secs(5);
         while let Ok(Some(b)) = tokio::time::timeout_at(stop, s.next()).await {
@@ -214,16 +247,20 @@ impl Link {
     async fn session(&self, eng: &Arc<Engine>, rx: &mut mpsc::Receiver<Value>) -> Result<()> {
         let addr = self.addr();
         let mut req = format!("wss://{addr}/ws").into_client_request()?;
-        req.headers_mut().insert("authorization", format!("Bearer {}", self.token).parse()?);
+        req.headers_mut().insert("authorization", format!("Bearer {}", self.token()).parse()?);
+        req.headers_mut().insert(afterlight_server::WIRE_HEADER, WIRE.into());
         if self.host.lock().own {
             req.headers_mut().insert(afterlight_server::HERE, eng.here.parse()?);
         }
         let conn = Connector::Rustls(Arc::new(tls::config(&self.fp())));
-        let (ws, _) = tokio::time::timeout(
+        let (ws, hello) = tokio::time::timeout(
             Duration::from_secs(8),
             tokio_tungstenite::connect_async_tls_with_config(req, None, true, Some(conn)),
         )
         .await??;
+        if afterlight_server::wire_of(hello.headers()) < OLDEST {
+            bail!("{OLD_HOST}");
+        }
         let (mut out, mut inp) = ws.split();
         let mut stale = true;
         let endpoint = eng.peer_endpoint();

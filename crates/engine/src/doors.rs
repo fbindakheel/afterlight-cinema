@@ -278,7 +278,9 @@ impl Engine {
         let host = self.host.lock().await;
         // Read last: an emergency stop may have come in while Windows and Tailscale were asked.
         let s = self.store.settings();
-        let open: Vec<&Network> = nets.iter().filter(|n| n.open && !s.halted).collect();
+        // A host whose own account has only a password opens nothing. The server refuses it too.
+        let safe = host.as_ref().is_none_or(|h| h.owner_two());
+        let open: Vec<&Network> = nets.iter().filter(|n| n.open && !s.halted && safe).collect();
         let want = |port| -> Vec<(SocketAddr, Vec<Net>)> {
             open.iter().map(|n| (SocketAddr::new(n.ip, port), who(n, s.public_hosting))).collect()
         };
@@ -336,12 +338,12 @@ impl Engine {
                 listening.push(json!({"addr": a.to_string(), "what": what, "on": on}));
             }
         };
-        let running = match &*self.host.lock().await {
+        let (running, needs_two) = match &*self.host.lock().await {
             Some(h) => {
                 add(h.doors(), "rooms");
-                true
+                (true, !h.owner_two())
             }
-            None => false,
+            None => (false, false),
         };
         let (mut files, mut refused) = (vec![], json!({}));
         if let Some(p) = &*self.peer.lock() {
@@ -350,7 +352,7 @@ impl Engine {
         add(files, "files");
         let player = self.loopback_port.load(std::sync::atomic::Ordering::SeqCst);
         add(vec![([127, 0, 0, 1], player).into()], "player");
-        json!({"running": running, "halted": s.halted, "networks": nets, "listening": listening, "refused": refused, "internet": s.public_hosting,
+        json!({"running": running, "needs_two": needs_two, "halted": s.halted, "networks": nets, "listening": listening, "refused": refused, "internet": s.public_hosting,
             "tailscale_hosting": s.tailscale_hosting, "tailscale": self.tailscale().await.state, "firewall": firewall().await, "port": s.host_port, "peer_port": s.peer_port})
     }
     /// Called where files start or stop being shared.

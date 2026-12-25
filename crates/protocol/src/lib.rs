@@ -4,6 +4,12 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// The edition of the rules apps and hosts follow when they talk. It goes up when both sides have to change together.
+/// 1: up to 0.5, which sends nothing about it. 2: 0.6, with two-step sign-in, letting people in, and tokens that change.
+pub const WIRE: u32 = 2;
+/// The oldest edition anyone still talks to, as a host, as a guest or as someone who shares a film.
+pub const OLDEST: u32 = 2;
+
 /// Integrity unit for transfers. Every chunk is verified before it is written or played.
 pub const CHUNK: u64 = 4 * 1024 * 1024;
 

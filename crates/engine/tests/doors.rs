@@ -32,13 +32,23 @@ async fn closed_until_opened_and_closed_for_good() {
     if let Some(n) = nets.iter().find(|n| n["kind"] == "private") {
         let ip: IpAddr = n["ip"].as_str().unwrap().parse().unwrap();
         go(&a, "net.open", json!({"key": n["key"], "on": true})).await;
-        assert!(answers(ip, port));
+        // A password alone doesn't guard a host that others can reach.
+        assert!(!answers(ip, port), "opened without two-step sign-in");
+        assert_eq!(go(&a, "security.status", json!({})).await["needs_two"], true);
+        assert_eq!(go(&a, "host.status", json!({})).await["reach"], "none");
+        let codes = two_steps(&a, "a good password").await;
+        assert!(answers(ip, port), "opens by itself once it is on");
+        assert_eq!(go(&a, "security.status", json!({})).await["needs_two"], false);
+        let off = |code: Value| json!({"method": "two.off", "params": {"password": "a good password", "code": code}});
+        let e = a.dispatch("api", off(codes[0].clone())).await.unwrap_err().to_string();
+        assert!(e.contains("two-step") && answers(ip, port), "{e}");
         assert_eq!(go(&a, "host.status", json!({})).await["reach"], "lan");
         for other in ips.iter().filter(|x| **x != ip) {
             assert!(!answers(*other, port));
         }
         go(&a, "net.open", json!({"key": n["key"], "on": false})).await;
         assert!(!answers(ip, port));
+        a.dispatch("api", off(codes[1].clone())).await.expect("closed again, so it may go");
     }
     assert!(a.dispatch("net.open", json!({"key": "somewhere else 10.0.0.0/8", "on": true})).await.is_err());
 
@@ -95,4 +105,62 @@ async fn closed_until_opened_and_closed_for_good() {
     for e in [&a, &b, &x] {
         e.shutdown().await;
     }
+}
+
+/// Someone who shares a film, and a host, from before today's protections.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn versions_without_the_protections_are_left_out() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b) = (person(d.path(), "a").await, person(d.path(), "b").await);
+    let room = host(&a).await;
+    let l = go(&a, "invite.link", json!({"room": room})).await["link"].as_str().unwrap().to_string();
+    // An old host behind a certificate the invitation names. It writes down what it is told.
+    let heard = Arc::new(std::sync::Mutex::new(vec![]));
+    let h = heard.clone();
+    let app = axum::Router::new().fallback(move |u: axum::http::Uri, body: String| {
+        h.lock().unwrap().push(format!("{u} {body}"));
+        async { (axum::http::StatusCode::UNAUTHORIZED, "{}") }
+    });
+    let (cfg, fp) = afterlight_server::identity(None, "old").unwrap();
+    let old = afterlight_server::gate::Doors::new(cfg, Default::default(), app);
+    let at = old.first(([127, 0, 0, 1], 0).into()).unwrap();
+    let mut link = InviteLink::decode(&l).unwrap();
+    (link.h, link.f) = (vec![at.to_string()], fp);
+    let join = json!({"link": link.encode(), "username": "omar", "display_name": "Omar", "password": "a good password"});
+    let e = b.dispatch("conn.join", join).await.unwrap_err().to_string();
+    assert!(e.contains("older version"), "{e}");
+    let heard = heard.lock().unwrap().join("\n");
+    assert!(!heard.is_empty() && !heard.contains("omar") && !heard.contains("good password"), "{heard}");
+    // Films aren't handed to an old app either, however good its ticket.
+    go(&a, "share.add", json!({"room": room, "paths": [video(d.path())]})).await;
+    let m = shared(&a, &room).await;
+    let ep = a.peer_endpoint().unwrap();
+    let t = api(&a, "source.list", json!({"id": m.id, "keep": true})).await;
+    let web = reqwest::Client::builder().danger_accept_invalid_certs(true).build().unwrap();
+    for (wire, want) in [("1", 426), ("2", 206)] {
+        let q = web.get(format!("https://{}/f/{}", ep.addrs[0], m.hash)).header("range", "bytes=0-99");
+        let q = q.header("x-afterlight-ticket", t["ticket"].as_str().unwrap()).header(afterlight_server::WIRE_HEADER, wire);
+        assert_eq!(q.send().await.unwrap().status().as_u16(), want);
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+/// The app changes its token by itself, and nobody notices.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tokens_change_by_themselves() {
+    let d = tempfile::tempdir().unwrap();
+    let a = person(d.path(), "a").await;
+    host(&a).await;
+    let l = a.link().unwrap();
+    let key = format!("renewed:{}", l.fp());
+    until("a first exchange", 10, || async { a.store.kv(&key) }).await;
+    let one = l.token();
+    l.renew(&a).await.unwrap();
+    assert_eq!(l.token(), one, "not again so soon");
+    a.store.put_kv(&key, "0").unwrap();
+    l.renew(&a).await.unwrap();
+    let two = l.token();
+    assert!(two != one && a.store.secret(&l.fp()).as_deref() == Some(two.as_str()));
+    api(&a, "room.list", json!({})).await;
+    a.shutdown().await;
 }

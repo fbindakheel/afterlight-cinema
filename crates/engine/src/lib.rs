@@ -352,6 +352,9 @@ impl Engine {
                 && let Ok(v) = l.call("server.info", json!({})).await
             {
                 l.hear_key(&self, v["ticket_key"].as_str().unwrap_or(""));
+                if let Err(e) = l.renew(&self).await {
+                    tracing::info!("exchanging the sign-in: {e}");
+                }
                 l.hear_addrs(&self, serde_json::from_value(v["addrs"].clone()).unwrap_or_default());
             }
             // The room may have moved on while we were away.
@@ -748,6 +751,11 @@ impl Engine {
                     self.adopt(h, t.into(), addr).await?;
                     return ok();
                 }
+                // The host's own account just became safe enough to open this PC to others, or not any more.
+                if matches!(a.method.as_str(), "two.confirm" | "two.off") {
+                    self.doors().await;
+                    self.emit(json!({"t":"host"}));
+                }
                 Ok(r)
             }
             "ws" => {
@@ -895,7 +903,7 @@ impl Engine {
             }
             "conn.signout" => {
                 let l = self.link()?;
-                let _ = l.call("logout", json!({"token": l.token})).await;
+                let _ = l.call("logout", json!({"token": l.token()})).await;
                 self.watch_close();
                 self.store.set_secret(&l.fp(), None)?;
                 if let Some((_, t)) = self.link.lock().take() {

@@ -9,7 +9,7 @@ Every PC here is a network namespace on this machine: nothing leaves it. The "Ta
 Tailscale's addresses. Needs Linux, root, iproute2, ffmpeg and libmpv.
 Usage: sudo python3 tests/attack.py        (BRIDGE=path of the built afterlight-devbridge)
 """
-import base64, concurrent.futures as cf, http.client, json, os, random, re, shutil, socket, sqlite3, ssl, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, concurrent.futures as cf, http.client, json, os, random, re, shutil, socket, sqlite3, ssl, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, hmac
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 bridge = os.environ.get("BRIDGE", f"{root}/target/debug/afterlight-devbridge")
@@ -18,6 +18,7 @@ PORT, PEER, PASS = 7497, 7498, "moonlight-88"
 HOME, TAIL, OUT = "192.168.50.1", "100.64.0.1", "81.2.3.1"
 
 
+WIRE = re.search(r"pub const WIRE: u32 = (\d+)", open(f"{root}/crates/protocol/src/lib.rs").read())[1]
 def sh(c): subprocess.run(c, shell=True, check=True, stderr=subprocess.DEVNULL)
 def ok(what): print("ok ", what, flush=True)
 def check(good, what, detail=""):
@@ -58,7 +59,7 @@ def anyone():
     c = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); c.minimum_version = ssl.TLSVersion.TLSv1_2; c.check_hostname = False; c.verify_mode = ssl.CERT_NONE; return c
 TLS = anyone()
 def ask(at, path, body=None, token=None, head=None, method=None, port=PORT, timeout=20):
-    h = {**({"authorization": f"Bearer {token}"} if token else {}), **(head or {})}
+    h = {"x-afterlight-wire": WIRE, **({"authorization": f"Bearer {token}"} if token else {}), **(head or {})}
     for left in (3, 2, 1, 0):
         c = http.client.HTTPSConnection(at, port, context=TLS, timeout=timeout)
         try: c.request(method or ("POST" if body is not None else "GET"), path, body if isinstance(body, (bytes, type(None))) else json.dumps(body), h); r = c.getresponse(); return r.status, r.read()
@@ -89,11 +90,17 @@ def scan(at, first=1, last=65535):
     return hit
 
 
+def code(key, later=0):
+    """What an authenticator app shows for this key."""
+    k = key.replace(" ", ""); d = hmac.new(base64.b32decode(k + "=" * (-len(k) % 8)), struct.pack(">Q", int(time.time()) // 30 + later), "sha1").digest(); o = d[19] & 15
+    return f"{(struct.unpack('>I', d[o:o + 4])[0] & 0x7fffffff) % 10**6:06}"
+
+
 class Ws:
     """Just enough of a WebSocket to misbehave with."""
     def __init__(s, at, token, head=()):
         s.s = TLS.wrap_socket(socket.create_connection((at, PORT), 10)); s.s.settimeout(10)
-        s.s.sendall("\r\n".join(["GET /ws HTTP/1.1", "Host: x", "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: " + base64.b64encode(os.urandom(16)).decode(), *([f"Authorization: Bearer {token}"] if token else []), *head, "", ""]).encode())
+        s.s.sendall("\r\n".join(["GET /ws HTTP/1.1", "Host: x", "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: " + base64.b64encode(os.urandom(16)).decode(), f"x-afterlight-wire: {WIRE}", *([f"Authorization: Bearer {token}"] if token else []), *head, "", ""]).encode())
         got = b""
         while b"\r\n\r\n" not in got:
             b = s.s.recv(1)
@@ -156,12 +163,16 @@ def main():
     udp = subprocess.run(["ip", "netns", "exec", "khost", "ss", "-Hlnup"], capture_output=True, text=True).stdout; check(not re.search(r"(0\.0\.0\.0|\*|\[::\]):\d+", "\n".join(l.split()[3] for l in udp.splitlines())), "no open UDP port either", udp)
 
     print("\n── 2. A device on the same network, once the host opened it")
-    n = next(x for x in host.rpc("host.status")["networks"] if x["ip"] == HOME); host.rpc("net.open", key=n["key"], on=True); until("open", lambda: near.run(opens, HOME, PORT))
+    n = next(x for x in host.rpc("host.status")["networks"] if x["ip"] == HOME); host.rpc("net.open", key=n["key"], on=True); time.sleep(1)
+    check(not near.run(opens, HOME, PORT) and host.rpc("security.status")["needs_two"], "a host whose account has only a password opens nothing, even when told to")
+    host.api("two.confirm", code=code(host.api("two.begin", password=PASS)["key"])); until("open", lambda: near.run(opens, HOME, PORT))
     p = near.run(scan, HOME); check(set(p) == {PORT, PEER}, "only the two ports that are needed are open there", p); check(outside.run(scan, OUT, 7000, 8000) == [] and tail.run(scan, TAIL, 7000, 8000) == [], "and still none to the internet or Tailscale")
     def stranger(at):
         try: return call(at, "server.info", {})[0]
         except (OSError, http.client.HTTPException): return "refused"
     check(vpn.run(stranger, HOME) == "refused", "somebody from another network who reaches the same card is turned away before encryption"); seen = host.api("host.admin.overview"); check("10.66.0.2" in json.dumps(seen), "and the host can see that it happened", seen)
+    old = {(p, w): near.run(ask, HOME, p, {}, None, {"x-afterlight-wire": w}, port=q)[0] for w in ("1", "0", "-5", "", "x", "99999999999999") for p, q in (("/api/login", PORT), ("/api/register", PORT), ("/api/room.list", PORT), (f"/f/{media['hash']}", PEER))}
+    check(set(old.values()) == {426}, "an app from before these protections gets nothing, neither from the host nor from someone who shares", old)
     all_calls, bad = methods(), []; report["calls"] = len(all_calls)
     ids = {"room": room, "id": media["id"], "media": media["id"], "user": "layla", "hash": media["hash"], "name": "x", "text": "x"}
     # The limit on attempts is tested below. Here each question gets a real answer.
@@ -270,6 +281,9 @@ def main():
     own = open(f"{tmp}/khost/data/server/ticket.key", "rb").read() if os.path.exists(f"{tmp}/khost/data/server/ticket.key") else b""
     host_token = subprocess.run(["grep", "-rlaF", tok, tmp], capture_output=True, text=True).stdout; check(not host_token, "the sign-in is in no log or database, not even on the host", host_token)
     written = subprocess.run(["grep", "-rlaF", PASS, tmp], capture_output=True, text=True).stdout; check(not written, "nor is any password", written)
+    tok, _ = token_of("omar"); new = json.loads(friend.run(call, HOME, "session.renew", {}, tok)[1])["token"]; check(friend.run(call, HOME, "me", {}, new)[0] == 200 and friend.run(call, HOME, "me", {}, tok)[0] == 200, "the app exchanges its token, and what was on its way still arrives")
+    with sqlite3.connect(f"{tmp}/khost/data/server/server.db", timeout=5) as db: db.execute("UPDATE sessions SET turned=turned-600000 WHERE turned>0") # Ten minutes later.
+    check(near.run(call, HOME, "me", {}, tok)[0] == 401 and friend.run(call, HOME, "me", {}, new)[0] == 401, "a copy of an old token ends the sign-in for the thief too, whoever comes first"); check(any(e["kind"] == "copied" for e in host.api("host.admin.events")), "and the host sees it")
     print("\n── Removed and banned"); tok, _ = token_of("omar"); w = friend.run(Ws, HOME, tok); src = until("a ticket", sources); t = {"x-afterlight-ticket": src["ticket"]}; check(get(media["hash"], t)[0] == 206, "watching")
     host.api("member.remove", room=room, user=me, ban=True); time.sleep(.5); check(get(media["hash"], t)[0] == 404, "after being removed, the ticket is void at once"); check(friend.run(call, HOME, "media.list", {"room": room}, tok)[0] in (403, 404), "and the room is gone")
     code = re.sub(r"\s", "", inv); r = None

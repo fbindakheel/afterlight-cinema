@@ -20,6 +20,7 @@ pub async fn upgrade(
     ws: WebSocketUpgrade,
 ) -> R<Response> {
     let who = app.user_of(&h, ip)?;
+    app.ready_for(&who, "me")?;
     Ok(ws.max_message_size(256 * 1024).max_frame_size(256 * 1024).on_upgrade(move |s| run(app, who, s, ip)))
 }
 
@@ -100,7 +101,7 @@ async fn run(app: App, who: Who, sock: WebSocket, ip: SocketAddr) {
         w
     };
     // It may have ended between the first look and the line above, when nobody could close this connection yet.
-    if account::session(&app.db.lock(), &who.session, &who.from).is_err()
+    if account::alive(&app.db.lock(), &who.session, &who.from).is_err()
         && let Some(v) = app.live.lock().conns.get_mut(&user)
     {
         v.retain(|c| c.id != id);
@@ -126,7 +127,7 @@ async fn run(app: App, who: Who, sock: WebSocket, ip: SocketAddr) {
         }
         // A session that ended or ran out closes what was opened with it.
         if looked.elapsed().as_secs() >= 30 {
-            if account::session(&app.db.lock(), &who.session, &who.from).is_err() {
+            if account::alive(&app.db.lock(), &who.session, &who.from).is_err() {
                 break;
             }
             looked = std::time::Instant::now();

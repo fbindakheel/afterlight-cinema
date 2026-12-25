@@ -291,3 +291,20 @@ pub async fn state(e: &Arc<Engine>) -> Value {
 pub async fn room_now(e: &Arc<Engine>, room: &str) -> Room {
     serde_json::from_value(api(e, "room.get", json!({"room": room})).await).unwrap()
 }
+
+/// Turns on two-step sign-in as a person would, with their phone's code. Returns the recovery codes.
+pub async fn two_steps(e: &Arc<Engine>, password: &str) -> Value {
+    let key = api(e, "two.begin", json!({"password": password})).await["key"].as_str().unwrap().replace(' ', "");
+    let (mut secret, mut hold, mut bits) = (vec![], 0u32, 0);
+    for c in key.bytes() {
+        hold = hold << 5 | "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".bytes().position(|x| x == c).unwrap() as u32;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            secret.push((hold >> bits) as u8);
+            hold &= (1 << bits) - 1;
+        }
+    }
+    let code = afterlight_server::auth::totp_now(&secret, now_ms() / 1000);
+    api(e, "two.confirm", json!({"code": code})).await["codes"].clone()
+}

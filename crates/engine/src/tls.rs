@@ -72,6 +72,7 @@ pub fn client_as(fp: &str, here: Option<&str>) -> reqwest::Client {
     if let Some(v) = here.and_then(|k| k.parse().ok()) {
         h.insert(afterlight_server::HERE, v);
     }
+    h.insert(afterlight_server::WIRE_HEADER, afterlight_protocol::WIRE.into());
     reqwest::Client::builder()
         .default_headers(h)
         // Our own server never sends anyone elsewhere, so nobody else gets to either.
