@@ -1,4 +1,4 @@
-import type { How, Message, Net, Playback, Ready, Watching } from "./types";
+import type { How, Message, Net, Playback, Ready, Watching, User } from "./types";
 import { said, tr } from "./i18n";
 /** Talks to the Rust engine: over Tauri IPC in the app, over the loopback test bridge in a browser. */
 export const native = "__TAURI_INTERNALS__" in window;
@@ -11,6 +11,7 @@ export type EngineEvent =
   | { t: "ready"; room: string; user: string; state: Ready; progress: number; watch?: Watching }
   | { t: "net"; room?: string; user?: string; net: Net }
   | ({ t: "watch" } & WatchState) | { t: "watch.probe" } | { t: "library" } | { t: "grant"; media: string; state: string } | { t: "toast"; text: string }
+  | { t: "knock"; room: string; name: string; user: User } | { t: "admitted"; room: string; yes: boolean }
   | { t: "ask"; room: string; user: string; media: string; title: string }
   | { t: "typing"; room: string; user: string }
   | { t: "voice"; room: string; user: string; on: boolean; muted: boolean; deafened: boolean }
@@ -19,7 +20,7 @@ export type EngineEvent =
   | { t: "roulette"; room: string; by: string; id: string; title: string }
   | { t: "subjob"; job: SubJob }
   | ({ t: "player" } & PlayerTick)
-  | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn" } | { t: "ai" } | { t: "settings" } | { t: "update" } | { t: "quit" } | { t: "invite" } | { t: "pip"; open: boolean }
+  | { t: "player.media" } | { t: "tracks" } | { t: "transfers" } | { t: "shares" } | { t: "conn"; fp?: string } | { t: "ai" } | { t: "settings" } | { t: "update" } | { t: "quit" } | { t: "invite" } | { t: "pip"; open: boolean }
   | { t: "subs.local" } | { t: "subsync"; job?: { id: string; stage: string; moved?: number; error?: string } | null }
   | { t: "finished"; media: string; room: string }
   | { t: "link"; up: boolean } | { t: "host"; error?: string };

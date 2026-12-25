@@ -1,14 +1,26 @@
 #!/usr/bin/env bash
-# Fetches the Windows runtime files bundled with the app and verifies the published checksums.
-# Upstream keeps only recent builds: if a name is gone, pick the newest from sha256.txt.
+# Fetches the Windows runtime files bundled with the app: exactly those named in runtime.lock, by their SHA-256.
+# With --renew it first writes the newest upstream builds into runtime.lock. Upstream deletes daily builds after two to
+# four weeks, so an old commit may need that before it builds again.
 set -euo pipefail
-L="$(cd "$(dirname "$0")/.." && pwd)/apps/desktop/src-tauri/lib"; T=$(mktemp -d); cd "$T"
-MPV=https://github.com/zhongfly/mpv-winbuild/releases/latest/download
-curl -fsSLO "$MPV/sha256.txt"; F=$(grep -oE 'mpv-dev-lgpl-x86_64-[0-9]+-git-[0-9a-f]+\.7z' sha256.txt | head -1)
-curl -fsSLO "$MPV/$F"; grep " $F\$" sha256.txt | sha256sum -c
-FF=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest; Z=ffmpeg-master-latest-win64-lgpl-shared.zip
-curl -fsSLO "$FF/$Z"; curl -fsSL "$FF/checksums.sha256" | grep " $Z\$" | sha256sum -c
-pip download uv==0.14.0 --platform win_amd64 --only-binary=:all: --no-deps -d uv >/dev/null
+H="$(cd "$(dirname "$0")" && pwd)"; L="$H/../apps/desktop/src-tauri/lib"; mkdir -p "$L"; L="$(cd "$L" && pwd)"; LOCK="$H/runtime.lock"; T=$(mktemp -d); cd "$T"
+if [ "${1:-}" = --renew ]; then
+  FF=https://github.com/BtbN/FFmpeg-Builds; MPV=https://github.com/zhongfly/mpv-winbuild
+  last() { git ls-remote --tags "$1" | grep -oE "refs/tags/$2\$" | sed 's|refs/tags/||' | sort | tail -1; }
+  a=$(last $FF 'autobuild-[0-9-]+'); b=$(last $MPV '[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]+')
+  read -r as an < <(curl -fsSL "$FF/releases/download/$a/checksums.sha256" | grep -E ' ffmpeg-N-[0-9]+-g[0-9a-f]+-win64-lgpl-shared\.zip$')
+  read -r bs bn < <(curl -fsSL "$MPV/releases/download/$b/sha256.txt" | grep -E ' mpv-dev-lgpl-x86_64-[0-9]+-git-[0-9a-f]+\.7z$')
+  { grep '^#' "$LOCK"; echo "ffmpeg $as $FF/releases/download/$a/$an"; echo "mpv $bs $MPV/releases/download/$b/$bn"; } > new.lock; cp new.lock "$LOCK"; grep -v '^#' "$LOCK"
+fi
+get() { # name, file
+  read -r _ sum url < <(grep "^$1 " "$LOCK")
+  [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "runtime.lock is damaged" >&2; exit 1; }
+  curl -fsSL --retry 3 "$url" -o "$2" || { echo "$url is gone. Renew scripts/runtime.lock, then test before you release." >&2; exit 1; }
+  echo "$sum  $2" | sha256sum -c -
+}
+F=mpv.7z; Z=ffmpeg.zip; get mpv "$F"; get ffmpeg "$Z"
+echo 'uv==0.14.0 --hash=sha256:bf2aa77b0798ddc74520593c4a89f37deca603761eec08a792587a934f42ecb3' > uv.txt
+pip download -r uv.txt --require-hashes --platform win_amd64 --only-binary=:all: --no-deps -d uv >/dev/null
 mkdir -p "$L/ffmpeg" "$L/licenses/uv"; 7z x -y -ompv "$F" >/dev/null; cp mpv/libmpv-2.dll "$L/"
 # 7-Zip rather than unzip: Windows build machines have only the former. Relative paths keep Git Bash from rewriting them.
 7z e -y -off "$Z" -r ffmpeg.exe ffprobe.exe '*.dll' LICENSE.txt >/dev/null; rm ff/LICENSE.txt; cp ff/* "$L/ffmpeg/"

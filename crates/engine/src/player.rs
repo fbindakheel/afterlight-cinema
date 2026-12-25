@@ -61,15 +61,21 @@ impl Player {
         if let Some(a) = API.get() {
             return Ok(a);
         }
-        let names: Vec<std::path::PathBuf> = if cfg!(windows) {
-            vec![resources.join("libmpv-2.dll"), "libmpv-2.dll".into()]
-        } else {
-            vec!["libmpv.so.2".into(), "libmpv.so".into()]
+        // Only the one that came with the app, and what it needs only from its own folder or from Windows.
+        #[cfg(windows)]
+        let lib = unsafe {
+            use libloading::os::windows::{LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, Library as L};
+            let how = LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR;
+            // This call doesn't take the long form of a path.
+            let p = resources.join("libmpv-2.dll").to_string_lossy().trim_start_matches("\\\\?\\").to_string();
+            L::load_with_flags(p, how).ok().map(Library::from)
         };
-        let lib = names
-            .iter()
-            .find_map(|n| unsafe { Library::new(n).ok() })
-            .ok_or_else(|| anyhow!("The playback engine (libmpv) is missing. Reinstall Afterlight Cinema."))?;
+        #[cfg(not(windows))]
+        let lib = {
+            let _ = resources;
+            ["libmpv.so.2", "libmpv.so"].iter().find_map(|n| unsafe { Library::new(n).ok() })
+        };
+        let lib = lib.ok_or_else(|| anyhow!("The playback engine (libmpv) is missing. Reinstall Afterlight Cinema."))?;
         macro_rules! f {
             ($n:literal) => {
                 *unsafe { lib.get(concat!($n, "\0").as_bytes()) }?
@@ -166,6 +172,14 @@ impl Player {
         let (k, v) = (CString::new(k)?, CString::new(v.to_string())?);
         self.check(unsafe { (self.api.set)(self.h, k.as_ptr(), v.as_ptr()) })
     }
+    /// What the next file may be: a film, or the playlist this app writes itself, but never a list of other files.
+    pub fn only(&self, own_list: bool) -> Result<()> {
+        self.set("access-references", if own_list { "yes" } else { "no" })?;
+        let (more, from) = if own_list { (",hls", "http,tcp") } else { ("", "file,http,tcp") };
+        let formats = format!("{}{more}", crate::tools::FORMATS);
+        let o = [("format_whitelist", formats.as_str()), ("protocol_whitelist", from)];
+        self.set("demuxer-lavf-o", o.map(|(k, v)| format!("{k}=%{}%{v}", v.len())).join(","))
+    }
     pub fn get(&self, k: &str) -> Option<String> {
         let k = CString::new(k).ok()?;
         let p = unsafe { (self.api.get)(self.h, k.as_ptr()) };
@@ -224,5 +238,58 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         unsafe { (self.api.destroy)(self.h) }
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+    /// libmpv reads films inside Afterlight itself, so what it agrees to open matters most.
+    #[test]
+    fn plays_films_and_not_lists_of_them() {
+        let d = tempfile::tempdir().unwrap();
+        let film = d.path().join("film.ts");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=64x64", "-c:v", "mpeg2video"])
+            .arg(&film)
+            .status();
+        assert!(made.unwrap().success());
+        let p = Player::new(d.path(), None, &[("vo", "null"), ("ao", "null")]).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.spawn_events(move |e| {
+            let _ = tx.send(e);
+        });
+        let opens = |f: &Path, own: bool| {
+            p.only(own).unwrap();
+            p.cmd(&["loadfile", &f.to_string_lossy(), "replace"]).unwrap();
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                    Event::Loaded => break true,
+                    Event::Failed(_) | Event::Ended => break false,
+                    _ => {}
+                }
+            }
+        };
+        let list = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:1,\nfilm.ts\n#EXT-X-ENDLIST\n";
+        for (name, body) in [
+            ("a.m3u8", list),
+            ("a.mkv", list),
+            ("b.m3u", "#EXTM3U\nfilm.ts\n"),
+            ("c.mkv", "ffconcat version 1.0\nfile film.ts\n"),
+            ("d.mkv", "# mpv EDL v0\nfilm.ts\n"),
+            ("e.pls", "[playlist]\nFile1=film.ts\n"),
+            ("f.cue", "FILE \"film.ts\" WAVE\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\n"),
+        ] {
+            let f = d.path().join(name);
+            std::fs::write(&f, body).unwrap();
+            assert!(!opens(&f, false), "{name}");
+        }
+        assert!(opens(&film, false));
+        // The switch is what decides: with it, the same list opens. Only our own is ever opened that way.
+        assert!(opens(&d.path().join("a.m3u8"), true));
+        // Subtitles go through the same door.
+        assert!(opens(&film, false));
+        std::fs::write(d.path().join("s.srt"), "1\n00:00:00,100 --> 00:00:00,900\nHello\n").unwrap();
+        p.cmd(&["sub-add", &d.path().join("s.srt").to_string_lossy()]).unwrap();
     }
 }

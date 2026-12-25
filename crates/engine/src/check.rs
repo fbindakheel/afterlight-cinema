@@ -2,7 +2,8 @@
 //! compared by ear: short excerpts of the soundtrack, reduced to a sketch that survives re-encoding,
 //! must all sit at one constant distance from each other. A longer cut, another episode or a
 //! different speed can't pass, whatever the file is called.
-use crate::media::{self, command};
+use crate::media;
+use crate::tools;
 use crate::{Engine, store::stat};
 use afterlight_protocol::*;
 use anyhow::{Context, Result, anyhow, bail};
@@ -12,7 +13,6 @@ use std::{
     collections::HashSet,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -149,18 +149,12 @@ impl Print {
 
 pub(crate) async fn hear(tool: &Path, p: &Path, track: usize, from: f64, long: f64) -> Result<Vec<u32>> {
     crate::media::own_content(p)?;
-    let o = tokio::time::timeout(
-        Duration::from_secs(120),
-        command(tool)
-            .args(["-v", "error", "-ss", &format!("{:.3}", from.max(0.0)), "-t", &format!("{long:.3}"), "-i"])
-            .arg(p)
-            .args(["-map", &format!("0:a:{track}"), "-vn", "-sn", "-dn", "-ac", "1"])
-            .args(["-ar", &RATE.to_string(), "-f", "s16le", "pipe:1"])
-            .stderr(Stdio::null())
-            .output(),
-    )
-    .await
-    .context("Reading the sound took too long.")??;
+    let mut c = tools::film(tool, p)?;
+    c.args(["-v", "error", "-nostdin", "-ss", &format!("{:.3}", from.max(0.0)), "-t", &format!("{long:.3}")])
+        .input()
+        .args(["-map", &format!("0:a:{track}"), "-vn", "-sn", "-dn", "-ac", "1"])
+        .args(["-ar", &RATE.to_string(), "-f", "s16le", "pipe:1"]);
+    let o = c.run(tools::Trust::Reader, Duration::from_secs(120)).await.context("Reading the sound took too long.")?;
     let pcm: Vec<i16> = o.stdout.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
     Ok(tokio::task::spawn_blocking(move || sketch(&pcm)).await?)
 }

@@ -37,6 +37,11 @@ fn strip_tags(s: &str, open: char, close: char) -> String {
     }
     o
 }
+/// Whatever a host or an old file calls it, a track is one of the two kinds we write. It becomes part of a file's
+/// name, so nothing else may pass.
+pub fn format_of(s: &str) -> &'static str {
+    if s == "ass" { "ass" } else { "srt" }
+}
 /// Decodes UTF-8, UTF-16 and older encodings: downloaded Arabic files are very often Windows-1256.
 pub fn decode(b: &[u8]) -> String {
     if let Some(r) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {

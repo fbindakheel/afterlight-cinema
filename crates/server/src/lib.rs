@@ -1,8 +1,10 @@
 //! Afterlight coordination server: accounts, rooms, chat, presence, playback authority, signalling.
 //! It never stores media. It can relay bytes between two members when they cannot reach each other.
+pub mod account;
 pub mod auth;
 pub mod catalog;
 pub mod db;
+pub mod gate;
 pub mod library;
 pub mod rpc;
 pub mod together;
@@ -59,8 +61,17 @@ impl IntoResponse for ApiError {
 }
 pub type R<T> = Result<T, ApiError>;
 
+/// Who is asking, by which session, and from where.
+#[derive(Clone)]
+pub struct Who {
+    pub user: String,
+    pub session: String,
+    pub from: account::From,
+}
 pub(crate) struct Conn {
     pub id: u64,
+    pub session: String,
+    pub from: String,
     pub tx: Tx,
     pub room: Option<String>,
     pub endpoint: Option<Endpoint>,
@@ -93,6 +104,8 @@ pub(crate) struct Live {
     /// Downloads going on, by media and user.
     pub keeping: HashMap<(String, String), Keeping>,
     pub relays: HashMap<String, (String, oneshot::Sender<Body>)>,
+    /// Films passing through this PC now: who receives each, and what ends it when dropped.
+    pub flows: HashMap<String, (String, oneshot::Sender<()>)>,
     pub next_conn: u64,
 }
 pub struct Inner {
@@ -102,12 +115,42 @@ pub struct Inner {
     pub(crate) key: SigningKey,
     /// How many passwords are checked at the same time.
     pub(crate) door: tokio::sync::Semaphore,
+    /// The same for people who are signed in, so that a crowd at the door never holds them up.
+    pub(crate) inside: tokio::sync::Semaphore,
+    pub(crate) wrong: Mutex<account::Wrong>,
+    pub gate: gate::Gate,
+    /// Locks the secrets of two-step sign-in in the database.
+    pub(crate) seal: [u8; 32],
+    /// Known only to the app this server runs inside. It shows that a request comes from there, which an address can't.
+    pub(crate) here: String,
     pub(crate) setup_code: String,
     pub catalog: catalog::Catalog,
     /// Where members can reach this host, as far as its owner allows.
     pub addrs: Mutex<Vec<String>>,
 }
 pub type App = Arc<Inner>;
+#[cfg(test)]
+pub(crate) fn test_app() -> App {
+    Arc::new(Inner {
+        door: tokio::sync::Semaphore::new(3),
+        inside: tokio::sync::Semaphore::new(3),
+        wrong: Default::default(),
+        gate: Default::default(),
+        seal: [1; 32],
+        here: "here".into(),
+        addrs: Default::default(),
+        db: Mutex::new(db::open(None).unwrap()),
+        live: Default::default(),
+        limiter: Default::default(),
+        key: auth::signing_key(),
+        setup_code: "SETUP".into(),
+        catalog: Default::default(),
+    })
+}
+#[cfg(test)]
+pub(crate) fn test_from() -> account::From {
+    account::From { ip: [127, 0, 0, 1].into(), here: false }
+}
 
 impl Inner {
     pub(crate) fn send(&self, user: &str, ev: &Value) {
@@ -139,17 +182,69 @@ impl Inner {
     pub(crate) fn online(&self, user: &str) -> bool {
         self.live.lock().conns.get(user).is_some_and(|c| !c.is_empty())
     }
-    pub(crate) fn user_of(&self, h: &HeaderMap) -> R<String> {
+    pub(crate) fn from(&self, h: &HeaderMap, ip: SocketAddr) -> account::From {
+        let told = h.get(HERE).map(|v| v.as_bytes()).unwrap_or(b"");
+        let here = !self.here.is_empty() && sha256_hex(told) == sha256_hex(self.here.as_bytes());
+        account::From { ip: ip.ip(), here: here && ip.ip().to_canonical().is_loopback() }
+    }
+    pub(crate) fn user_of(self: &Arc<Self>, h: &HeaderMap, ip: SocketAddr) -> R<Who> {
         let t = h
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(ApiError(StatusCode::UNAUTHORIZED, "Sign in first.".into()))?;
-        self.db
-            .lock()
-            .query_row("SELECT user FROM sessions WHERE hash=? AND expires>?", (auth::token_hash(t), now_ms()), |r| r.get(0))
-            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "Your session has expired. Sign in again.".into()))
+        let found = account::session(&self.db.lock(), &auth::token_hash(t), &self.from(h, ip))?;
+        match found {
+            account::Token::Good(who) => Ok(who),
+            account::Token::Copied(id) => account::end_copied(self, &id),
+        }
     }
+    /// Closes open connections and lets their rooms know. Whoever may, connects again.
+    pub(crate) fn hang_up(self: &Arc<Self>, which: impl Fn(&str, &str) -> bool) {
+        let mut left = vec![];
+        for (u, l) in self.live.lock().conns.iter_mut() {
+            l.retain(|c| {
+                let go = which(u, &c.session);
+                if go {
+                    left.push((u.clone(), c.room.clone()));
+                }
+                !go
+            });
+        }
+        for (u, room) in left {
+            if let Some(r) = room {
+                rpc::left_room(self, &u, &r, false);
+            }
+            rpc::presence(self, &u);
+        }
+    }
+    pub(crate) fn connected_from(&self) -> Vec<(String, String)> {
+        self.live.lock().conns.iter().flat_map(|(u, l)| l.iter().map(|c| (u.clone(), c.from.clone()))).collect()
+    }
+}
+/// Carries the secret that only the app on the host's own PC has.
+pub const HERE: &str = "x-afterlight-here";
+
+/// Says which edition of the rules an app follows, on every request and every answer.
+pub const WIRE_HEADER: &str = "x-afterlight-wire";
+pub fn wire_of(h: &HeaderMap) -> u32 {
+    h.get(WIRE_HEADER).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(1)
+}
+/// Nothing is served to an app from before these protections, whatever it asks for. An app that lies about its edition
+/// gains nothing by it: every rule is still checked here.
+pub fn only_current(r: Router) -> Router {
+    async fn look(q: axum::extract::Request, next: axum::middleware::Next) -> Response {
+        let mut a = if wire_of(q.headers()) < afterlight_protocol::OLDEST {
+            // Version 0.5 shows this sentence as it is.
+            let t = "This host needs a newer version of Afterlight Cinema. Update the app on this PC, then try again.";
+            (StatusCode::UPGRADE_REQUIRED, Json(json!({"error": t}))).into_response()
+        } else {
+            next.run(q).await
+        };
+        a.headers_mut().insert(WIRE_HEADER, afterlight_protocol::WIRE.into());
+        a
+    }
+    r.layer(axum::middleware::from_fn(look))
 }
 
 async fn api(
@@ -159,22 +254,27 @@ async fn api(
     h: HeaderMap,
     body: Body,
 ) -> R<Json<Value>> {
-    let read = async |body: Body, most: usize| -> R<Value> {
-        let b = axum::body::to_bytes(body, most).await.map_err(|_| ApiError::bad("That's too large to send."))?;
+    let read = async |body: Body, most: usize, secs: u64| -> R<Value> {
+        let b = tokio::time::timeout(Duration::from_secs(secs), axum::body::to_bytes(body, most)).await;
+        let b = b.map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "That took too long to arrive.".into()))?;
+        let b = b.map_err(|_| ApiError::bad("That's too large to send."))?;
         serde_json::from_slice(&b).map_err(|_| ApiError::bad("Invalid request."))
     };
     if matches!(method.as_str(), "register" | "login") {
         // Whoever isn't signed in gets little room, and little of this PC's time.
-        let v = read(body, 16 * 1024).await?;
+        let v = read(body, 16 * 1024, 15).await?;
         // Per account when signing in, so guessing one password is slow without locking out a household.
+        let (from, net) = (app.from(&h, ip), account::network(ip.ip()));
         let (key, burst) = if method == "login" {
-            (format!("login:{}:{}", ip.ip(), v["username"].as_str().unwrap_or("").to_lowercase()), 8.0)
+            let name: String = v["username"].as_str().unwrap_or("").to_lowercase().chars().take(40).collect();
+            (format!("login:{net}:{name}"), 8.0)
         } else {
-            (format!("register:{}", ip.ip()), 30.0)
+            (format!("register:{net}"), 30.0)
         };
         let ok = {
             let mut l = app.limiter.lock();
-            l.allow(&key, burst, 0.1) && l.allow(&format!("door:{}", ip.ip()), 60.0, 0.5)
+            // By address first: names are the caller's to invent, and each one is remembered for a while.
+            l.allow(&format!("door:{net}"), 60.0, 0.5) && l.allow(&key, burst, 0.1)
         };
         if !ok {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into()));
@@ -182,30 +282,49 @@ async fn api(
         // Checking a password is slow and takes memory on purpose, so only a few happen at once.
         let _turn = app.door.acquire().await;
         let a = app.clone();
-        return tokio::task::spawn_blocking(move || if method == "register" { rpc::register(&a, v) } else { rpc::login(&a, v) })
-            .await
-            .unwrap()
-            .map(Json);
+        return tokio::task::spawn_blocking(move || {
+            if method == "register" { rpc::register(&a, &from, v) } else { account::login(&a, &from, v) }
+        })
+        .await
+        .unwrap()
+        .map(Json);
     }
-    let user = app.user_of(&h)?;
+    let who = app.user_of(&h, ip)?;
+    let user = who.user.clone();
     if !app.limiter.lock().allow(&user, 120.0, 40.0) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Slow down a little.".into()));
     }
-    let v = read(body, 8 * 1024 * 1024).await?;
+    let v = read(body, 8 * 1024 * 1024, 120).await?;
     // Anything that may ask a film database first is asynchronous; the rest is quick local work.
     if method.starts_with("cat.") || method == "lib.save" {
         return catalog::call(&app, &user, &method, v).await.map(Json);
     }
-    tokio::task::spawn_blocking(move || rpc::call(&app, &user, &method, v)).await.unwrap().map(Json)
+    let a = app.clone();
+    let _turn = if account::slow(&method) { Some(a.inside.acquire().await) } else { None };
+    tokio::task::spawn_blocking(move || {
+        if account::is_ours(&method) { account::call(&app, &who, &method, v) } else { rpc::call(&app, &user, &method, v) }
+    })
+    .await
+    .unwrap()
+    .map(Json)
 }
 
 /// Downloader side of a relay: asks the source to push the requested range, then pipes it through.
-async fn relay_down(State(app): State<App>, P((media, source)): P<(String, String)>, h: HeaderMap) -> R<Response> {
-    let user = app.user_of(&h)?;
+async fn relay_down(
+    State(app): State<App>,
+    ConnectInfo(ip): ConnectInfo<SocketAddr>,
+    P((media, source)): P<(String, String)>,
+    h: HeaderMap,
+) -> R<Response> {
+    let who = app.user_of(&h, ip)?;
+    let user = who.user;
     let keep = h.get("x-afterlight-keep").and_then(|v| v.to_str().ok()).map(|v| v == "1");
     let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1);
     let (hash, ticket) = rpc::ticket(&app, &user, &media, keep)?.map_err(|h| ApiError(StatusCode::FORBIDDEN, h.note().into()))?;
     let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).unwrap_or("bytes=0-").to_string();
+    if range.len() > 60 {
+        return Err(ApiError::bad("Invalid request."));
+    }
     // One piece of a lower quality instead of the file's own bytes, such as `720/12`.
     let part = h.get("x-afterlight-part").and_then(|v| v.to_str().ok()).unwrap_or("");
     if part.len() > 20 || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/') {
@@ -215,20 +334,55 @@ async fn relay_down(State(app): State<App>, P((media, source)): P<(String, Strin
     if !owns || !app.online(&source) {
         return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "That source is offline.".into()));
     }
-    let (tx, rx) = oneshot::channel();
+    let ((tx, rx), (stop, stopped)) = (oneshot::channel(), oneshot::channel::<()>());
     let id = auth::random_id();
-    app.live.lock().relays.insert(id.clone(), (source.clone(), tx));
+    {
+        let mut l = app.live.lock();
+        let mine = l.flows.values().filter(|f| f.0 == user).count();
+        if mine >= RELAYS_EACH || l.flows.len() >= RELAYS {
+            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too much is being passed on at once. Try again soon.".into()));
+        }
+        l.flows.insert(id.clone(), (user.clone(), stop));
+        l.relays.insert(id.clone(), (source.clone(), tx));
+    }
+    // Gives the place back however this ends, also when the downloader hangs up while waiting.
+    let flow = Flow(app.clone(), id.clone());
     app.send(&source, &json!({"t":"relay","id":id,"ticket":ticket,"hash":hash,"range":range,"need":need,"part":part}));
     match tokio::time::timeout(Duration::from_secs(if part.is_empty() { 12 } else { 45 }), rx).await {
-        Ok(Ok(body)) => Ok((StatusCode::PARTIAL_CONTENT, body).into_response()),
-        _ => {
-            app.live.lock().relays.remove(&id);
-            Err(ApiError(StatusCode::GATEWAY_TIMEOUT, "The source didn't answer.".into()))
+        Ok(Ok(body)) => {
+            let mut left = RELAY_MOST;
+            let s = body.into_data_stream().take_until(stopped).take_while(move |x| {
+                let _ = &flow;
+                left = left.saturating_sub(x.as_ref().map_or(0, |b| b.len()));
+                std::future::ready(left > 0)
+            });
+            Ok((StatusCode::PARTIAL_CONTENT, Body::from_stream(s)).into_response())
         }
+        _ => Err(ApiError(StatusCode::GATEWAY_TIMEOUT, "The source didn't answer.".into())),
     }
 }
-async fn relay_up(State(app): State<App>, P(id): P<String>, h: HeaderMap, body: Body) -> R<StatusCode> {
-    let user = app.user_of(&h)?;
+/// Apps ask for a film four megabytes at a time, a few pieces at once.
+const RELAYS_EACH: usize = 24;
+const RELAYS: usize = 128;
+/// The most one relayed answer may carry: more than any piece, far less than a film.
+const RELAY_MOST: usize = 72 << 20;
+struct Flow(App, String);
+impl Drop for Flow {
+    fn drop(&mut self) {
+        let mut l = self.0.live.lock();
+        l.flows.remove(&self.1);
+        l.relays.remove(&self.1);
+    }
+}
+async fn relay_up(
+    State(app): State<App>,
+    ConnectInfo(ip): ConnectInfo<SocketAddr>,
+    P(id): P<String>,
+    h: HeaderMap,
+    body: Body,
+) -> R<StatusCode> {
+    let who = app.user_of(&h, ip)?;
+    let user = who.user;
     let tx = {
         let mut l = app.live.lock();
         // Only the member who was asked may answer.
@@ -257,8 +411,9 @@ impl Drop for Guard {
 }
 
 /// Up to 4 MB of noise for measuring a connection. Members only, and not often.
-async fn speed(State(app): State<App>, h: HeaderMap) -> R<Response> {
-    let user = app.user_of(&h)?;
+async fn speed(State(app): State<App>, ConnectInfo(ip): ConnectInfo<SocketAddr>, h: HeaderMap) -> R<Response> {
+    let who = app.user_of(&h, ip)?;
+    let user = who.user;
     if !app.limiter.lock().allow(&format!("speed:{user}"), 2.0, 0.1) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Just measured. Try again in a few seconds.".into()));
     }
@@ -277,20 +432,48 @@ async fn speed(State(app): State<App>, h: HeaderMap) -> R<Response> {
 }
 
 pub struct Running {
+    /// The first address, which on a person's own PC is the one only that PC can reach.
     pub addr: SocketAddr,
     pub fingerprint: String,
     pub setup_code: String,
     pub app: App,
-    handle: axum_server::Handle,
+    doors: gate::Doors,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 impl Running {
     pub fn stop(&self) {
-        self.handle.shutdown();
+        self.doors.close();
         for t in &self.tasks {
             t.abort();
         }
         self.app.live.lock().conns.clear();
+    }
+    /// Takes back every session, invitation and ticket, then closes. The next start makes a new signing key.
+    pub fn stop_everything(&self, dir: &Path) -> Result<()> {
+        // Closed first: nobody slips in while the rest is taken back, and a failure below leaves nothing open.
+        self.doors.close();
+        let r = account::stop_everything(&self.app).map_err(|e| anyhow::anyhow!(e.1));
+        let k = std::fs::remove_file(dir.join("ticket.key"));
+        self.stop();
+        r?;
+        Ok(k?)
+    }
+    /// Every address it listens on, with the one only this PC can use.
+    pub fn doors(&self) -> Vec<SocketAddr> {
+        self.doors.list()
+    }
+    /// Opens and closes addresses until exactly these are open, each only to the networks named with it.
+    /// One that can't be opened stays closed and is returned.
+    pub fn listen(&self, want: &[(SocketAddr, Vec<gate::Net>)]) -> Vec<(SocketAddr, String)> {
+        self.doors.set(self.addr, want)
+    }
+    /// Resolves once every address closed so far is really shut.
+    pub fn gone(&self) -> gate::Gone {
+        self.doors.gone()
+    }
+    /// Whether the host's own account has two-step sign-in. Recommended, since others can reach the sign-in.
+    pub fn owner_two(&self) -> bool {
+        account::owner_two(&self.app.db.lock())
     }
     pub fn drop_connections(&self, user: &str) {
         if let Some(v) = self.app.live.lock().conns.get_mut(user) {
@@ -350,37 +533,56 @@ pub fn sha256_hex(b: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect()
 }
+/// Readable by this person only, from its first moment. On Windows the profile folder already sees to that.
 pub fn write_private(p: &Path, b: &[u8]) -> std::io::Result<()> {
-    std::fs::write(p, b)?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    std::io::Write::write_all(&mut o.open(p)?, b)
 }
 
 /// Closes connections that never finish asking. Longer than our own apps keep an idle one.
+/// Our apps only speak HTTP/1.1, so nothing else is understood here.
 pub fn hang_up_on_silence(b: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>) {
+    *b = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new()).http1_only();
     b.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(Duration::from_secs(120));
 }
 
+#[derive(Default)]
+pub struct Options {
+    /// Known only to the program that starts the server. Without one, nobody counts as being on the host's own PC.
+    pub here: String,
+    /// Locks secrets in the database. Without one, a key file beside it does.
+    pub seal: Option<[u8; 32]>,
+}
+/// Who may reach a standalone server is decided by the address it is given.
 pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
+    let r = start_with(dir, addr, Default::default()).await?;
+    let all = [std::net::Ipv4Addr::UNSPECIFIED.into(), std::net::Ipv6Addr::UNSPECIFIED.into()];
+    r.app.gate.allow_any(all.map(|ip| gate::Net { ip, bits: 0 }).to_vec());
+    Ok(r)
+}
+fn private_key(at: Option<std::path::PathBuf>) -> Result<[u8; 32]> {
+    if let Some(p) = at.as_ref().filter(|p| p.exists()) {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        return std::fs::read(p)?.try_into().map_err(|_| anyhow::anyhow!("{name} is damaged"));
+    }
+    let k = auth::signing_key().to_bytes();
+    if let Some(p) = at {
+        write_private(&p, &k)?;
+    }
+    Ok(k)
+}
+pub async fn start_with(dir: Option<&Path>, addr: SocketAddr, o: Options) -> Result<Running> {
     if let Some(d) = dir {
         std::fs::create_dir_all(d)?;
     }
     let (tls, fingerprint) = identity(dir, "server")?;
-    let key = match dir.map(|d| d.join("ticket.key")) {
-        Some(p) if p.exists() => {
-            SigningKey::from_bytes(&std::fs::read(&p)?.try_into().map_err(|_| anyhow::anyhow!("ticket.key is damaged"))?)
-        }
-        p => {
-            let k = auth::signing_key();
-            if let Some(p) = p {
-                write_private(&p, &k.to_bytes())?;
-            }
-            k
-        }
+    let key = SigningKey::from_bytes(&private_key(dir.map(|d| d.join("ticket.key")))?);
+    let seal = match o.seal {
+        Some(k) => k,
+        None => private_key(dir.map(|d| d.join("seal.key")))?,
     };
     let app: App = Arc::new(Inner {
         db: Mutex::new(db::open(dir.map(|d| d.join("server.db")).as_deref())?),
@@ -388,6 +590,11 @@ pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
         limiter: Default::default(),
         key,
         door: tokio::sync::Semaphore::new(3),
+        inside: tokio::sync::Semaphore::new(3),
+        wrong: Default::default(),
+        gate: Default::default(),
+        seal,
+        here: o.here,
         setup_code: auth::invite_code(),
         catalog: Default::default(),
         addrs: Default::default(),
@@ -400,26 +607,16 @@ pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
         .route("/relay-up/{id}", post(relay_up).layer(DefaultBodyLimit::disable()))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .with_state(app.clone());
-    let listener = std::net::TcpListener::bind(addr)?;
-    listener.set_nonblocking(true)?;
-    let addr = listener.local_addr()?;
-    let handle = axum_server::Handle::new();
-    let mut srv = axum_server::from_tcp_rustls(listener, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(tls)))
-        .handle(handle.clone());
-    hang_up_on_silence(srv.http_builder());
-    let srv = srv.serve(router.into_make_service_with_connect_info::<SocketAddr>());
-    let t1 = tokio::spawn(async move {
-        if let Err(e) = srv.await {
-            tracing::error!("server stopped: {e}");
-        }
-    });
+    let doors = gate::Doors::new(tls, app.gate.clone(), only_current(router));
+    let addr = doors.first(addr)?;
     let a = app.clone();
     let t2 = tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(600)).await;
             rpc::cleanup(&a);
+            account::cleanup(&a.db.lock());
             catalog::cleanup(&a);
         }
     });
-    Ok(Running { addr, fingerprint, setup_code: app.setup_code.clone(), app, handle, tasks: vec![t1, t2] })
+    Ok(Running { addr, fingerprint, setup_code: app.setup_code.clone(), app, doors, tasks: vec![t2] })
 }

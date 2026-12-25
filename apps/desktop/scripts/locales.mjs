@@ -13,7 +13,7 @@ const STR = `"((?:[^"\\\\\\n]|\\\\.)*)"`, text = (s) => JSON.parse(`"${s}"`);
 export function shown() {
   const one = new Set(), many = new Set();
   for (const f of files(ui, /\.tsx?$/)) {
-    if (/\.test\.|i18n\.ts$/.test(f)) continue;
+    if (/(\.test\.tsx?|i18n\.ts)$/.test(f)) continue;
     const s = readFileSync(f, "utf8");
     for (const m of s.matchAll(new RegExp(`\\btr\\(${STR}`, "g"))) one.add(text(m[1]));
     for (const m of s.matchAll(new RegExp(`\\btn\\((?:[^"]*?), ${STR}, ${STR}`, "g"))) many.add(`${text(m[1])}|${text(m[2])}`);

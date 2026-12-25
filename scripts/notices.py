@@ -27,7 +27,7 @@ lines = ["Libraries inside Afterlight Cinema and their licenses.", "FFmpeg, libm
 for n, v, l, r, ts in items:
     ids = []
     for t in ts:
-        h = hashlib.sha1(t.encode()).hexdigest()
+        h = hashlib.sha256(t.encode()).hexdigest()
         if h not in num: num[h] = len(num) + 1; body.append(f"\n{'=' * 78}\n[{num[h]}]\n\n{t}\n")
         ids.append(num[h])
     if not ids: bare.append(n)

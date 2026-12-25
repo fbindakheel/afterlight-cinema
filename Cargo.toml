@@ -5,7 +5,7 @@ default-members = ["crates/*"]
 
 
 [workspace.package]
-version = "0.5.0-beta"
+version = "0.6.0-beta"
 edition = "2024"
 
 [workspace.dependencies]
@@ -16,7 +16,7 @@ afterlight-engine = { path = "crates/engine" }
 anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws"] }
-axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
+axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
 base64 = "0.22"
 minisign-verify = "0.2"
 semver = "1"
@@ -43,7 +43,7 @@ tokio-tungstenite = { version = "0.26", default-features = false, features = ["c
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ts-rs = "10"
+ts-rs = { version = "10", features = ["no-serde-warnings"] }
 
 [profile.release]
 opt-level = 3

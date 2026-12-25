@@ -4,6 +4,12 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// The edition of the rules apps and hosts follow when they talk. It goes up when both sides have to change together.
+/// 1: up to 0.5, which sends nothing about it. 2: 0.6, with two-step sign-in, letting people in, and tokens that change.
+pub const WIRE: u32 = 2;
+/// The oldest edition anyone still talks to, as a host, as a guest or as someone who shares a film.
+pub const OLDEST: u32 = 2;
+
 /// Integrity unit for transfers. Every chunk is verified before it is written or played.
 pub const CHUNK: u64 = 4 * 1024 * 1024;
 
@@ -17,6 +23,36 @@ pub fn steady_ms() -> i64 {
     static START: std::sync::OnceLock<(std::time::Instant, i64)> = std::sync::OnceLock::new();
     let (t, wall) = START.get_or_init(|| (std::time::Instant::now(), now_ms()));
     wall + t.elapsed().as_millis() as i64
+}
+
+/// Whether another PC may be told to connect here: one computer, by number or name, with a port. Nothing else fits in,
+/// so an address can't smuggle in a path or a sign-in.
+pub fn is_address(a: &str) -> bool {
+    if a.len() > 100 {
+        return false;
+    }
+    if let Ok(s) = a.parse::<std::net::SocketAddr>() {
+        let ip = s.ip().to_canonical();
+        let wide = matches!(ip, std::net::IpAddr::V4(v) if v.is_broadcast() || v.is_link_local() || v.octets()[0] == 0);
+        return s.port() > 0 && !(ip.is_unspecified() || ip.is_multicast() || wide);
+    }
+    let Some((name, port)) = a.rsplit_once(':') else { return false };
+    let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'.';
+    // A name ends in letters. What ends in digits would be a number in disguise.
+    let end = name.rsplit('.').next().unwrap_or("");
+    port.parse::<u16>().is_ok_and(|p| p > 0)
+        && name.bytes().all(plain)
+        && !name.starts_with(['-', '.'])
+        && end.bytes().next().is_some_and(|c| c.is_ascii_alphabetic())
+}
+/// What names a file everywhere: 64 lowercase hexadecimal digits, so it is always safe as a file name too.
+pub fn is_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+/// Whoever sends a film's description, the host included, can't make its name a path.
+fn hash_only<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if is_hash(&s) { Ok(s) } else { Err(serde::de::Error::custom("not a file's fingerprint")) }
 }
 
 macro_rules! wire { ($($i:item)*) => { $(
@@ -154,12 +190,16 @@ wire! {
         pub id: String, pub name: String, pub description: String, pub artwork: Option<String>,
         pub temporary: bool, pub member_count: u32, pub online: Vec<User>, pub unread: u32,
         pub now_playing: Option<String>, pub now_playing_media: Option<String>, pub playing: bool,
+        /// How many people wait to be let in, for those who can let them.
+        #[serde(default)] pub waiting: u32,
     }
     pub struct Room {
         pub id: String, pub name: String, pub description: String, pub artwork: Option<String>,
         pub temporary: bool, pub has_password: bool, pub member_limit: u32,
         pub autoplay: bool, pub smart_pause: bool, pub pause_on_leave: bool, pub perms: Perms, pub my_role: Role,
         #[serde(default)] pub rules: Rules,
+        /// Someone who runs the room lets each new person in.
+        #[serde(default)] pub ask: bool,
         pub members: Vec<Member>, pub playback: Playback, pub queue: Vec<String>,
         #[ts(type = "number")] pub server_time: i64,
     }
@@ -176,7 +216,8 @@ wire! {
     }
     #[derive(Default)]
     pub struct Media {
-        pub id: String, pub room: String, pub hash: String,
+        pub id: String, pub room: String,
+        #[serde(deserialize_with = "hash_only")] pub hash: String,
         #[ts(type = "number")] pub size: u64,
         pub name: String, pub kind: String, pub title: String,
         pub season: Option<u32>, pub episode: Option<u32>, pub year: Option<u32>,
@@ -241,6 +282,8 @@ wire! {
         #[ts(type = "number")] pub created: i64, pub edited: bool,
         pub reactions: Vec<Reaction>,
     }
+    /// Someone with an invitation, waiting to be let in.
+    pub struct Knock { pub user: User, #[ts(type = "number")] pub at: i64 }
     pub struct Reaction { pub emoji: String, pub users: Vec<String> }
     pub struct WatchItem {
         pub id: String, pub title: String, pub kind: String, pub genre: String,
@@ -388,6 +431,45 @@ impl InviteLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_address_is_one_computer() {
+        for a in ["192.168.1.4:47800", "[fd7a:115c:a1e0::1]:47800", "cinema.example.org:47800", "layla-pc:1"] {
+            assert!(is_address(a), "{a}");
+        }
+        for a in [
+            "",
+            "x",
+            "a.b:0",
+            "0.0.0.0:80",
+            "255.255.255.255:80",
+            "224.0.0.1:80",
+            "169.254.169.254:80",
+            "[::]:1",
+            "[ff02::1]:1",
+            "evil.org/x?:80",
+            "user@evil.org:80",
+            "evil.org#:80",
+            "127.0.0.0x1:80",
+            "a b:80",
+            "x:99999",
+            "[::ffff:169.254.169.254]:80",
+        ] {
+            assert!(!is_address(a), "{a}");
+        }
+    }
+    #[test]
+    fn a_fingerprint_is_never_a_path() {
+        let read = |h: &str| {
+            let mut v = serde_json::to_value(Media { hash: "a".repeat(64), ..Default::default() }).unwrap();
+            v["hash"] = h.into();
+            serde_json::from_value::<Media>(v).is_ok()
+        };
+        assert!(read(&"0f".repeat(32)));
+        let up = format!("..\\{}", "a".repeat(61));
+        for bad in ["", "a", "../../x", r"\\server\share\x", r"C:\x", &"A".repeat(64), &"g".repeat(64), &up, &"a".repeat(65)] {
+            assert!(!read(bad), "{bad}");
+        }
+    }
     #[test]
     fn invite_roundtrip() {
         let l = InviteLink { h: vec!["100.64.0.1:47800".into()], f: "ab".into(), c: "K7QM-2XPA".into() };

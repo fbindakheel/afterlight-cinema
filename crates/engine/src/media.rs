@@ -1,24 +1,17 @@
 //! Inspection: FFprobe metadata, content hashing, thumbnails and file-name parsing.
 use crate::Engine;
+use crate::tools::{self, Trust};
 use afterlight_protocol::*;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
     io::Read,
     path::Path,
-    process::Stdio,
     sync::atomic::{AtomicBool, Ordering::SeqCst},
 };
 
-pub fn command(p: &Path) -> tokio::process::Command {
-    #[allow(unused_mut)]
-    let mut c = tokio::process::Command::new(p);
-    c.stdin(Stdio::null()).kill_on_drop(true);
-    // No console flash, and below-normal priority so games and playback win.
-    #[cfg(windows)]
-    c.creation_flags(0x0800_0000 | 0x0000_4000);
-    c
-}
+/// Looking at a file takes a moment, on a slow disk a few. One that takes longer was made to.
+const SOON: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A list that only points to other files can call itself a film. FFmpeg would open those files, so a shared "film"
 /// could show, transcribe or pass on something else that lies in the same folder.
@@ -87,12 +80,12 @@ pub fn normalize_lang(s: &str) -> String {
 
 pub async fn probe(ffprobe: &Path, p: &Path) -> Result<MediaInfo> {
     own_content(p)?;
-    let o = command(ffprobe)
-        .args(["-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters"])
-        .arg(p)
-        .output()
-        .await
-        .context("FFprobe is missing from the installation.")?;
+    let mut c = tools::film(ffprobe, p)?;
+    c.args(["-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters"]).input();
+    let o = match c.run(Trust::Reader, SOON).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("FFprobe is missing from the installation."),
+        r => r.context("This file couldn't be read as media.")?,
+    };
     if !o.status.success() {
         bail!("This file couldn't be read as media.");
     }
@@ -150,8 +143,33 @@ pub async fn probe(ffprobe: &Path, p: &Path) -> Result<MediaInfo> {
 
 /// When a file's first moment is, which players and FFmpeg count as zero. Never below that.
 pub async fn starts_at(ffprobe: &Path, p: &Path) -> f64 {
-    let o = command(ffprobe).args(["-v", "error", "-of", "csv=p=0", "-show_entries", "format=start_time"]).arg(p).output().await;
+    let Ok(mut c) = tools::film(ffprobe, p) else { return 0.0 };
+    c.args(["-v", "error", "-of", "csv=p=0", "-show_entries", "format=start_time"]).input();
+    let o = c.run(Trust::Reader, SOON).await;
     o.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).map_or(0.0, |s: f64| s.max(0.0))
+}
+
+/// By its name, before anyone looks inside. For choosing what a whole folder stands for.
+pub fn is_media(p: &Path) -> bool {
+    let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    const ALL: &str = " mkv mk3d webm mp4 m4v mov qt avi divx ts m2ts mts mpg mpeg vob m2v wmv asf flv f4v ogv ogm rm rmvb 3gp 3g2 mxf nut dv wtv y4m \
+        mp3 flac m4a m4b aac ac3 eac3 dts opus ogg oga wav wma aiff aif ape wv mka tta tak alac amr dsf mpc \
+        jpg jpeg png gif webp bmp avif ";
+    !e.is_empty() && ALL.contains(&format!(" {e} "))
+}
+/// Tells Windows that this file came from someone else, as a browser does, so it warns before one that is a program
+/// is opened. Does nothing where the disk can't keep such a note.
+pub fn from_elsewhere(p: &Path) {
+    #[cfg(windows)]
+    {
+        let mut n = p.as_os_str().to_os_string();
+        n.push(":Zone.Identifier");
+        if let Err(e) = std::fs::write(n, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+            tracing::warn!("couldn't note where a download came from: {}", e.kind());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = p;
 }
 
 pub fn kind(p: &Path, i: &Option<MediaInfo>) -> &'static str {
@@ -172,12 +190,12 @@ pub fn kind(p: &Path, i: &Option<MediaInfo>) -> &'static str {
 pub async fn thumbnail(ffmpeg: &Path, p: &Path, dur: f64, image: bool, width: u32) -> Option<Vec<u8>> {
     own_content(p).ok()?;
     let scale = format!("scale='min({width},iw)':-2");
-    let mut c = command(ffmpeg);
-    c.args(["-v", "error"]);
+    let mut c = tools::film(ffmpeg, p).ok()?;
+    c.args(["-v", "error", "-nostdin"]);
     if !image {
         c.args(["-ss", &format!("{:.2}", (dur * 0.2).min(600.0))]);
     }
-    c.arg("-i").arg(p).args([
+    c.input().args([
         "-vf",
         &if image { scale } else { format!("thumbnail=24,{scale}") },
         "-frames:v",
@@ -189,7 +207,7 @@ pub async fn thumbnail(ffmpeg: &Path, p: &Path, dur: f64, image: bool, width: u3
         "mjpeg",
         "pipe:1",
     ]);
-    let o = tokio::time::timeout(std::time::Duration::from_secs(40), c.output()).await.ok()?.ok()?;
+    let o = c.run(Trust::Reader, std::time::Duration::from_secs(40)).await.ok()?;
     (o.status.success() && o.stdout.len() > 500).then_some(o.stdout)
 }
 
@@ -278,6 +296,17 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn downloads_are_marked() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("film.mkv");
+        std::fs::write(&p, "x").unwrap();
+        from_elsewhere(&p);
+        let mark = std::fs::read_to_string(d.path().join("film.mkv:Zone.Identifier")).unwrap();
+        assert!(mark.contains("ZoneId=3"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"x");
+    }
     #[test]
     fn a_list_is_not_a_film() {
         let d = tempfile::tempdir().unwrap();

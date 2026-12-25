@@ -4,7 +4,8 @@
 //! as somebody needs. The friend's player reads one continuous playlist from its own PC, and each piece may
 //! have another size, so quality changes without the player noticing. Originals are never touched, and nothing
 //! of this runs until someone asks for it.
-use crate::{Engine, media::command};
+use crate::Engine;
+use crate::tools;
 use afterlight_protocol::*;
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
@@ -14,7 +15,6 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -201,13 +201,20 @@ impl Engine {
         if g.is_none() {
             let mut ok = vec![];
             for (k, _) in KINDS {
-                let mut c = command(&self.tool("ffmpeg"));
-                c.args(["-v", "error", "-f", "lavfi", "-i", "color=black:s=640x360:r=24:d=0.4", "-pix_fmt", "yuv420p"]);
+                let Ok(mut c) = tools::no_film(&self.tool("ffmpeg")) else { break };
+                c.args([
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=black:s=640x360:r=24:d=0.4",
+                    "-pix_fmt",
+                    "yuv420p",
+                ]);
                 c.args(["-c:v", k]).args(tuning(k)).args(["-b:v", "600k", "-f", "null", "-"]);
-                if tokio::time::timeout(Duration::from_secs(12), c.output())
-                    .await
-                    .is_ok_and(|r| r.is_ok_and(|o| o.status.success()))
-                {
+                if c.run(tools::Trust::Maker, Duration::from_secs(12)).await.is_ok_and(|o| o.status.success()) {
                     ok.push(*k);
                     // One that uses the processor is enough to fall back on.
                     if !on_gpu(k) {
@@ -322,12 +329,14 @@ impl Engine {
         }
         fit += ",format=yuv420p";
         let threads = (std::thread::available_parallelism().map_or(4, |n| n.get()) / 2).clamp(1, 8).to_string();
-        let mut c = command(&self.tool("ffmpeg"));
+        // The film may have been replaced since it was looked at.
+        crate::media::own_content(src)?;
+        let mut c = tools::film(&self.tool("ffmpeg"), src)?;
         c.args(["-v", "error", "-nostdin", "-threads", &threads]);
         if on_gpu(kind) {
             c.args(["-hwaccel", "auto"]);
         }
-        c.args(["-seek_timestamp", "1", "-ss", &format!("{:.3}", from + start), "-i"]).arg(src).args(["-map", "0:v:0"]);
+        c.args(["-seek_timestamp", "1", "-ss", &format!("{:.3}", from + start)]).input().args(["-map", "0:v:0"]);
         for i in 0..info.audio.len().min(TRACKS) {
             c.args(["-map", &format!("0:a:{i}")]);
         }
@@ -338,7 +347,6 @@ impl Engine {
         c.args(["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", &format!("{SOUND}k")]);
         c.args(["-avoid_negative_ts", "disabled", "-output_ts_offset", &format!("{:.3}", from + BASE)]);
         c.args(["-muxdelay", "0", "-muxpreload", "0", "-pat_period", "1", "-f", "mpegts", "pipe:1"]);
-        c.stdout(Stdio::piped()).stderr(Stdio::piped());
         let turn = {
             let mut s = e.s.lock();
             if let Some(t) = s.task.take() {
@@ -348,7 +356,7 @@ impl Engine {
             (s.run, s.started, s.kind, s.error) = (Some((first, first)), Instant::now(), kind, None);
             s.turn
         };
-        let mut child = c.spawn()?;
+        let mut child = c.spawn(None, tools::Trust::Maker)?;
         let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let last = ((info.duration / PIECE).ceil() as usize).max(1) - 1;
         let (me, weak) = (Arc::downgrade(self), Arc::downgrade(e));

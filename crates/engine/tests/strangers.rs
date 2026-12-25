@@ -15,13 +15,40 @@ impl Door {
 #[tokio::test(flavor = "multi_thread")]
 async fn strangers_get_little() {
     let h = afterlight_server::start(None, "127.0.0.1:0".parse().unwrap()).await.unwrap();
-    let web = reqwest::Client::builder().danger_accept_invalid_certs(true).build().unwrap();
+    let new = reqwest::header::HeaderMap::from_iter([(
+        afterlight_server::WIRE_HEADER.parse().unwrap(),
+        reqwest::header::HeaderValue::from(afterlight_protocol::WIRE),
+    )]);
+    let any = || reqwest::Client::builder().use_preconfigured_tls(afterlight_engine::tls::config(&h.fingerprint));
+    let web = any().default_headers(new).build().unwrap();
     let d = Door(web.clone(), format!("https://{}", h.addr));
     let owner =
         json!({"username": "layla", "display_name": "Layla", "password": "moonlight-88", "code": h.setup_code}).to_string();
     let (s, r) = d.ask("register", owner).await;
     assert_eq!(s, 200, "{r}");
     let token = serde_json::from_str::<Value>(&r).unwrap()["token"].as_str().unwrap().to_string();
+
+    // An app from before today's protections gets one sentence and nothing else, even with a good session.
+    let old = any().build().unwrap();
+    for (path, m) in [
+        ("api/ping", "POST"),
+        ("api/login", "POST"),
+        ("api/room.list", "POST"),
+        ("speed", "GET"),
+        ("relay/a/b", "GET"),
+        ("ws", "GET"),
+    ] {
+        for wire in [None, Some("1"), Some("0"), Some("two")] {
+            let mut q = old.request(m.parse().unwrap(), format!("https://{}/{path}", h.addr)).bearer_auth(&token).body("{}");
+            if let Some(w) = wire {
+                q = q.header(afterlight_server::WIRE_HEADER, w);
+            }
+            let r = q.send().await.unwrap();
+            assert_eq!(r.status().as_u16(), 426, "{path} {wire:?}");
+            let said: Value = r.json().await.unwrap();
+            assert!(said["error"].as_str().unwrap().contains("newer version"));
+        }
+    }
 
     // Nothing without signing in, and nothing big is even read.
     let big = format!("\"{}\"", "x".repeat(7_000_000));

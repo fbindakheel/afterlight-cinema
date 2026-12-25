@@ -1,6 +1,9 @@
 //! The Afterlight desktop engine. The Tauri shell and the test bridge are thin layers over
 //! [`Engine::dispatch`] (requests) and [`Engine::subscribe`] (events).
 pub mod check;
+#[cfg(windows)]
+pub mod container;
+pub mod doors;
 pub mod find;
 mod intro;
 mod live;
@@ -17,6 +20,7 @@ pub mod subs;
 pub mod subshare;
 pub mod timing;
 pub mod tls;
+pub mod tools;
 pub mod transfer;
 pub mod update;
 pub mod usage;
@@ -79,7 +83,14 @@ pub struct Engine {
     link: Mutex<Option<Current>>,
     host: tokio::sync::Mutex<Option<afterlight_server::Running>>,
     host_view: Mutex<Option<Value>>,
-    peer: Mutex<Option<(u16, String)>>,
+    peer: Mutex<Option<transfer::Peers>>,
+    /// The addresses other PCs may use now.
+    pub(crate) open: Mutex<Vec<IpAddr>>,
+    pub(crate) doors_turn: tokio::sync::Mutex<()>,
+    pub(crate) doors_knob: Arc<Notify>,
+    pub(crate) profiles: tokio::sync::Mutex<Option<doors::Known>>,
+    /// Proves to the host in this app that a request comes from this app.
+    pub(crate) here: String,
     pub(crate) loopback_port: AtomicU16,
     pub(crate) secret: String,
     pub(crate) tick: Notify,
@@ -106,6 +117,10 @@ fn arg<T: DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| anyhow!("Invalid request: {e}"))
 }
 
+/// The host wants the second step of a sign-in. Asking for it isn't a failure.
+fn second(r: &Result<()>) -> Option<Value> {
+    r.as_ref().err().filter(|e| e.to_string() == afterlight_server::account::SECOND).map(|_| json!({"needs": "second"}))
+}
 /// Private, CGNAT and link-local ranges can't be reached from the public internet.
 pub fn address_kind(ip: IpAddr) -> &'static str {
     match ip.to_canonical() {
@@ -183,6 +198,11 @@ impl Engine {
             host: Default::default(),
             host_view: Default::default(),
             peer: Default::default(),
+            open: Default::default(),
+            doors_turn: Default::default(),
+            doors_knob: Default::default(),
+            profiles: Default::default(),
+            here: afterlight_server::auth::random_token(),
             loopback_port: 0.into(),
             secret: afterlight_server::auth::random_token(),
             tick: Notify::new(),
@@ -254,8 +274,9 @@ impl Engine {
     }
     /// Offered to room members only, through the host. The listener opens the first time we connect.
     pub fn peer_endpoint(&self) -> Option<Endpoint> {
-        let (port, fp) = self.peer.lock().clone()?;
+        let (port, fp) = self.peer.lock().as_ref().map(|p| (p.at.port(), p.fp.clone()))?;
         let mut addrs = self.advertised(port);
+        // Closed to every network: only someone else on this very PC can fetch directly. Others go through the host.
         if addrs.is_empty() {
             addrs.push(format!("127.0.0.1:{port}"));
         }
@@ -271,17 +292,15 @@ impl Engine {
 
     // ── Connecting ─────────────────────────────────────────────────────────────
     async fn adopt(self: &Arc<Self>, host: Host, token: String, addr: String) -> Result<()> {
-        if self.peer.lock().is_none() {
-            let (p, fp, _) = transfer::serve_peers(self.clone(), self.store.settings().peer_port).await?;
-            *self.peer.lock() = Some((p, fp));
-        }
         self.watch_close();
+        let fp = host.fp.clone();
         let new = Link::start(self.clone(), host, token, addr);
         if let Some((_, t)) = self.link.lock().replace(new) {
             t.abort();
         }
+        self.doors().await;
         self.transfers_rekick();
-        self.emit(json!({"t":"conn"}));
+        self.emit(json!({"t":"conn","fp":fp}));
         Ok(())
     }
     fn transfers_rekick(self: &Arc<Self>) {
@@ -290,14 +309,17 @@ impl Engine {
     async fn connect(self: &Arc<Self>, fp: &str) -> Result<()> {
         let h = self.store.hosts().into_iter().find(|h| h.fp == fp).ok_or_else(|| anyhow!("Unknown host."))?;
         let token = self.store.secret(&h.fp).ok_or_else(|| anyhow!("Sign in to {} again.", h.name))?;
-        let addr = if h.own {
-            format!("127.0.0.1:{}", self.store.settings().host_port)
+        let found = if h.own {
+            Ok(format!("127.0.0.1:{}", self.store.settings().host_port))
         } else {
-            net::locate(self, &tls::client(&h.fp), &h.addrs)
-                .await
-                .unwrap_or_else(|_| h.addrs.first().cloned().unwrap_or_default())
+            net::locate(self, &tls::client(&h.fp), &h.addrs).await
         };
-        self.adopt(h, token, addr).await
+        // It keeps trying by itself, also while the host runs an older version: that is only said, since nothing but an
+        // update helps, and the sign-in isn't sent there.
+        let old = found.as_ref().err().map(|e| e.to_string()).filter(|e| e == net::OLD_HOST);
+        let addr = found.unwrap_or_else(|_| h.addrs.first().cloned().unwrap_or_default());
+        self.adopt(h, token, addr).await?;
+        old.map_or(Ok(()), |e| Err(anyhow!(e)))
     }
     async fn enter(
         self: &Arc<Self>,
@@ -306,9 +328,12 @@ impl Engine {
         own: bool,
         method: &str,
         name: String,
-        body: Value,
+        mut body: Value,
     ) -> Result<()> {
-        let http = tls::client(&fp);
+        let http = tls::client_as(&fp, own.then_some(&self.here));
+        // The person sees it in the list of their sessions. It says no more than this.
+        let system = if cfg!(windows) { "Windows" } else { "Linux" };
+        body["device"] = json!(format!("Afterlight {} on {system}", env!("CARGO_PKG_VERSION")));
         let addr = net::locate(self, &http, &addrs).await?;
         let s = net::post(&http, &addr, None, method, &body).await?;
         let token = s["token"].as_str().unwrap_or_default().to_string();
@@ -331,14 +356,17 @@ impl Engine {
         tokio::spawn(async move {
             if let Ok(l) = self.link()
                 && let Ok(v) = l.call("server.info", json!({})).await
-                && let Ok(a) = serde_json::from_value(v["addrs"].clone())
             {
-                l.hear_addrs(&self, a);
+                l.hear_key(&self, v["ticket_key"].as_str().unwrap_or(""));
+                if let Err(e) = l.renew(&self).await {
+                    tracing::info!("exchanging the sign-in: {e}");
+                }
+                l.hear_addrs(&self, serde_json::from_value(v["addrs"].clone()).unwrap_or_default());
             }
             // The room may have moved on while we were away.
             let room = self.play.s.lock().room.clone();
             if let Some(r) = room {
-                let _ = self.watch_open(&r).await;
+                let _ = self.watch_again(&r).await;
             }
             for t in self.transfers.map.lock().values() {
                 if t.status() == transfer::Status::Waiting {
@@ -385,12 +413,18 @@ impl Engine {
                 let room = v["room"].as_str().unwrap_or("").to_string();
                 if self.play.s.lock().room.as_deref() == Some(&room) {
                     let e = self.clone();
-                    tokio::spawn(async move { e.watch_open(&room).await });
+                    tokio::spawn(async move { e.watch_again(&room).await });
                 }
             }
             Some("addrs") => {
                 if let (Ok(l), Ok(a)) = (self.link(), serde_json::from_value(v["addrs"].clone())) {
                     l.hear_addrs(self, a);
+                }
+                return;
+            }
+            Some("cut") => {
+                if let (Ok(l), Some(u), Some(at)) = (self.link(), v["user"].as_str(), v["at"].as_i64()) {
+                    self.cut(&l.fp(), u, at);
                 }
                 return;
             }
@@ -418,21 +452,45 @@ impl Engine {
     }
 
     // ── Hosting ────────────────────────────────────────────────────────────────
+    /// The host's server, reachable from this PC alone. `doors` opens it to networks.
+    pub(crate) async fn serve_here(&self, at: std::net::SocketAddr) -> Result<afterlight_server::Running> {
+        // The key that locks secrets in the database is kept where sign-ins are, away from the database.
+        let k = match self.store.secret("seal").and_then(|k| B64.decode(k).ok()).and_then(|k| k.try_into().ok()) {
+            Some(k) => k,
+            None => {
+                let k = afterlight_server::auth::signing_key().to_bytes();
+                self.store.set_secret("seal", Some(&B64.encode(k))).context("Couldn't save a key securely.")?;
+                k
+            }
+        };
+        let o = afterlight_server::Options { here: self.here.clone(), seal: Some(k) };
+        afterlight_server::start_with(Some(&self.dirs.data.join("server")), at, o).await
+    }
+    /// Starting again is the person's own wish, which ends an emergency stop.
+    fn resume(&self) -> Result<()> {
+        let mut s = self.store.settings();
+        if std::mem::take(&mut s.halted) {
+            self.store.save_settings(&s)?;
+        }
+        Ok(())
+    }
     async fn host_start(self: &Arc<Self>) -> Result<()> {
         let mut g = self.host.lock().await;
         if g.is_some() {
             return Ok(());
         }
         let port = self.store.settings().host_port;
-        let r = afterlight_server::start(Some(&self.dirs.data.join("server")), ([0, 0, 0, 0], port).into())
+        let r = self
+            .serve_here(([127, 0, 0, 1], port).into())
             .await
             .with_context(|| format!("Port {port} is already in use. Choose another in Settings, under Hosting."))?;
         if let Some(t) = self.store.secret("tmdb") {
             r.app.catalog.set_token(Some(t));
         }
-        r.set_addrs(self.advertised(r.addr.port()));
         *self.host_view.lock() = Some(json!({"fp": r.fingerprint, "port": r.addr.port(), "setup": r.setup_code}));
         *g = Some(r);
+        drop(g);
+        self.doors().await;
         self.emit(json!({"t":"host"}));
         Ok(())
     }
@@ -476,47 +534,26 @@ impl Engine {
             Some(r) => (true, r.connected().len()),
             None => (false, 0),
         };
-        let ips = local_ips();
-        let addrs: Vec<Value> = ips.iter().map(|i| json!({"addr": sock(*i, s.host_port), "kind": paths::kind_of(&sock(*i, s.host_port)), "used": s.public_hosting || !s.public_addr.is_empty() || address_kind(*i) != "public"})).collect();
-        let reach = if !s.public_addr.is_empty() {
-            "forwarded"
-        } else if s.public_hosting && ips.iter().any(|i| address_kind(*i) == "public") {
+        let nets = self.networks().await;
+        // What is open, not what was allowed: when an address is taken, a door stays shut.
+        let really = self.open.lock().clone();
+        let up = |n: &doors::Network| running && really.contains(&n.ip);
+        let addrs: Vec<Value> = nets
+            .iter()
+            .map(|n| (sock(n.ip, s.host_port), up(n)))
+            .map(|(a, used)| json!({"kind": paths::kind_of(&a), "addr": a, "used": used}))
+            .collect();
+        let open = |k: &str| nets.iter().any(|n| up(n) && n.kind == k);
+        let reach = if s.public_hosting && nets.iter().any(&up) {
             "public"
-        } else if ips.iter().any(|i| address_kind(*i) == "virtual") {
+        } else if open("tailscale") {
             "virtual"
-        } else {
+        } else if open("private") {
             "lan"
+        } else {
+            "none"
         };
-        json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "reach": reach, "tailscale": self.tailscale().await, "public_hosting": s.public_hosting, "up_limit": s.up_limit_kbps, "uploads": self.uploads_view(), "encoders": self.encoders_view(), "max_encoders": s.max_encoders, "usage": self.usage.now(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.0)})
-    }
-    /// Runs only when the user presses the button: asks the router to forward the two ports.
-    async fn open_ports(&self) -> Result<Value> {
-        use igd_next::{PortMappingProtocol::TCP, aio::tokio::search_gateway};
-        let s = self.store.settings();
-        let gw = search_gateway(Default::default()).await.map_err(|_| anyhow!("Your router didn't answer. Turn on UPnP in the router, forward the ports yourself, or use a private network such as Tailscale."))?;
-        let ip = local_ips()
-            .into_iter()
-            .find(|i| i.is_ipv4() && address_kind(*i) == "lan")
-            .ok_or_else(|| anyhow!("This computer has no local network address."))?;
-        let peer = self.peer.lock().as_ref().map_or(s.peer_port, |p| p.0);
-        for p in [s.host_port, peer] {
-            gw.add_port(TCP, p, std::net::SocketAddr::new(ip, p), 0, "Afterlight Cinema")
-                .await
-                .map_err(|e| anyhow!("The router refused to forward port {p}: {e}"))?;
-        }
-        let ext = gw
-            .get_external_ip()
-            .await
-            .map_err(|e| anyhow!("The router forwarded the ports but didn't report its address: {e}"))?;
-        if address_kind(ext) != "public" {
-            bail!(
-                "The ports are open on your router, but your provider shares one public address between customers (CGNAT), so friends still can't reach you directly. Use a private network such as Tailscale."
-            );
-        }
-        let mut s = self.store.settings();
-        s.public_addr = ext.to_string();
-        self.store.save_settings(&s)?;
-        Ok(json!({"addr": ext}))
+        json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "networks": nets, "halted": s.halted, "tailscale_hosting": s.tailscale_hosting, "reach": reach, "tailscale": self.tailscale().await, "public_hosting": s.public_hosting, "up_limit": s.up_limit_kbps, "uploads": self.uploads_view(), "encoders": self.encoders_view(), "max_encoders": s.max_encoders, "usage": self.usage.now(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.at.port())})
     }
 
     // ── Sharing ────────────────────────────────────────────────────────────────
@@ -560,14 +597,13 @@ impl Engine {
         }
         let mut files = vec![];
         for p in &paths {
+            self.may_share(p)?;
             let mut v = vec![];
             walk(p, 0, &mut v);
-            // Subtitle files inside a folder belong to their videos and are picked up automatically.
+            // A folder stands for the films, music and pictures in it. Whatever else lies there is shared only when it
+            // is chosen itself. Subtitle files belong to their videos and are picked up automatically.
             if p.is_dir() {
-                v.retain(|f| {
-                    !["srt", "ass", "ssa", "vtt", "sub", "idx", "nfo", "txt"]
-                        .contains(&f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default().as_str())
-                });
+                v.retain(|f| media::is_media(f));
             }
             files.extend(v);
         }
@@ -578,6 +614,28 @@ impl Engine {
             self.share_one(room.clone(), f.clone());
         }
         Ok(json!({"count": files.len()}))
+    }
+    /// Afterlight's own folder holds sign-ins and messages. Devices, and streams hidden behind a file's name, aren't files.
+    fn may_share(&self, p: &Path) -> Result<()> {
+        let real = p.canonicalize().context("That file has been moved or deleted.")?;
+        let own = |d: &Path| d.canonicalize().is_ok_and(|d| real.starts_with(&d) || d.starts_with(&real));
+        if own(&self.dirs.data) {
+            bail!("Afterlight's own folder can't be shared. It holds your sign-ins and messages.");
+        }
+        let t = p.to_string_lossy();
+        let tail = t.strip_prefix("\\\\?\\").unwrap_or(&t);
+        let odd = tail.starts_with("\\\\.\\")
+            || tail.to_lowercase().starts_with("globalroot")
+            || tail.chars().skip(2).any(|c| c == ':');
+        if !p.is_absolute() || (cfg!(windows) && odd) {
+            bail!("That isn't a file or folder that can be shared.");
+        }
+        Ok(())
+    }
+    /// Whether the interface may have Explorer show this: something Afterlight keeps or shares, or its own folders.
+    pub fn may_show(&self, p: &Path) -> bool {
+        let dirs = [self.download_dir(), self.dirs.pictures.clone(), self.dirs.data.clone()];
+        dirs.iter().any(|d| p == d) || self.store.files().iter().any(|f| f.path == p)
     }
     fn share_one(self: &Arc<Self>, room: String, path: PathBuf) {
         let id = afterlight_server::auth::random_id();
@@ -648,11 +706,13 @@ impl Engine {
         };
         // Registered before it is announced, so the first request already finds it.
         self.store.add_file(&hash, &link.fp(), path, "shared", true)?;
+        self.doors().await;
         self.store.put_kv(&format!("man:{hash}"), &B64.encode(&man))?;
         let size = std::fs::metadata(path)?.len();
         let r = link.call("media.add", json!({"room": room, "hash": hash, "size": size, "name": name, "kind": kind, "title": p.title, "season": p.season, "episode": p.episode, "year": p.year, "info": info, "thumb": thumb.map(|t| B64.encode(t)), "manifest": B64.encode(&man)})).await;
         if r.is_err() {
             let _ = self.store.stop_serving(&hash, &link.fp());
+            self.doors_soon();
         }
         let mid = r?["id"].as_str().unwrap_or("").to_string();
         if self.store.settings().auto_subtitles
@@ -700,6 +760,10 @@ impl Engine {
                     self.adopt(h, t.into(), addr).await?;
                     return ok();
                 }
+                // The Security page and the setup recommend it to whoever hosts, until it is on.
+                if matches!(a.method.as_str(), "two.confirm" | "two.off") {
+                    self.emit(json!({"t":"host"}));
+                }
                 Ok(r)
             }
             "ws" => {
@@ -724,6 +788,7 @@ impl Engine {
                     password: String,
                 }
                 let a: A = arg(v)?;
+                self.resume()?;
                 self.host_start().await?;
                 let hv = self.host_view.lock().clone().unwrap();
                 let (fp, addrs) = (hv["fp"].as_str().unwrap().to_string(), vec![format!("127.0.0.1:{}", hv["port"])]);
@@ -763,6 +828,8 @@ impl Engine {
                     #[serde(default)]
                     existing: bool,
                     room_password: Option<String>,
+                    #[serde(default)]
+                    second: String,
                 }
                 let a: A = arg(v)?;
                 let l = InviteLink::decode(&a.link);
@@ -773,21 +840,27 @@ impl Engine {
                 if let Some(l) = &l {
                     let known = self.store.hosts().iter().any(|h| h.fp == l.f) && self.store.secret(&l.f).is_some();
                     let on = self.link().is_ok_and(|c| c.fp() == l.f);
+                    self.resume()?;
                     if !on {
                         if known {
                             self.connect(&l.f).await?;
                         } else {
                             let (Some(u), Some(p)) = (a.username, a.password) else { return Ok(json!({"needs": "account"})) };
                             let d = a.display_name.filter(|d| !d.trim().is_empty()).unwrap_or_else(|| u.clone());
-                            self.enter(
-                                l.f.clone(),
-                                l.h.clone(),
-                                false,
-                                if a.existing { "login" } else { "register" },
-                                format!("Host at {}", l.h.first().cloned().unwrap_or_default()),
-                                json!({"username": u, "display_name": d, "password": p, "code": l.c}),
-                            )
-                            .await?;
+                            let r = self
+                                .enter(
+                                    l.f.clone(),
+                                    l.h.clone(),
+                                    false,
+                                    if a.existing { "login" } else { "register" },
+                                    format!("Host at {}", l.h.first().cloned().unwrap_or_default()),
+                                    json!({"username": u, "display_name": d, "password": p, "code": l.c, "second": a.second}),
+                                )
+                                .await;
+                            if let Some(v) = second(&r) {
+                                return Ok(v);
+                            }
+                            r?;
                         }
                     }
                 }
@@ -798,7 +871,7 @@ impl Engine {
                             "A short code only works after you've joined that host once. Paste the full invitation link instead."
                         )
                     })?
-                    .call("room.join", json!({"code": code, "password": a.room_password}))
+                    .call("room.join", json!({"code": code, "password": a.room_password, "knock": true}))
                     .await
             }
             "conn.login" => {
@@ -807,14 +880,21 @@ impl Engine {
                     fp: String,
                     username: String,
                     password: String,
+                    #[serde(default)]
+                    second: String,
                 }
                 let a: A = arg(v)?;
+                self.resume()?;
                 let h = self.store.hosts().into_iter().find(|h| h.fp == a.fp).ok_or_else(|| anyhow!("Unknown host."))?;
                 if h.own {
                     self.host_start().await?;
                 }
-                self.enter(h.fp, h.addrs, h.own, "login", h.name, json!({"username": a.username, "password": a.password}))
-                    .await?;
+                let body = json!({"username": a.username, "password": a.password, "second": a.second});
+                let r = self.enter(h.fp, h.addrs, h.own, "login", h.name, body).await;
+                if let Some(v) = second(&r) {
+                    return Ok(v);
+                }
+                r?;
                 ok()
             }
             "conn.switch" => {
@@ -823,6 +903,7 @@ impl Engine {
                     fp: String,
                 }
                 let a: A = arg(v)?;
+                self.resume()?;
                 self.connect(&a.fp).await?;
                 let h = self.link()?.host.lock().clone();
                 self.store.save_host(&h)?;
@@ -830,12 +911,13 @@ impl Engine {
             }
             "conn.signout" => {
                 let l = self.link()?;
-                let _ = l.call("logout", json!({"token": l.token})).await;
+                let _ = l.call("logout", json!({"token": l.token()})).await;
                 self.watch_close();
                 self.store.set_secret(&l.fp(), None)?;
                 if let Some((_, t)) = self.link.lock().take() {
                     t.abort();
                 }
+                self.doors().await;
                 self.emit(json!({"t":"conn"}));
                 ok()
             }
@@ -853,7 +935,9 @@ impl Engine {
                 // Discord and some others only make web addresses clickable. The page opens the app; what follows # stays in the browser.
                 let web = option_env!("AFTERLIGHT_JOIN_PAGE").filter(|p| p.starts_with("https://") && p.ends_with("/join/"));
                 let web = web.map(|p| link.replacen("afterlight://join/", &format!("{p}#"), 1));
-                Ok(json!({"code": c, "link": link, "web": web, "expires": r["expires"]}))
+                // Nobody can use it while this PC is closed to every network.
+                let closed = self.link()?.host.lock().own && self.open.lock().is_empty();
+                Ok(json!({"code": c, "link": link, "web": web, "expires": r["expires"], "closed": closed}))
             }
 
             "host.status" => Ok(self.host_status().await),
@@ -867,16 +951,49 @@ impl Engine {
                 s.host_enabled = a.on;
                 self.store.save_settings(&s)?;
                 if a.on {
+                    self.resume()?;
                     self.host_start().await?;
                 } else if let Some(r) = self.host.lock().await.take() {
                     r.stop();
+                    r.gone().await;
                 }
                 self.emit(json!({"t":"host"}));
                 ok()
             }
             "net.now" => Ok(json!({"net": self.net_now(true).await, "tailscale": self.tailscale().await})),
             "net.test" => self.net_test().await,
-            "host.ports" => self.open_ports().await,
+            // One network opened or closed, by the name the person saw.
+            "net.open" => {
+                #[derive(Deserialize)]
+                struct A {
+                    key: String,
+                    on: bool,
+                }
+                let a: A = arg(v)?;
+                let there = self.networks().await.into_iter().any(|n| n.key == a.key);
+                let mut s = self.store.settings();
+                match a.key.as_str() {
+                    "tailscale" => s.tailscale_hosting = a.on,
+                    "internet" => s.public_hosting = a.on,
+                    _ if a.on && !there => bail!("This PC isn't on that network any more."),
+                    _ => {
+                        s.networks.retain(|k| *k != a.key);
+                        if a.on {
+                            s.networks.push(a.key);
+                        }
+                    }
+                }
+                self.store.save_settings(&s)?;
+                self.doors().await;
+                self.emit(json!({"t":"host"}));
+                self.emit(json!({"t":"settings"}));
+                ok()
+            }
+            "security.status" => Ok(self.security_view().await),
+            "security.stop" => {
+                self.emergency_stop().await?;
+                ok()
+            }
 
             "share.add" => {
                 #[derive(Deserialize)]
@@ -917,6 +1034,7 @@ impl Engine {
                 let a: A = arg(v)?;
                 let l = self.link()?;
                 self.store.stop_serving(&a.hash, &l.fp())?;
+                self.doors_soon();
                 l.call("source.set", json!({"hash": a.hash, "on": false})).await
             }
             "share.serve" => {
@@ -927,8 +1045,12 @@ impl Engine {
                 let a: A = arg(v)?;
                 let l = self.link()?;
                 let f = self.store.file(&a.hash).ok_or_else(|| anyhow!("Download this file first."))?;
+                // Offered in the room it came from, not wherever else the same file turns up.
+                let from = self.store.shelf().into_iter().find(|s| s.hash == a.hash && s.host == l.fp());
+                let media = from.and_then(|s| serde_json::from_str::<Media>(&s.media).ok()).map(|m| m.id);
                 self.store.add_file(&a.hash, &l.fp(), &f.path, &f.origin, true)?;
-                l.call("source.set", json!({"hash": a.hash, "on": true})).await
+                self.doors().await;
+                l.call("source.set", json!({"hash": a.hash, "on": true, "media": media})).await
             }
 
             "dl.start" => {
@@ -1214,7 +1336,7 @@ impl Engine {
                     "{}.{}.{}",
                     a.name,
                     b["lang"].as_str().unwrap_or(""),
-                    b["format"].as_str().unwrap_or("srt")
+                    subs::format_of(b["format"].as_str().unwrap_or(""))
                 )));
                 subgen::atomic_write(&p, body.as_bytes())?;
                 Ok(json!({"path": p}))
@@ -1275,9 +1397,7 @@ impl Engine {
                 }
                 self.store.save_settings(&s)?;
                 self.apply_limits();
-                if let Some(h) = &*self.host.lock().await {
-                    h.set_addrs(self.advertised(h.addr.port()));
-                }
+                self.doors().await;
                 self.emit(json!({"t":"settings"}));
                 ok()
             }

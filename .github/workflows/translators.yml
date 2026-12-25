@@ -12,10 +12,12 @@ jobs:
       fail-fast: false
       matrix: { model: [hy-mt2, gemma4, madlad-3b] }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-      - run: |
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # Ollama's own installer, on a machine that is thrown away, holds no secrets and makes nothing that is released.
+      - run: | # nosemgrep: yaml.github-actions.security.gha-curl-pipe-shell.gha-curl-pipe-shell
           for i in 1 2 3; do timeout 200 sudo apt-get -o Acquire::http::Timeout=20 update && timeout 300 sudo apt-get -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg libmpv2 && break; done
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet; curl -fsSL https://ollama.com/install.sh | sh; ollama --version; df -h / | tail -1; free -g
       - run: pip install --quiet uv # MADLAD-400 runs in the private engine that uv installs

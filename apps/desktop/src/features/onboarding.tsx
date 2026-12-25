@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ArrowLeft, ArrowRight, Languages } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { rpc } from "../lib/bridge";
+import type { Conn } from "../lib/types";
 import { act, qc, useApp, useConn } from "../lib/state";
 import { Button, Dialog, Field, Input, LangPick, cx } from "../components/ui";
 import { tr, tx } from "../lib/i18n";
@@ -17,18 +18,25 @@ function Account({ existing, submit, busy, button }: { existing?: boolean; submi
     <Field label={tr("Password")} hint={existing ? undefined : tr("At least 8 characters. It's stored only on the host's computer, as a one-way hash.")}><Input required type="password" minLength={8} value={password} onChange={(e) => setP(e.target.value)} dir="ltr" /></Field>
     <Button type="submit" tone="solid" size="lg" className="w-full" disabled={busy}>{busy ? tr("One moment") : button}</Button></form>;
 }
+/** The second step of a sign-in, for accounts that have it on. */
+function Second({ busy, submit }: { busy: boolean; submit: (code: string) => void }) {
+  const [code, set] = useState("");
+  return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); submit(code); }}><Field label={tr("Code from your authenticator app")} hint={tr("If your phone is lost, enter one of your recovery codes.")}><Input autoFocus dir="ltr" autoComplete="one-time-code" value={code} onChange={(e) => set(e.target.value)} /></Field><Button type="submit" tone="solid" size="lg" className="w-full" disabled={busy || code.trim().length < 6}>{busy ? tr("One moment") : tr("Sign in")}</Button></form>;
+}
 /** Handles links for new hosts, known hosts and rooms with a password, in one place. */
 export function JoinFlow({ onDone, given }: { onDone: () => void; given?: Clicked }) {
-  const [link, setLink] = useState(given?.link ?? ""), [step, setStep] = useState<"link" | "account" | "password">("link"), [existing, setEx] = useState(false), [pw, setPw] = useState(""), [busy, setBusy] = useState(false);
+  const [link, setLink] = useState(given?.link ?? ""), [step, setStep] = useState<"link" | "account" | "password" | "second" | "waiting">("link"), [existing, setEx] = useState(false), [pw, setPw] = useState(""), [busy, setBusy] = useState(false);
   const [acc, setAcc] = useState<object>({}), { data: conn } = useConn(), moving = conn?.current?.name;
   const go = async (extra: object = {}) => {
     setBusy(true); setAcc(extra);
     try {
-      const r = await rpc<{ needs?: string; id?: string }>("conn.join", { link, existing, room_password: pw || null, ...extra });
-      if (r.needs === "account") setStep("account"); else { await qc.invalidateQueries(); onDone(); if (r.id) useApp.getState().go({ p: "room", id: r.id }); }
+      const r = await rpc<{ needs?: string; id?: string; waiting?: boolean }>("conn.join", { link, existing, room_password: pw || null, ...extra });
+      if (r.needs) setStep(r.needs === "second" ? "second" : "account"); else if (r.waiting) { await qc.invalidateQueries(); setStep("waiting"); } else { await qc.invalidateQueries(); onDone(); if (r.id) useApp.getState().go({ p: "room", id: r.id, host: qc.getQueryData<Conn>(["conn"])?.current?.fp }); }
     } catch (e) { const m = (e as Error).message; if (String((e as Error).cause).includes("needs a password")) setStep("password"); else useApp.getState().toast(m, true); } finally { setBusy(false); }
   };
   if (step === "account") return <><p className="mb-5 text-sm text-soft">{existing ? tr("Sign in with the account you already have on this host.") : tr("This is your first time on this host, so create an account there.")}</p><Account key={String(existing)} existing={existing} busy={busy} button={existing ? tr("Sign in and join") : tr("Create account and join")} submit={(v) => void go(v)} /><button className="mt-4 text-sm text-soft hover:text-ink" onClick={() => setEx(!existing)}>{existing ? tr("I need a new account") : tr("I already have an account here")}</button></>;
+  if (step === "second") return <Second busy={busy} submit={(second) => void go({ ...acc, second })} />;
+  if (step === "waiting") return <div className="space-y-4 text-sm" role="status"><p className="text-base">{tr("You're at the door.")}</p><p className="text-soft">{tr("Someone who runs the room has to let you in. It opens here by itself, so you can close this.")}</p><Button tone="solid" onClick={onDone}>{tr("Close")}</Button></div>;
   if (step === "password") return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void go(acc); }}><Field label={tr("Room password")}><Input autoFocus type="password" value={pw} onChange={(e) => setPw(e.target.value)} dir="ltr" /></Field><Button type="submit" tone="solid" size="lg" className="w-full" disabled={busy || !pw}>{tr("Join room")}</Button></form>;
   if (given) return <div className="space-y-4 text-sm"><p className="text-base">{given.own ? tr("This invitation is for a room on your own PC.") : given.host ? <>{tx("Join a room in {host}?", { host: <b dir="auto" className="font-medium">{given.host}</b> })}</> : tr("Join a room on a host you haven't met before?")}</p>
     {!given.host && <p className="text-soft">{tx("Only continue if you know who sent it. Joining connects your PC to theirs at {address}, and they'll see your address, as in any direct connection.", { address: <bdi dir="ltr" className="num text-ink">{given.at}</bdi> })}</p>}{!given.here && moving && <p className="text-soft">{tr("You'll leave {name}. You can switch back at any time.", { name: moving })}</p>}
@@ -50,7 +58,8 @@ export function JoinDialog({ open, onClose }: { open: boolean; onClose: () => vo
 export function Onboarding() {
   const [mode, setMode] = useState<"" | "host" | "join" | "back">(""), [busy, setBusy] = useState(false);
   const { data } = useConn();
-  const [fp, setFp] = useState("");
+  const [fp, setFp] = useState(""), [back, setBack] = useState<object | null>(null);
+  const login = async (v: object) => { setBusy(true); const r = await act(() => rpc<{ needs?: string }>("conn.login", { fp, ...v })); if (r?.needs) setBack(v); setBusy(false); };
   const hosts = data?.hosts ?? [];
   const choice = (id: "host" | "join", t: string, n: string) => <button key={id} onClick={() => setMode(id)} className="group flex w-full items-center gap-5 border-t border-line py-5 text-start last:border-b"><span className="flex-1"><span className="block text-lg font-medium">{t}</span><span className="mt-1 block max-w-[46ch] text-sm text-soft">{n}</span></span><ArrowRight size={20} className="text-faint transition-transform duration-150 group-hover:translate-x-1 rtl:group-hover:-translate-x-1 group-hover:text-glow" /></button>;
   return <div className="lit grid h-full place-items-center overflow-y-auto bg-ground p-8"><div className="z-10 w-full max-w-[460px]">
@@ -59,9 +68,9 @@ export function Onboarding() {
       {choice("host", tr("Host from this PC"), tr("Your computer keeps the rooms, for free. Friends can join while Afterlight is open here."))}{choice("join", tr("Join a friend"), tr("Paste the invitation link they sent you."))}
       {hosts.length > 0 && <button className="mt-6 text-sm text-soft hover:text-ink" onClick={() => { setFp(hosts[0]!.fp); setMode("back"); }}>{tr("Sign back in to a host")}</button>}
       <div className="mt-9 flex items-center gap-3 text-sm text-faint"><Languages size={16} aria-hidden /><LangPick /></div></div>}
-    {mode !== "" && <div className="pop"><button onClick={() => setMode("")} className="mb-5 inline-flex items-center gap-1.5 text-sm text-soft hover:text-ink"><ArrowLeft size={15} />{tr("Back")}</button>
-      {mode === "host" && <><h1 className="mb-5 text-2xl font-semibold tracking-tight">{tr("Set up your account")}</h1><Account busy={busy} button={tr("Start hosting")} submit={async (v) => { setBusy(true); await act(() => rpc("conn.host", v)); setBusy(false); }} /><p className="mt-4 text-xs text-faint">{tr("Windows may ask whether to allow Afterlight on your network. Allow it on private networks so friends can connect.")}</p></>}
+    {mode !== "" && <div className="pop"><button onClick={() => { setMode(""); setBack(null); }} className="mb-5 inline-flex items-center gap-1.5 text-sm text-soft hover:text-ink"><ArrowLeft size={15} />{tr("Back")}</button>
+      {mode === "host" && <><h1 className="mb-5 text-2xl font-semibold tracking-tight">{tr("Set up your account")}</h1><Account busy={busy} button={tr("Start hosting")} submit={async (v) => { setBusy(true); await act(() => rpc("conn.host", v)); setBusy(false); }} /><p className="mt-4 text-xs text-faint">{tr("Your PC stays closed to others until you choose who can reach it, in the next step.")}</p></>}
       {mode === "join" && <><h1 className="mb-5 text-2xl font-semibold tracking-tight">{tr("Join a friend")}</h1><JoinFlow onDone={() => {}} /></>}
-      {mode === "back" && <><h1 className="mb-5 text-2xl font-semibold tracking-tight">{tr("Welcome back")}</h1><div className="mb-5 space-y-1">{hosts.map((h) => <button key={h.fp} onClick={() => setFp(h.fp)} className={cx("flex w-full justify-between rounded-md px-3 py-2.5 text-sm", fp === h.fp ? "bg-white/12" : "text-soft hover:bg-white/6")}><span dir="auto">{h.name}</span><span className="text-faint">{h.username}</span></button>)}</div><Account key={fp} existing busy={busy} button={tr("Sign in")} submit={async (v) => { setBusy(true); await act(() => rpc("conn.login", { fp, ...v })); setBusy(false); }} /></>}
+      {mode === "back" && <><h1 className="mb-5 text-2xl font-semibold tracking-tight">{tr("Welcome back")}</h1><div className="mb-5 space-y-1">{hosts.map((h) => <button key={h.fp} onClick={() => setFp(h.fp)} className={cx("flex w-full justify-between rounded-md px-3 py-2.5 text-sm", fp === h.fp ? "bg-white/12" : "text-soft hover:bg-white/6")}><span dir="auto">{h.name}</span><span className="text-faint">{h.username}</span></button>)}</div>{back ? <Second busy={busy} submit={(second) => void login({ ...back, second })} /> : <Account key={fp} existing busy={busy} button={tr("Sign in")} submit={(v) => void login(v)} />}</>}
     </div>}</div></div>;
 }

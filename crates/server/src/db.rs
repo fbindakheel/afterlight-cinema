@@ -116,6 +116,61 @@ INSERT INTO plays SELECT 'own-'||h.user||'-'||h.media,h.room,r.name,h.media,t.ti
   FROM history h JOIN rooms r ON r.id=h.room JOIN media m ON m.id=h.media LEFT JOIN media_titles t ON t.media=h.media WHERE h.seconds-h.together>=1;
 INSERT INTO seats SELECT 'own-'||user||'-'||media,user,seconds-together,0,position,completed AND together<1,first,last,0 FROM history WHERE seconds-together>=1;
 "#,
+    r#"
+-- 0.6: who offers a file, and how it sounds, belong to one room's entry. Knowing a file's fingerprint opens nothing elsewhere.
+CREATE TABLE holders(media TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(media,user));
+INSERT INTO holders SELECT m.id,s.user FROM sources s JOIN media m ON m.hash=s.hash JOIN members b ON b.room=m.room AND b.user=s.user;
+CREATE TABLE media_prints(media TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, data BLOB NOT NULL, at INTEGER NOT NULL);
+INSERT INTO media_prints SELECT m.id,p.data,p.at FROM prints p JOIN media m ON m.hash=p.hash;
+DROP TABLE sources;
+DROP TABLE prints;
+"#,
+    r#"
+-- 0.6: sign-ins people can see and end, blocking, two-step sign-in, and a short history of what matters for safety.
+ALTER TABLE sessions ADD COLUMN id TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN device TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN addr TEXT NOT NULL DEFAULT '';
+-- Opened by the app on the host's own PC, and good only there.
+ALTER TABLE sessions ADD COLUMN here INTEGER NOT NULL DEFAULT 0;
+UPDATE sessions SET id=lower(hex(randomblob(9))), created=expires-5184000000, seen=unixepoch()*1000;
+ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN totp BLOB;
+ALTER TABLE users ADD COLUMN totp_new BLOB;
+ALTER TABLE users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE recovery(user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, hash BLOB NOT NULL, PRIMARY KEY(user,hash));
+CREATE TABLE security(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, user TEXT, addr TEXT NOT NULL, detail TEXT NOT NULL);
+"#,
+    r#"
+-- 0.6: someone who runs a room lets new people in. That holds for the rooms there are already; whoever is in them stays.
+ALTER TABLE rooms ADD COLUMN ask INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE knocks(room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  state TEXT NOT NULL CHECK(state IN ('asked','denied')), at INTEGER NOT NULL, PRIMARY KEY(room,user));
+CREATE TABLE bans(room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  by_user TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(room,user));
+-- Accounts made with an invitation that hasn't been used to join yet, so one for a single person makes a single account.
+CREATE TABLE arrivals(user TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, code TEXT NOT NULL);
+-- Invitations that never ended get an end.
+UPDATE invites SET expires=unixepoch()*1000+2592000000 WHERE expires IS NULL;
+"#,
+    r#"
+-- 0.6: tokens are exchanged now and then, and a sign-in lasts a month at most.
+ALTER TABLE sessions ADD COLUMN next BLOB;
+ALTER TABLE sessions ADD COLUMN prev BLOB;
+ALTER TABLE sessions ADD COLUMN turned INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX session_next ON sessions(next);
+CREATE INDEX session_prev ON sessions(prev);
+CREATE UNIQUE INDEX session_id ON sessions(id);
+UPDATE sessions SET expires=min(expires,unixepoch()*1000+2592000000);
+"#,
+    r#"
+-- 0.6: every token that was ever exchanged, so a stolen one gives itself away however often it was exchanged since.
+CREATE TABLE spent(hash BLOB PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE) WITHOUT ROWID;
+CREATE INDEX spent_session ON spent(session);
+-- What each person's messages take up can be added up without reading them.
+CREATE INDEX messages_size ON messages(author, length(cast(image AS BLOB)), length(cast(text AS BLOB)));
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {

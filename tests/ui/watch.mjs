@@ -24,7 +24,7 @@ try {
   await Promise.all([person("layla", 7011), person("omar", 7012), person("sara", 7013), person("ali", 7014)]);
   const a = a0 = await page(7011), b = await page(7012), c = await page(7013), d = await page(7014), all = [a, b, c, d];
   await a.getByText("Host from this PC").click(); await a.getByLabel("Your name").fill("Layla"); await a.getByLabel("Username").fill("layla"); await a.getByLabel("Password").fill("moonlight-88"); await a.getByRole("button", { name: "Start hosting" }).click(); await a.getByRole("button", { name: "Done" }).click();
-  const room = (await rpc(7011, "api", { method: "room.create", params: { name: "Thursday Screening" } })).id;
+  const room = (await rpc(7011, "api", { method: "room.create", params: { ask: false, name: "Thursday Screening" } })).id;
   const { link } = await rpc(7011, "invite.link", { room, hours: 24 });
   for (const [p, name, user] of [[b, "Omar", "omar"], [c, "سارة", "sara"], [d, "Ali", "ali"]]) { await p.getByText("Join a friend").click(); await p.getByLabel("Invitation link or room code").fill(link); await p.getByRole("button", { name: "Continue" }).click(); await p.getByLabel("Your name").fill(name); await p.getByLabel("Username").fill(user); await p.getByLabel("Password").fill("starlight-99"); await p.getByRole("button", { name: "Create account and join" }).click(); await p.getByRole("button", { name: "Done" }).click(); await p.getByText("Drop a movie or a whole season here").waitFor({ timeout: 20000 }); }
   await a.getByRole("button", { name: /My Rooms/ }).click(); await a.locator("main").getByText("Thursday Screening").first().click();

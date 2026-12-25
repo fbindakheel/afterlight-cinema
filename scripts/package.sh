@@ -17,4 +17,5 @@ get() { curl -fsSL --retry 3 "https://github.com/$1/archive/$2.tar.gz" -o "$S/${
 get FFmpeg/FFmpeg "$A"; [ "$A" = "$C" ] || get FFmpeg/FFmpeg "$C"; get mpv-player/mpv "$B"
 cp "apps/desktop/src-tauri/lib/licenses/FFmpeg and libmpv.txt" services/licenses/*.txt "$S/"; (cd "$S" && 7z a -tzip -mx=1 "../../release/FFmpeg-and-libmpv-source.zip" . >/dev/null)
 grep -q "download/v$V/$N-setup.exe" README.md && grep -q "download/v$V/$N-portable.zip" README.md && grep -q "download/v$V/$N.msi" README.md || { echo "README.md still links to another version" >&2; exit 1; }
-(cd release && sha256sum -- *.exe *.msi *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+python scripts/sbom.py "$V" "release/$N-contents.json"
+(cd release && sha256sum -- *.exe *.msi *.zip *.json > SHA256SUMS.txt && cat SHA256SUMS.txt)

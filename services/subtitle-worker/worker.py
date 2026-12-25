@@ -3,6 +3,7 @@
 Reads one JSON request from stdin, streams JSON lines to stdout, then exits. Exiting is what
 guarantees GPU memory is released, and a crash here can't take the app down.
 """
+import hashlib
 import json
 import os
 import sys
@@ -273,7 +274,9 @@ def vad(r):
 def download(r):
     import threading
     from huggingface_hub import HfApi, snapshot_download
-    total = sum(f.size or 0 for f in HfApi().model_info(r["repo"], files_metadata=True).siblings) or 1
+    # One exact version. A repository that is changed later changes nothing here.
+    files = HfApi().model_info(r["repo"], revision=r["revision"], files_metadata=True).siblings
+    total = sum(f.size or 0 for f in files) or 1
     stop = threading.Event()
 
     def watch():
@@ -289,13 +292,18 @@ def download(r):
             emit("progress", p=min(0.99, n / total))
     threading.Thread(target=watch, daemon=True).start()
     try:
-        snapshot_download(r["repo"], local_dir=r["dir"])
+        snapshot_download(r["repo"], revision=r["revision"], local_dir=r["dir"])
     finally:
         stop.set()
-    # Verify sizes ourselves; the finished marker is only written once every file is right.
-    for f in HfApi().model_info(r["repo"], files_metadata=True).siblings:
-        if f.size is not None and os.path.getsize(os.path.join(r["dir"], f.rfilename)) != f.size:
+    # Verify the files ourselves; the finished marker is only written once every one is right.
+    for f in files:
+        path = os.path.join(r["dir"], f.rfilename)
+        if f.size is not None and os.path.getsize(path) != f.size:
             raise RuntimeError(f"{f.rfilename} is incomplete. Try again.")
+        if f.lfs:
+            with open(path, "rb") as x:
+                if hashlib.file_digest(x, "sha256").hexdigest() != f.lfs.sha256:
+                    raise RuntimeError(f"{f.rfilename} arrived damaged. Try again.")
     with open(os.path.join(r["dir"], ".complete"), "w") as f:
         f.write(str(total))
 

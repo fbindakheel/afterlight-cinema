@@ -117,7 +117,7 @@ async fn found_seen_and_added_only_by_hand() {
     assert_eq!(say.lock().1, n, "it is left alone for a while");
 
     // Someone outside the room learns nothing about its films, not even with a key.
-    let other = api(&a, "room.create", json!({"name": "Other"})).await["id"].as_str().unwrap().to_string();
+    let other = api(&a, "room.create", json!({"name": "Other", "ask": false})).await["id"].as_str().unwrap().to_string();
     let link = go(&a, "invite.link", json!({"room": other})).await["link"].as_str().unwrap().to_string();
     join(&b, &link, "omar").await;
     say.lock().0 = 200;

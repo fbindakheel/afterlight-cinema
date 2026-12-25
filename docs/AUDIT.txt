@@ -1,12 +1,3 @@
-Crate:     rustls-pemfile
-Version:   2.2.0
-Warning:   unmaintained
-Title:     rustls-pemfile is unmaintained
-Date:      2025-11-28
-ID:        RUSTSEC-2025-0134
-URL:       https://rustsec.org/advisories/RUSTSEC-2025-0134
-Solution:  No fixed upgrade is available!
-
 Crate:     zbus_names
 Version:   4.3.5
 Warning:   unmaintained
@@ -34,4 +25,3 @@ ID:        RUSTSEC-2026-0372
 URL:       https://rustsec.org/advisories/RUSTSEC-2026-0372
 Solution:  No fixed upgrade is available!
 
-warning: 4 allowed warnings found

@@ -12,7 +12,7 @@ const episode = (n, cold) => { const all = [music(100 + n, cold), music(7, 40), 
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] }); let a;
 try {
   const colds = [12, 45, 5], paths = colds.map((c, i) => episode(i + 1, c));
-  await boot("layla", 7071, 0); await boot("omar", 7072, 1); await rpc(7071, "conn.host", { username: "layla", display_name: "Layla", password: "moonlight-88" }); const room = (await api(7071, "room.create", { name: "Thursday" })).id, r = await api(7071, "room.get", { room });
+  await boot("layla", 7071, 0); await boot("omar", 7072, 1); await rpc(7071, "conn.host", { username: "layla", display_name: "Layla", password: "moonlight-88" }); const room = (await api(7071, "room.create", { ask: false, name: "Thursday" })).id, r = await api(7071, "room.get", { room });
   await rpc(7072, "conn.join", { link: (await rpc(7071, "invite.link", { room })).link, username: "omar", display_name: "Omar", password: "starlight-99" });
   await rpc(7071, "share.add", { room, paths });
   step("found without asking"); const list = await until("three openings", async () => { const l = await api(7072, "media.list", { room }); return l.length === 3 && l.every((m) => m.intro) && l; }, 60000); colds.forEach((c, i) => { const m = list.find((x) => x.episode === i + 1); assert.ok(Math.abs(m.intro[0] - c) < 1 && Math.abs(m.intro[1] - c - 40) < 1, JSON.stringify(m.intro)); assert.ok(Math.abs(m.credits - 300) < 1 && Math.abs(m.marks.credits_end - 330) < 1); });

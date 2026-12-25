@@ -12,16 +12,25 @@ pub use std::{
 pub use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub fn res() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services").canonicalize().unwrap()
 }
 pub async fn person(root: &Path, name: &str) -> Arc<Engine> {
     let d = root.join(name);
     std::fs::create_dir_all(d.join("data")).unwrap();
     // Every engine shares this machine, so each needs its own ports.
-    let port = |s| std::net::TcpListener::bind(("127.0.0.1", s)).unwrap().local_addr().unwrap().port();
+    // Below those the system hands out by itself, which something else could take a moment later.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let port = || {
+        loop {
+            let p = 15_000 + ((std::process::id() * 20 + NEXT.fetch_add(1, SeqCst)) % 15_000) as u16;
+            if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+                return p;
+            }
+        }
+    };
     if !d.join("data/local.db").exists() {
         let s = afterlight_engine::store::Store::open(&d.join("data")).unwrap();
-        s.save_settings(&afterlight_engine::store::Settings { host_port: port(0), peer_port: port(0), ..Default::default() })
+        s.save_settings(&afterlight_engine::store::Settings { host_port: port(), peer_port: port(), ..Default::default() })
             .unwrap();
     }
     Engine::start(
@@ -52,6 +61,13 @@ pub async fn until<F: Future<Output = Option<T>>, T>(what: &str, secs: u64, mut 
         assert!(t.elapsed() < Duration::from_secs(secs), "timed out: {what}");
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
+}
+/// The FFmpeg that comes with the Windows app can't write H.264 by itself, and no test here is about the format.
+fn h264_or_like_it() -> &'static [&'static str] {
+    if cfg!(windows) {
+        return &["-c:v", "mpeg2video"];
+    }
+    &["-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "nal-hrd=cbr"]
 }
 /// 60 s test pattern with two audio languages and an English subtitle track. Fully synthetic.
 pub fn video(dir: &Path) -> PathBuf {
@@ -87,19 +103,9 @@ pub fn video(dir: &Path) -> PathBuf {
             "-i",
         ])
         .arg(&srt)
+        .args(["-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s"])
+        .args(h264_or_like_it())
         .args([
-            "-map",
-            "0:v",
-            "-map",
-            "1:a",
-            "-map",
-            "2:a",
-            "-map",
-            "3:s",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
             "-b:v",
             "3M",
             "-minrate",
@@ -108,8 +114,6 @@ pub fn video(dir: &Path) -> PathBuf {
             "3M",
             "-bufsize",
             "3M",
-            "-x264-params",
-            "nal-hrd=cbr",
             "-c:a",
             "aac",
             "-c:s",
@@ -131,7 +135,7 @@ pub fn video(dir: &Path) -> PathBuf {
 pub async fn host(e: &Arc<Engine>) -> String {
     go(e, "conn.host", json!({"username": "layla", "display_name": "Layla", "password": "a good password"})).await;
     until("host link", 10, || async { e.link().ok().filter(|l| l.up.load(SeqCst)) }).await;
-    api(e, "room.create", json!({"name": "Friday"})).await["id"].as_str().unwrap().into()
+    api(e, "room.create", json!({"name": "Friday", "ask": false})).await["id"].as_str().unwrap().into()
 }
 pub async fn join(e: &Arc<Engine>, link: &str, name: &str) {
     assert_eq!(go(e, "conn.join", json!({"link": link})).await["needs"], "account");
@@ -271,17 +275,8 @@ pub fn film(dir: &Path, name: &str, seed: u64, secs: usize, mbit: u32) -> PathBu
     let (wav, out) = (dir.join(format!("{name}.wav")), dir.join(name));
     tune(seed, secs, &wav);
     let (rate, src) = (format!("{mbit}M"), format!("testsrc2=s=640x360:r=24:d={secs}"));
-    ffmpeg(&[
-        "-f",
-        "lavfi",
-        "-i",
-        &src,
-        "-i",
-        wav.to_str().unwrap(),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
+    let from = ["-f", "lavfi", "-i", &src, "-i", wav.to_str().unwrap()];
+    let rest = [
         "-g",
         "48",
         "-b:v",
@@ -292,12 +287,11 @@ pub fn film(dir: &Path, name: &str, seed: u64, secs: usize, mbit: u32) -> PathBu
         &rate,
         "-bufsize",
         &rate,
-        "-x264-params",
-        "nal-hrd=cbr",
         "-c:a",
         "aac",
         out.to_str().unwrap(),
-    ]);
+    ];
+    ffmpeg(&[&from[..], h264_or_like_it(), &rest[..]].concat());
     out
 }
 pub async fn state(e: &Arc<Engine>) -> Value {
@@ -305,4 +299,21 @@ pub async fn state(e: &Arc<Engine>) -> Value {
 }
 pub async fn room_now(e: &Arc<Engine>, room: &str) -> Room {
     serde_json::from_value(api(e, "room.get", json!({"room": room})).await).unwrap()
+}
+
+/// Turns on two-step sign-in as a person would, with their phone's code. Returns the recovery codes.
+pub async fn two_steps(e: &Arc<Engine>) -> Value {
+    let key = api(e, "two.begin", json!({"password": "a good password"})).await["key"].as_str().unwrap().replace(' ', "");
+    let (mut secret, mut hold, mut bits) = (vec![], 0u32, 0);
+    for c in key.bytes() {
+        hold = hold << 5 | "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".bytes().position(|x| x == c).unwrap() as u32;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            secret.push((hold >> bits) as u8);
+            hold &= (1 << bits) - 1;
+        }
+    }
+    let code = afterlight_server::auth::totp_now(&secret, now_ms() / 1000);
+    api(e, "two.confirm", json!({"code": code})).await["codes"].clone()
 }

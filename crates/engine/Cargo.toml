@@ -8,7 +8,6 @@ afterlight-sync.workspace = true
 afterlight-server.workspace = true
 anyhow.workspace = true
 axum.workspace = true
-axum-server.workspace = true
 base64.workspace = true
 minisign-verify.workspace = true
 semver.workspace = true
@@ -17,7 +16,6 @@ blake3.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 if-addrs.workspace = true
-igd-next = { version = "0.16", features = ["aio_tokio"] }
 libloading.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
@@ -36,7 +34,7 @@ chardetng = "1.0.0"
 encoding_rs = "0.8.44"
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Performance", "Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Performance", "Win32_System_Threading", "Win32_System_JobObjects"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 [dev-dependencies]

@@ -100,7 +100,15 @@ async fn only_what_the_owner_signed_is_installed() {
     until("the film", 20, || async { e.play.s.lock().media.is_some().then_some(()) }).await;
     let no = e.dispatch("update.install", json!({"anyway": true})).await.unwrap_err().to_string();
     assert!(no.contains("film"), "{no}");
-    go(&e, "watch.close", json!({})).await;
+    // News about the room was still on its way: closed is closed.
+    go(&e, "watch.open", json!({"room": room})).await;
+    let again = e.watch_again(&room);
+    let shut = async {
+        tokio::task::yield_now().await;
+        go(&e, "watch.close", json!({})).await;
+    };
+    tokio::join!(biased; again, shut).0.unwrap();
+    assert!(e.play.s.lock().room.is_none(), "it opened again by itself");
     // A file changed after it was checked is noticed.
     let kept = d.path().join("a/cache/update").join(NEW);
     std::fs::write(&kept, b"something else").unwrap();

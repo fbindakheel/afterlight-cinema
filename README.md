@@ -14,9 +14,9 @@ Private watch parties for Windows: films in step, voice and chat, and Arabic and
 [![Downloads](https://img.shields.io/github/downloads/fbindakheel/afterlight-cinema/total?color=9a8cff)](https://github.com/fbindakheel/afterlight-cinema/releases)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
 
-### [⬇ Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta-setup.exe)
+### [⬇ Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.6.0-beta/Afterlight-Cinema-0.6.0-beta-setup.exe)
 
-[Portable version, no installation](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta-portable.zip) · [All releases and checksums](https://github.com/fbindakheel/afterlight-cinema/releases) · [Report a problem](https://github.com/fbindakheel/afterlight-cinema/issues/new/choose)
+[Portable version, no installation](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.6.0-beta/Afterlight-Cinema-0.6.0-beta-portable.zip) · [All releases and checksums](https://github.com/fbindakheel/afterlight-cinema/releases) · [Report a problem](https://github.com/fbindakheel/afterlight-cinema/issues/new/choose)
 
 </div>
 
@@ -51,20 +51,20 @@ Private watch parties for Windows: films in step, voice and chat, and Arabic and
 
 ## Install
 
-1. **[Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta-setup.exe)** and open it.
+1. **[Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.6.0-beta/Afterlight-Cinema-0.6.0-beta-setup.exe)** and open it.
 2. Windows shows *Windows protected your PC*. This appears because the app isn't signed: a signing certificate costs money every year. Choose **More info**, then **Run anyway**.
 3. Open **Afterlight Cinema** from the Start menu.
 
 It installs for you only, asks for no administrator rights, and brings everything it needs. You don't need a GitHub account.
 
-**Portable:** unzip [this file](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta-portable.zip) anywhere and open `afterlight-cinema.exe`. It uses the same settings folder as the installed app.
+**Portable:** unzip [this file](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.6.0-beta/Afterlight-Cinema-0.6.0-beta-portable.zip) anywhere and open `afterlight-cinema.exe`. It uses the same settings folder as the installed app.
 
-**MSI:** [this file](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta.msi) is for people who manage PCs, or prefer it. It also installs for you only, without an administrator, and takes the place of a copy from the normal installer, or the other way round. Your data stays.
+**MSI:** [this file](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.6.0-beta/Afterlight-Cinema-0.6.0-beta.msi) is for people who manage PCs, or prefer it. It also installs for you only, without an administrator, and takes the place of a copy from the normal installer, or the other way round. Your data stays.
 ```
-msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn                          silently, for you
-msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn DESKTOPSHORTCUT=0        without a desktop shortcut
-msiexec /f Afterlight-Cinema-0.5.0-beta.msi /qn                          repair it
-msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn ALLUSERS=1               for everyone, from an administrator's prompt
+msiexec /i Afterlight-Cinema-0.6.0-beta.msi /qn                          silently, for you
+msiexec /i Afterlight-Cinema-0.6.0-beta.msi /qn DESKTOPSHORTCUT=0        without a desktop shortcut
+msiexec /f Afterlight-Cinema-0.6.0-beta.msi /qn                          repair it
+msiexec /i Afterlight-Cinema-0.6.0-beta.msi /qn ALLUSERS=1               for everyone, from an administrator's prompt
 ```
 
 **Updating:** Afterlight tells you when there is a new version, and nothing is downloaded until you say so. *Settings*, *About*, *Updates* sets how often it looks. Until the owner has set up signed updates, it opens the download page instead; run the newer installer over the old one. Rooms, history, ratings and settings stay. The host should update first.
@@ -77,7 +77,7 @@ msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn ALLUSERS=1               for eve
 
 Download `SHA256SUMS.txt` from the same release, then run this in PowerShell and compare:
 ```powershell
-Get-FileHash .\Afterlight-Cinema-0.5.0-beta-setup.exe
+Get-FileHash .\Afterlight-Cinema-0.6.0-beta-setup.exe
 ```
 </details>
 
@@ -90,13 +90,13 @@ Get-FileHash .\Afterlight-Cinema-0.5.0-beta-setup.exe
 ## Your first watch party
 
 **If you're hosting**
-1. Choose **Host from this PC**, and allow Afterlight on *private networks* when Windows Firewall asks.
+1. Choose **Host from this PC**, pick who can reach it, and allow Afterlight on *private networks* when Windows Firewall asks.
 2. Create a room, press **Invite** and send the link to your friends.
 3. Drop a film, or a season's folder, into the room. Point at it and press play.
 
 **If you're joining**
 1. Click the invitation link, or choose **Join a friend** and paste it. In Discord, where such links can't be clicked, paste it.
-2. Pick a name and a password. That's all.
+2. Pick a name and a password. The host then lets you in.
 
 The host's PC has to stay on while you use the rooms. **In different homes** you also need Tailscale, a free private network. Afterlight shows the steps under *Settings*, *Hosting*, *Show me how*, and so does the [hosting guide](HOSTING_GUIDE.md).
 
@@ -172,6 +172,7 @@ The full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and measurements are in 
 | "Couldn't reach the host" | Is their Afterlight open? In different homes, follow the [hosting guide](HOSTING_GUIDE.md), then create a **new** invitation |
 | Sound but no picture | *Settings*, *Transfers and performance*, *Open video in its own window* |
 | Friends buffer | They can press the button beside the reactions in the player and choose *Download and watch*. *Settings*, *Hosting* shows how each friend is connected |
+| Friends can't reach the host after an update | *Settings*, *Security* on the host's PC: open the network they come from |
 | A friend can't connect at all | *Settings*, *Hosting*, *Test* on their side says what is missing |
 | Ratings shows only anime | The host hasn't added a TMDB key |
 | "Not sure it fits" on a subtitle file | It's probably for another version. Adjust it under *Timing*, or try another file |
@@ -186,7 +187,7 @@ The full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and measurements are in 
 **Still stuck, or have an idea?** [Open an issue](https://github.com/fbindakheel/afterlight-cinema/issues/new/choose). It needs a free GitHub account; otherwise tell the friend who invited you. Please leave out invitation links, passwords, addresses and film titles. For a security problem, follow [SECURITY.md](SECURITY.md) instead.
 
 ## Privacy
-Films, messages, ratings and history stay on the PCs of the people involved. The host can read what happens in their rooms: traffic is encrypted on the way, but not end to end. [docs/NETWORKING.md](docs/NETWORKING.md) lists every outside service the app contacts and when. Share only what you have the right to share.
+Films, messages, ratings and history stay on the PCs of the people involved. The host can read what happens in their rooms: traffic is encrypted on the way, but not end to end. [docs/NETWORKING.md](docs/NETWORKING.md) lists every outside service the app contacts and when. Share only what you have the right to share. How the app is protected, and what it can't protect against, is in [SECURITY.md](SECURITY.md).
 
 ## For developers
 Rust, Tauri 2, React and libmpv. [Contributing](CONTRIBUTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Decisions](docs/DECISIONS.md) · [Changelog](CHANGELOG.md)

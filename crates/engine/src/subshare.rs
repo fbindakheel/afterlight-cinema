@@ -2,14 +2,14 @@
 //!
 //! A file can stay on this PC ("only me") or go to everyone through the host. Either way its text is
 //! kept exactly as it was, and its timing is a separate, reversible list of changes.
-use crate::{Engine, media::command, subgen, subs, timing};
+use crate::tools;
+use crate::{Engine, subgen, subs, timing};
 use afterlight_protocol::*;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -30,7 +30,7 @@ const LOCAL: &str = "local:";
 
 impl Engine {
     fn local_path(&self, hash: &str) -> Result<PathBuf> {
-        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !is_hash(hash) {
             bail!("Unknown video.");
         }
         let d = self.dirs.data.join("my-subs");
@@ -59,7 +59,7 @@ impl Engine {
         if let Some(x) = id.strip_prefix(LOCAL) {
             let hash = x.split('/').next().unwrap_or("");
             let l = self.locals(hash).into_iter().find(|l| l.meta.id == id).ok_or_else(|| anyhow!("That track was removed."))?;
-            return Ok((l.meta.format, l.body));
+            return Ok((subs::format_of(&l.meta.format).into(), l.body));
         }
         let key = format!("{id}@{rev}");
         if let Some(x) = self.sub_bodies.lock().iter().find(|x| x.0 == key) {
@@ -71,12 +71,13 @@ impl Engine {
                 let l: Vec<Value> = serde_json::from_str(&x.subs).unwrap_or_default();
                 if let Some(s) = l.iter().find(|s| s["id"] == id) {
                     let get = |k: &str| s[k].as_str().unwrap_or("").to_string();
-                    return Ok((get("format"), get("body")));
+                    return Ok((subs::format_of(&get("format")).into(), get("body")));
                 }
             }
         }
         let v = self.link()?.call("sub.get", json!({"id": id})).await?;
-        let (f, b) = (v["format"].as_str().unwrap_or("srt").to_string(), v["body"].as_str().unwrap_or("").to_string());
+        let (f, b) =
+            (subs::format_of(v["format"].as_str().unwrap_or("")).to_string(), v["body"].as_str().unwrap_or("").to_string());
         let mut c = self.sub_bodies.lock();
         if c.len() >= 8 {
             c.remove(0);
@@ -336,17 +337,17 @@ impl Engine {
         crate::media::own_content(path)?;
         // In surround sound, dialogue has the center speaker nearly to itself.
         let front = m.info.audio.first().is_some_and(|a| a.channels >= 6);
-        let mut c = command(&self.tool("ffmpeg"))
-            .args(["-v", "error", "-i"])
-            .arg(path)
+        let mut c = tools::film(&self.tool("ffmpeg"), path)?;
+        c.args(["-v", "error", "-nostdin"])
+            .input()
             .args(["-map", "0:a:0", "-vn", "-sn", "-dn"])
             .args(if front { ["-af", "pan=mono|c0=FC"] } else { ["-ac", "1"] })
-            .args(["-ar", "16000", "-f", "s16le", "pipe:1"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("The audio tool couldn't start.")?;
+            .args(["-ar", "16000", "-f", "s16le", "pipe:1"]);
+        let mut c = c.spawn(None, tools::Trust::Reader).context("The audio tool couldn't start.")?;
         let out = tokio::io::BufReader::with_capacity(1 << 16, c.stdout.take().unwrap());
+        // Nobody reads what it complains about, but it must not wait for a reader either.
+        let mut err = c.stderr.take().unwrap();
+        tokio::spawn(async move { tokio::io::copy(&mut err, &mut tokio::io::sink()).await });
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let (stop, long) = (cancel.clone(), m.info.duration.max(1.0));
         let work = tokio::task::spawn_blocking(move || {
@@ -359,7 +360,7 @@ impl Engine {
             say(p.min(1.0));
         }
         let r = work.await??;
-        let _ = c.start_kill();
+        c.end();
         let _ = c.wait().await;
         match r {
             None => bail!("Cancelled."),

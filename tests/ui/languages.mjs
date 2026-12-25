@@ -22,7 +22,7 @@ const look = ([english, foreign]) => {
 };
 try {
   await rpc("settings.set", { host_port: 48421 + nth, peer_port: 48431 + nth }); await rpc("conn.host", { username: "layla", display_name: "Layla", password: "moonlight-88" }); await rpc("settings.set", { ui: { setup: true } });
-  const room = (await api("room.create", { name: "Thursday Screening", description: "Films with friends" })).id, films = join(dir, "films"); mkdirSync(films); for (const f of readdirSync(process.argv[2]).filter((f) => /\.(mkv|mp4)$/.test(f)).slice(0, 3)) cpSync(join(process.argv[2], f), join(films, f)); await rpc("share.add", { room, paths: readdirSync(films).map((f) => join(films, f)) });
+  const room = (await api("room.create", { ask: false, name: "Thursday Screening", description: "Films with friends" })).id, films = join(dir, "films"); mkdirSync(films); for (const f of readdirSync(process.argv[2]).filter((f) => /\.(mkv|mp4)$/.test(f)).slice(0, 3)) cpSync(join(process.argv[2], f), join(films, f)); await rpc("share.add", { room, paths: readdirSync(films).map((f) => join(films, f)) });
   for (let i = 0; i < 150 && !(await api("media.list", { room })).length; i++) await wait(200); const media = await api("media.list", { room }); assert.ok(media.length, "a film is shared");
   for (const [title, kind] of [["Paper Lanterns", "movie"], ["The Long Tide", "tv"]]) await api("list.add", { title, kind }).catch(() => 0);
   await api("chat.send", { room, text: "Ready when you are" }).catch(() => 0);

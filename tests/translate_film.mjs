@@ -16,7 +16,7 @@ try {
   const film = join(dir, "Long Test (2020).mp4"); execFileSync(tool, ["-v", "error", "-f", "lavfi", "-i", `color=s=64x64:r=1:d=${Math.min(n * 6, 9000)}`, "-c:v", "mpeg4", film]);
   if (opt("--srt")) copyFileSync(opt("--srt"), join(dir, "Long Test (2020).en.srt")); else writeFileSync(join(dir, "Long Test (2020).en.srt"), Array.from({ length: n }, (_, i) => `${i + 1}\n${at(i * 6 + 1)} --> ${at(i * 6 + 5)}\n${said[(i * 7 + (i >> 4)) % said.length](who[i % 5], where[(i * 3) % 5])}\n`).join("\n"));
   await boot(); await rpc("settings.set", { host_port: 48461, peer_port: 48471, translator: model }); say(`translator: ${JSON.stringify(await rpc("ai.diagnose"))}`); const tried = await rpc("ai.test"); say(`test line: ${tried.ms} ms, ${tried.device}`);
-  await rpc("conn.host", { username: "layla", display_name: "Layla", password: "moonlight-88" }); await api("room.create", { name: "Test" }); const room = (await api("room.list"))[0].id; await rpc("share.add", { room, paths: [film] });
+  await rpc("conn.host", { username: "layla", display_name: "Layla", password: "moonlight-88" }); await api("room.create", { ask: false, name: "Test" }); const room = (await api("room.list"))[0].id; await rpc("share.add", { room, paths: [film] });
   let last = -1, since = Date.now(), worst = 0, cut = 0, restarted = !args.includes("--restart"), shown = 0;
   for (;;) {
     await wait(500); const j = (await rpc("subs.jobs").catch(() => []))[0]; if (!j) { assert.ok(Date.now() - since < 120000, "no job"); continue; }
