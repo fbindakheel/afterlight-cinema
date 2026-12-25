@@ -23,8 +23,15 @@ body { margin: 0; font-family: var(--font-sans); font-size: 14px; line-height: 1
 html[data-watching], html[data-watching] body { background: transparent; }
 button { cursor: default; }
 input, textarea, .selectable { user-select: text; }
-/* Mixed Arabic and Latin lists keep one left edge; direction still follows each title. */
-.truncate[dir="auto"], h1[dir="auto"], .line-clamp-2[dir="auto"] { text-align: left; }
+/* Mixed Arabic and Latin lists keep one edge, the page's own; direction still follows each title. */
+.truncate[dir="auto"], h1[dir="auto"], p.selectable[dir="auto"], .line-clamp-1[dir="auto"], .line-clamp-2[dir="auto"], input[dir="ltr"] { text-align: -webkit-match-parent; text-align: match-parent; }
+/* An empty field reads the way the page does, whatever its hint starts with. */
+[dir="rtl"] :is(input, textarea)[dir="auto"]:placeholder-shown { direction: rtl; }
+/* In a right-to-left language, gradients and arrows that mean "back" or "onwards" turn around. The player's own controls don't: time still runs from left to right. */
+:root { --along: 90deg; }
+[dir="rtl"] { --along: 270deg; }
+[dir="ltr"] { --along: 90deg; }
+[dir="rtl"] :is(.lucide-arrow-left, .lucide-arrow-right, .lucide-chevron-left, .lucide-chevron-right, .lucide-reply, .lucide-send-horizontal, .lucide-log-out) { transform: scaleX(-1); }
 :focus-visible { outline: 2px solid var(--glow); outline-offset: 2px; }
 ::selection { background: color-mix(in srgb, var(--glow) 45%, transparent); }
 * { scrollbar-width: thin; scrollbar-color: #35323f transparent; }
@@ -35,9 +42,9 @@ input, textarea, .selectable { user-select: text; }
 .lit::before { content: ""; position: absolute; inset-inline: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--lit, var(--glow)) 30%, var(--lit, var(--glow)) 70%, transparent); }
 .lit::after { content: ""; position: absolute; inset-inline: 0; bottom: 0; height: 110px; background: radial-gradient(48% 100% at 50% 100%, color-mix(in srgb, var(--lit, var(--glow)) 26%, transparent), transparent); pointer-events: none; }
 
-/* Keeps the picture's own proportions at full height, against the right edge. Windows narrower than the
-   picture crop its sides, a little more from the left, where the text sits. */
-.backdrop { position: absolute; top: 0; right: 0; height: 100%; width: auto; max-width: none; min-width: min(100%, 720px); object-fit: cover; object-position: 50% 30%; mask-image: linear-gradient(90deg, transparent, #000 38%); }
+/* Keeps the picture's own proportions at full height, against the far edge. Windows narrower than the
+   picture crop its sides, a little more from the side where the text sits. */
+.backdrop { position: absolute; top: 0; inset-inline-end: 0; height: 100%; width: auto; max-width: none; min-width: min(100%, 720px); object-fit: cover; object-position: 50% 30%; mask-image: linear-gradient(var(--along), transparent, #000 38%); }
 .strip { scrollbar-width: none; scroll-snap-type: x proximity; }
 .strip > * { flex: 0 0 clamp(132px, 9vw, 210px); scroll-snap-align: start; }
 .page { animation: page 160ms ease-out; }
@@ -53,5 +60,5 @@ input, textarea, .selectable { user-select: text; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; } }
 
 input[type="range"] { appearance: none; height: 18px; background: transparent; --v: 0%; }
-input[type="range"]::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: linear-gradient(90deg, var(--glow) var(--v), #ffffff2e var(--v)); }
+input[type="range"]::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: linear-gradient(var(--along), var(--glow) var(--v), #ffffff2e var(--v)); }
 input[type="range"]::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; margin-top: -4.5px; border-radius: 50%; background: #fff; }

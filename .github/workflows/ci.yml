@@ -38,6 +38,11 @@ jobs:
         run: node tests/ui/idle.mjs
       - name: Evenings together and the year in review
         run: pip install --quiet pillow && python3 tests/make_media.py /tmp/media && node tests/ui/together.mjs /tmp/media shots
+      - name: Every page in every language, nothing cut off
+        run: |
+          NTH=1 node tests/ui/languages.mjs /tmp/media shots ar ru tr fr pt & one=$!
+          NTH=2 node tests/ui/languages.mjs /tmp/media shots de es ja ko zh & two=$!
+          wait $one; wait $two
       - name: Four people, four ways to watch, in a real browser
         run: node tests/ui/watch.mjs /tmp/media shots
       - name: Smaller pictures for a slow connection

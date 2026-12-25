@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "locales": "node scripts/locales.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

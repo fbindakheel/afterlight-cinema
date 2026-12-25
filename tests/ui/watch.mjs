@@ -36,7 +36,7 @@ try {
   step("everyone is asked, nobody is sent anywhere without choosing"); await a.getByRole("button", { name: "Play The Salt Road for everyone" }).click({ force: true });
   for (const p of [b, c, d]) await p.getByRole("heading", { name: "Choose how to watch" }).waitFor({ timeout: 10000 });
   await a.getByText(/Starts when everyone is ready/).waitFor(); assert.equal(await a.getByRole("heading", { name: "Choose how to watch" }).count(), 0, "the host already has the film");
-  await b.getByText(/measured, and this movie needs/).waitFor({ timeout: 15000 }); await b.waitForTimeout(400); await shot(b, "01-choose");
+  await b.getByText(/The film needs about/).waitFor({ timeout: 15000 }); await b.waitForTimeout(400); await shot(b, "01-choose");
   await b.setViewportSize({ width: 980, height: 620 }); await b.waitForTimeout(300); await shot(b, "02-choose-smallest-window"); assert.ok(await b.getByRole("button", { name: "Choose a file" }).isVisible()); await b.setViewportSize({ width: 1440, height: 900 });
   step("stream"); await b.getByRole("button", { name: "Stream now" }).click(); await b.getByText(/Starts when everyone is ready/).waitFor();
   step("own copy, first the wrong one"); d.once("dialog", (x) => x.accept(join(media, "Low.Tide.2019.720p.mp4"))); await d.getByRole("button", { name: "Choose a file" }).click(); await d.getByText(/another cut, another episode or another film|doesn't match/).waitFor({ timeout: 20000 }); await shot(d, "03-wrong-file");

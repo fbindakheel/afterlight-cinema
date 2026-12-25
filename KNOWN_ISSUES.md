@@ -14,11 +14,11 @@
 - **Translation on a Domain network, on a separate standard Windows account, with Tailscale disconnected, or while a film plays.** Not tried since the fix. A whole film on Windows 11 with all firewall profiles on was, without administrator rights, using the test engine rather than the installed app.
 - **Whole films with Hy-MT2 and MADLAD-400.** Only sample lines were tried, on a machine without a graphics card.
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
+- The ten translations were written with AI and checked by machine for gaps, lost placeholders and layout. No native speaker has read them all yet. Corrections are welcome: each is one line in `apps/desktop/src/locales`.
 
 ## Planned, not there yet
 - MSI installer. Not validated, so not offered.
 - Push-to-talk works only while Afterlight is the active window.
-- The interface is in English. Arabic content is laid out correctly throughout.
 
 ## Limits to know about
 - Films watched away from the host reach it later as one stretch, dated by when they were last played.

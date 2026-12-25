@@ -29,6 +29,9 @@ python3 tests/make_speech_film.py <speech.wav> /tmp/sf && node tests/ui/subtitle
 - After changing dependencies, run `python3 scripts/notices.py` and check that no license conflicts.
 - Credit people for what they did. Alhariri-1 suggested Ratings; keep that in the README, the app and future release notes.
 
+**Languages.** Write interface text in English, inside `tr("...")`, or `tn(n, "{n} film", "{n} films")` when it counts something. `npm run locales` in `apps/desktop` lists what each language lacks.
+To add a language: copy `src/locales/de.json` to a file named after its two-letter code, translate the right-hand sides, keep everything in `{braces}`, and add one line to `languages` in `src/lib/i18n.ts`. Each plural lists the forms its language needs. Then `npm test`, build, and `node tests/ui/languages.mjs /tmp/media /tmp/shots <code>`, which opens every page and reports what is cut off or still in English.
+
 **Release.** Set the version in `Cargo.toml` and `apps/desktop/package.json`, update `CHANGELOG.md` and `docs/RELEASE_NOTES.md`, commit, then push a tag such as `v0.3.0-beta`. GitHub builds on Windows, installs the result, upgrades the previous release, holds a watch party, uninstalls it, and publishes only if all of that passes. It then downloads the files as a stranger would. The download links in the README name a version: change them too (the build stops if you forget). Tags with a hyphen become pre-releases.
 
 **Invitations that are clickable in Discord, once, by the owner.** Discord only makes web addresses clickable, so `docs/join` holds a small page that opens the app. On GitHub, *Settings*, *Pages*, publish the `main` branch's `/docs` folder; then, under *Settings*, *Secrets and variables*, *Actions*, *Variables*, add `AFTERLIGHT_JOIN_PAGE` with the page's address, ending in `/join/`. The next build offers *Copy web link*. Without it everything else works, and Discord friends paste the link.

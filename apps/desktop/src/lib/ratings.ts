@@ -3,14 +3,20 @@ import { create } from "zustand";
 import { api, rpc } from "./bridge";
 import { act, qc, toast, useApp } from "./state";
 import type { Card, Mine, TitleInfo, User } from "./types";
+import { locale, tr } from "./i18n";
 
-export const words = ["", "Terrible", "Very Bad", "Bad", "Below Average", "Average", "Decent", "Good", "Great", "Excellent", "Masterpiece"];
-export const kindName = (c: Pick<Card, "kind" | "series">) => c.kind === "tv" ? "Series" : c.kind === "anime" ? (c.series ? "Anime" : "Anime film") : "Film";
+export const words = ["", tr("Terrible"), tr("Very Bad"), tr("Bad"), tr("Below Average"), tr("Average"), tr("Decent"), tr("Good"), tr("Great"), tr("Excellent"), tr("Masterpiece")];
+export const kindName = (c: Pick<Card, "kind" | "series">) => c.kind === "tv" ? tr("Series") : c.kind === "anime" ? (c.series ? tr("Anime") : tr("Anime film")) : tr("Film");
+/** The catalogue sends genres and states in English, and they are stored that way; only what is shown is translated. */
+const genres: Record<string, string> = { Action: tr("Action"), Adventure: tr("Adventure"), Animation: tr("Animation"), Comedy: tr("Comedy"), Crime: tr("Crime"), Documentary: tr("Documentary"), Drama: tr("Drama"), Family: tr("Family"), Fantasy: tr("Fantasy"), History: tr("History"), Horror: tr("Horror"), Music: tr("Music"), Mystery: tr("Mystery"), Romance: tr("Romance"), "Sci-Fi": tr("Sci-Fi"), Thriller: tr("Thriller"), War: tr("War"), Western: tr("Western"), Kids: tr("Kids"), News: tr("News"), Reality: tr("Reality"), Soap: tr("Soap"), Talk: tr("Talk"), Politics: tr("Politics"), Historical: tr("Historical"), Isekai: tr("Isekai"), Magic: tr("Magic"), "Martial Arts": tr("Martial Arts"), Mecha: tr("Mecha"), Military: tr("Military"), Parody: tr("Parody"), Police: tr("Police"), Psychological: tr("Psychological"), Samurai: tr("Samurai"), School: tr("School"), "Slice of Life": tr("Slice of Life"), Space: tr("Space"), Sports: tr("Sports"), "Super Power": tr("Super Power"), Supernatural: tr("Supernatural"), Vampire: tr("Vampire") };
+const states: Record<string, string> = { Released: tr("Released"), "Returning Series": tr("Returning Series"), Ended: tr("Ended"), Canceled: tr("Canceled"), "In Production": tr("In Production"), "Post Production": tr("Post Production"), Planned: tr("Planned"), Rumored: tr("Rumored"), Airing: tr("Airing"), "Not yet released": tr("Not yet released"), Finished: tr("Finished") };
+export const genreName = (g: string) => genres[g] ?? g;
+export const stateName = (s: string) => states[s] ?? s;
 export const sourceName = (key: string) => key.startsWith("tmdb") ? "TMDB" : key.startsWith("kitsu") ? "Kitsu" : "";
 /** TMDB pictures are stored without a size, so each place asks only for what it shows. */
 export const pic = (p: string | null | undefined, size: string) => !p ? undefined : p.startsWith("tmdb:") ? `https://image.tmdb.org/t/p/${size}${p.slice(5)}` : p;
 export const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-export const dayText = (d: string) => new Date(`${d}T12:00`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+export const dayText = (d: string) => new Date(`${d}T12:00`).toLocaleDateString(locale(), { day: "numeric", month: "short", year: "numeric" });
 
 export type Kind = "" | "movie" | "tv" | "anime";
 export interface Page { items: Card[]; more: boolean; notes: string[] }
@@ -64,13 +70,13 @@ export async function save(card: Card, patch: Patch, done?: string): Promise<Min
   }
   return mine;
 }
-export const toggleWanted = (c: Card) => void save(c, { wanted: !c.mine?.wanted }, c.mine?.wanted ? "Removed from your watchlist." : "Added to your watchlist.");
+export const toggleWanted = (c: Card) => void save(c, { wanted: !c.mine?.wanted }, c.mine?.wanted ? tr("Removed from your watchlist.") : tr("Added to your watchlist."));
 export const toggleWatched = (c: Card) => {
-  if (c.mine?.watched && (c.mine.rating || c.mine.times > 1)) { toast("Open the rating to remove it, so nothing is lost by accident."); rate(c); return; }
-  void save(c, c.mine?.watched ? { watched: false } : { watched: true, day: localDay() }, c.mine?.watched ? "Marked as not watched." : "Marked as watched.");
+  if (c.mine?.watched && (c.mine.rating || c.mine.times > 1)) { toast(tr("Open the rating to remove it, so nothing is lost by accident.")); rate(c); return; }
+  void save(c, c.mine?.watched ? { watched: false } : { watched: true, day: localDay() }, c.mine?.watched ? tr("Marked as not watched.") : tr("Marked as watched."));
 };
 export const openTitle = (c: Pick<Card, "key">) => useApp.getState().go({ p: "title", key: c.key });
-export const suggestTo = (c: Card, room: string, minutes: number | null) => act(() => api("watch.add", { room, title: c.title, kind: c.kind, genre: c.genres[0] ?? "", year: c.year, minutes, note: "" }), "Suggested to the room.");
+export const suggestTo = (c: Card, room: string, minutes: number | null) => act(() => api("watch.add", { room, title: c.title, kind: c.kind, genre: c.genres[0] ?? "", year: c.year, minutes, note: "" }), tr("Suggested to the room."));
 
 /** One evening, or one sitting of it. People are ids; the names come beside the list. */
 export interface Sitting { id: string; room: string; name: string; kind: string; season: number | null; episode: number | null; duration: number; started: number; last: number; rough: boolean; card: Card | null; seconds: number | null; average: number | null; people: { user: string; seconds: number; completed: boolean; rating: number | null; review?: string; times?: number }[] }

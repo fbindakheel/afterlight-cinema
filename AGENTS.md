@@ -53,6 +53,7 @@ Then the interface tests for what you touched. They need Linux with Google Chrom
 | Updates | `node tests/ui/update.mjs /tmp/shots` |
 | Ratings | `node tests/ui/ratings.mjs /tmp/media /tmp/shots` |
 | Watched together, Wrapped | `node tests/ui/together.mjs /tmp/media /tmp/shots` |
+| Interface text or layout | `npm run locales`, `node tests/ui/languages.mjs /tmp/media /tmp/shots [language ...]` |
 | Events, or anything that asks the engine by itself | `node tests/ui/idle.mjs` |
 | Invitation links | `node tests/ui/invite.mjs /tmp/shots` |
 | The small window | `node tests/ui/pip.mjs /tmp/media /tmp/shots`; its looks only on Windows |
@@ -83,6 +84,7 @@ On Windows, run what you can and open a pull request: CI runs all of these. Repo
 - Change the database only by adding a migration to the end of the list in `db.rs`. Never edit an old one: people have already run it.
 - Remember that friends may run an older version. New fields in `crates/protocol` need a default.
 - Keep films off any path the user didn't agree to, and check received data against its hash before playing or saving it.
+- Put interface text in `tr()` or `tn()`, and add it to every file in `apps/desktop/src/locales`. Use `ms`, `pe`, `start` and `end`, not left and right.
 - Write interface text plainly: say what happened and what to do.
 
 ## Easy to break

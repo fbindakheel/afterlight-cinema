@@ -1,5 +1,6 @@
 import { onEvent, pipOpen, pipShow, playerView, rpc } from "./bridge";
 import { act, toast, useApp, type Pip, type Prefs } from "./state";
+import { tr } from "./i18n";
 
 /** The app and its small window are two pages. They agree on what is where over this channel. */
 export type Word = { t: "hello" } | { t: "of"; of: Pip } | { t: "ready" } | { t: "shown" } | { t: "back"; room: string | null } | { t: "closed" } | { t: "prefs"; prefs: Partial<Prefs> };
@@ -10,7 +11,7 @@ const frames = (n: number) => new Promise<void>((r) => { const f = (k: number) =
 export async function startPip(of: Pip) {
   if (useApp.getState().pip) return;
   const s = await rpc<{ settings: { detached_window: boolean } }>("settings.get").catch(() => null);
-  if (s?.settings.detached_window) { toast("The film already has a window of its own. Turn that off in Settings, Transfers, to use picture in picture."); return; }
+  if (s?.settings.detached_window) { toast(tr("The film already has a window of its own. Turn that off in Settings, Transfers, to use picture in picture.")); return; }
   useApp.setState({ pip: of });
   if ((await act(async () => { await pipOpen(); return true; })) === undefined) useApp.setState({ pip: null });
 }

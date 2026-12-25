@@ -34,6 +34,12 @@
 - The installer registers the links. The portable version does it itself when no other copy has them, and *Settings*, *About* can turn that off.
 - Pasting a link or a room code works as before.
 
+**Your language**
+- The whole app now speaks العربية, Español, Français, Deutsch, Türkçe, 日本語, 한국어, 简体中文, Português and Русский as well as English. It starts in the language Windows uses; *Settings*, *Appearance* and the first screen change it.
+- In Arabic everything runs from right to left. The film's own controls don't, because time doesn't.
+- Dates, numbers, sizes and plurals follow the language. Film titles, chat and reviews stay as they were written.
+- In a small window, a room's buttons no longer slide out of sight.
+
 **Watched together**
 - *Ratings*, *Watched together* keeps every evening you shared with friends: what, when, how long, who was there, and what each of you gave it, with reviews. Filter by friend, year, genre and kind, open an evening again, and see your group's favorites, where you disagreed, and whose taste is closest to yours.
 - Dropping out and coming back is one evening. Watching it again is a new one. Nothing is rated for you.

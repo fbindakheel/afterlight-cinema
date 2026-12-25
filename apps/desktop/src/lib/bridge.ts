@@ -1,4 +1,5 @@
 import type { How, Message, Net, Playback, Ready, Watching } from "./types";
+import { said, tr } from "./i18n";
 /** Talks to the Rust engine: over Tauri IPC in the app, over the loopback test bridge in a browser. */
 export const native = "__TAURI_INTERNALS__" in window;
 
@@ -42,11 +43,11 @@ export interface SubJob { media: string; title: string; stage: string; progress:
 export async function rpc<T = unknown>(method: string, params: unknown = {}): Promise<T> {
   if (native) {
     const { invoke } = await import("@tauri-apps/api/core");
-    try { return await invoke<T>("rpc", { method, params }); } catch (e) { throw new Error(String(e), { cause: e }); }
+    try { return await invoke<T>("rpc", { method, params }); } catch (e) { throw new Error(said(String(e)), { cause: e }); }
   }
   const r = await fetch(`/rpc/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(params) });
   const v = await r.json();
-  if (!r.ok) throw new Error(v.error);
+  if (!r.ok) throw new Error(said(v.error), { cause: v.error });
   return v as T;
 }
 /** Calls the room host. */
@@ -67,7 +68,7 @@ export function onEvent(f: (e: EngineEvent) => void): () => void {
 export async function pickFiles(opts: { folder?: boolean; subtitles?: boolean } = {}): Promise<string[]> {
   if (!native) { const p = window.prompt("File path (test bridge)"); return p ? [p] : []; }
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const r = await open({ multiple: !opts.subtitles, directory: opts.folder, filters: opts.subtitles ? [{ name: "Subtitles", extensions: ["srt", "ass", "ssa", "vtt"] }] : undefined });
+  const r = await open({ multiple: !opts.subtitles, directory: opts.folder, filters: opts.subtitles ? [{ name: tr("Subtitles"), extensions: ["srt", "ass", "ssa", "vtt"] }] : undefined });
   return r === null ? [] : Array.isArray(r) ? r : [r];
 }
 export async function onDrop(over: (on: boolean) => void, drop: (paths: string[]) => void): Promise<() => void> {
