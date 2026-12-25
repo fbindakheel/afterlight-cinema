@@ -25,7 +25,7 @@
 ## Limits to know about
 - From 0.6 on, other PCs reach yours only after you open a network in *Settings*, *Security*. Tailscale opens by itself.
 - 0.6 and older versions don't connect to each other. Everyone in a group updates together.
-- Windows Firewall's entry for Afterlight stays after uninstalling, because removing it needs an administrator. *Allow an app through firewall* removes it.
+- Windows Firewall's entry for Afterlight stays after uninstalling, also the one an older version caused before you updated, because removing it needs an administrator. *Allow an app through firewall* removes it.
 - Someone who loses their phone and their recovery codes can't sign in on that host again. They need a new account.
 - There is no way to reset a forgotten password.
 - The MSI can't tell a beta from the version it leads to, because Windows Installer knows only plain numbers. *Settings*, *Apps* shows 0.6.0 for 0.6.0-beta. Its window is in English, and installing for everyone works only from an administrator's prompt.
