@@ -57,7 +57,7 @@ For each step note *yes*, *no* or *not tried*. For a *no*, note what the screen 
 |---|---|---|
 | 5.1 | While B streams, A: *People*, remove B and ban them | B's film stops at once |
 | 5.2 | B: open the old invitation | Refused |
-| 5.3 | A: undo the ban, send a new invitation, let B in | B is back |
+| 5.3 | A: **Lift the ban**, send a new invitation, let B in | B is back |
 | 5.4 | While B streams, A: *Settings*, *Security*, turn **Tailscale** off | B is cut off at once. Turn it on, and B comes back by itself |
 
 ## 6. Emergency stop

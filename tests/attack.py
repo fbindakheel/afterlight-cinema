@@ -267,8 +267,8 @@ def main():
     for h in ("0" * 64, "..%2Fprivate%20diary.txt", media["hash"][:-1] + ("0" if media["hash"][-1] != "0" else "1")): s = get(h)[0]; check(s in (400, 404), "and with the same ticket nothing else", s)
     for r in ("bytes=-1", "bytes=99999999999999999999-", "bytes=5-1", "bytes=0-1,2-3", "x" * 5000): s, b = get(media["hash"], r=r); check(s in (206, 416, 431, 400) and len(b) < 5 << 20, f"odd range {r[:28]} handled", s)
     def hog():
-        c = http.client.HTTPSConnection(HOME, PEER, context=TLS, timeout=5); c.request("GET", f"/f/{media['hash']}", headers=t); return c, c.getresponse().status
-    hogs = [friend.run(hog) for _ in range(40)]; many = sum(s == 206 for _, s in hogs); check(many <= 24, f"one person gets {many} streams at once, not 40"); [c.close() for c, _ in hogs]
+        c = http.client.HTTPSConnection(HOME, PEER, context=TLS, timeout=5); c.request("GET", f"/f/{media['hash']}", headers={**t, "x-afterlight-wire": str(WIRE)}); return c, c.getresponse().status
+    hogs = [friend.run(hog) for _ in range(40)]; many = sum(s == 206 for _, s in hogs); check(0 < many <= 24, f"one person gets {many} streams at once, not 40"); [c.close() for c, _ in hogs]
 
     print("\n── 6. A stolen sign-in"); w = friend.run(Ws, HOME, tok); stolen = lambda: near.run(call, HOME, "room.get", {"room": room}, tok)[0]; s = stolen(); check(s == 200, "a copied session works, as anyone's would, until it is ended", s)
     s = near.run(call, HOME, "password.change", {"old": "wrong", "new": "a-new-password"}, tok)[0]; check(s != 200, "but can't take the account over without the password", s)
