@@ -251,7 +251,10 @@ fn handle(app: &App, user: &str, id: u64, m: In, ip: SocketAddr) {
             }
         }
         In::Signal { room, to, data } => {
-            if member(&room).is_some() && rpc::role(&app.db.lock(), &room, &to).is_ok() {
+            // Setting up a call takes a few short notes. More would only be meant to fill up somebody's line.
+            let small = data.to_string().len() <= 32 * 1024;
+            let calm = small && app.limiter.lock().allow(&format!("signal:{user}"), 150.0, 10.0);
+            if calm && member(&room).is_some() && rpc::role(&app.db.lock(), &room, &to).is_ok() {
                 app.send(&to, &json!({"t":"signal","room":room,"from":user,"data":data}));
             }
         }

@@ -247,7 +247,8 @@ async fn api(
         };
         let ok = {
             let mut l = app.limiter.lock();
-            l.allow(&key, burst, 0.1) && l.allow(&format!("door:{net}"), 60.0, 0.5)
+            // By address first: names are the caller's to invent, and each one is remembered for a while.
+            l.allow(&format!("door:{net}"), 60.0, 0.5) && l.allow(&key, burst, 0.1)
         };
         if !ok {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into()));

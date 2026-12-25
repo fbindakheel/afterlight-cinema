@@ -156,7 +156,7 @@ pub struct Doors {
     pub gate: Gate,
     tls: Arc<rustls::ServerConfig>,
     app: axum::Router,
-    open: Mutex<HashMap<SocketAddr, axum_server::Handle>>,
+    open: Mutex<HashMap<SocketAddr, axum_server::Handle<SocketAddr>>>,
 }
 impl Doors {
     pub fn new(tls: rustls::ServerConfig, gate: Gate, app: axum::Router) -> Self {
@@ -221,13 +221,13 @@ fn serve(
     tls: Arc<rustls::ServerConfig>,
     gate: Gate,
     app: axum::Router,
-) -> io::Result<(SocketAddr, axum_server::Handle)> {
+) -> io::Result<(SocketAddr, axum_server::Handle<SocketAddr>)> {
     use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
     let l = listen(at)?;
     let at = l.local_addr()?;
     let h = axum_server::Handle::new();
     let door = RustlsAcceptor::new(RustlsConfig::from_config(tls)).acceptor(gate);
-    let mut srv = axum_server::from_tcp(l).acceptor(door).handle(h.clone());
+    let mut srv = axum_server::from_tcp(l)?.acceptor(door).handle(h.clone());
     crate::hang_up_on_silence(srv.http_builder());
     tokio::spawn(async move {
         if let Err(e) = srv.serve(app.into_make_service_with_connect_info::<SocketAddr>()).await {

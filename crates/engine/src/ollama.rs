@@ -411,7 +411,8 @@ mod tests {
     }
     async fn ask(base: &str) -> Result<String> {
         let ms = Duration::from_millis;
-        let limit = Patience { first: ms(1500), gap: ms(700), ask: ms(10_000) };
+        // Windows itself tries a closed port for two seconds before it says so.
+        let limit = Patience { first: ms(if cfg!(windows) { 4000 } else { 1500 }), gap: ms(700), ask: ms(10_000) };
         let http = client().unwrap();
         let one = chat(&http, base, json!({}), limit, &|| Ok(()));
         let r = tokio::time::timeout(Duration::from_secs(10), one).await.expect("a silent Ollama froze the translation");

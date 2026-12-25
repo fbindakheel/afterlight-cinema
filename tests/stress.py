@@ -64,7 +64,7 @@ def main():
             shut = "100.64.0.1" if k == "internet" else "81.2.3.1"; sh(f"ip -n g{i} route add blackhole {shut}/32")
     # What `tailscale status --json` would say, for the display only.
     fake = f"{tmp}/tailscale"; peer = lambda direct: json.dumps({"BackendState": "Running", "Self": {"TailscaleIPs": ["100.64.9.9"]}, "Peer": {"h": {"TailscaleIPs": ["100.64.0.1"], "CurAddr": "81.2.3.1:41641" if direct else "", "Relay": "fra"}}})
-    for d in (0, 1): open(f"{fake}{d}", "w").write(f"#!/bin/sh\necho '{peer(d)}'\n"); os.chmod(f"{fake}{d}", 0o755)
+    for d in (0, 1): open(f"{fake}{d}", "w").write(f"#!/bin/sh\necho '{peer(d)}'\n"); os.chmod(f"{fake}{d}", 0o700)
     film, copy = f"{tmp}/Harbor Night (2024).mkv", f"{tmp}/copy.mkv"; secs = 150
     subprocess.run(f"ffmpeg -v error -y -f lavfi -i testsrc2=s=640x360:r=24:d={secs} -f lavfi -i 'aevalsrc=sin(2*PI*t*(300+200*sin(t*3)+150*sin(t*7.3))):d={secs}' -c:v libx264 -preset ultrafast -g 48 -b:v {RATE}M -minrate {RATE}M -maxrate {RATE}M -bufsize {RATE}M -x264-params nal-hrd=cbr -c:a aac '{film}'", shell=True, check=True); shutil.copy(film, copy); size = os.path.getsize(film)
     host.start(); idle0 = host.cpu(); time.sleep(5); report = {"people": N, "film_mbit": round(size * 8 / secs / 1e6, 1), "host_upload_mbit": UP}
