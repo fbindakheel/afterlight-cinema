@@ -33,6 +33,8 @@ try {
   assert.equal(programs().length, 0, "a clean PC"); mkdirSync(join(data, "data"), { recursive: true }); writeFileSync(keep, "rooms");
   // Someone without administrator rights
   const pass = `Aa1!${Math.random().toString(36).slice(2)}${Date.now()}`; ps(`$p=ConvertTo-SecureString '${pass}' -AsPlainText -Force; New-LocalUser viewer -Password $p | Out-Null; Add-LocalGroupMember Users viewer -EA SilentlyContinue`);
+  // Windows Server, which the build machine runs, refuses every MSI to such accounts. Windows 10 and 11 allow them; this sets it as there.
+  execFileSync("reg", ["add", "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer", "/v", "DisableMsi", "/t", "REG_DWORD", "/d", "0", "/f"]);
   // Windows doesn't hand over another account's exit code, so a small script writes it down.
   const code = join(box, "code.txt"), script = join(box, "run.cmd"), note = join(box, "viewer.log"); execFileSync("icacls", [box, "/grant", "*S-1-5-32-545:(OI)(CI)M"]);
   const asViewer = async (args) => {
