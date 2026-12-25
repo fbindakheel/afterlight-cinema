@@ -33,8 +33,14 @@ try {
   assert.equal(programs().length, 0, "a clean PC"); mkdirSync(join(data, "data"), { recursive: true }); writeFileSync(keep, "rooms");
   // Someone without administrator rights
   const pass = `Aa1!${Math.random().toString(36).slice(2)}${Date.now()}`; ps(`$p=ConvertTo-SecureString '${pass}' -AsPlainText -Force; New-LocalUser viewer -Password $p | Out-Null; Add-LocalGroupMember Users viewer -EA SilentlyContinue`);
-  const asViewer = (args) => Number(ps(`$c=New-Object PSCredential('viewer',(ConvertTo-SecureString '${pass}' -AsPlainText -Force)); (Start-Process msiexec -Credential $c -LoadUserProfile -Wait -PassThru -WorkingDirectory C:\\ -ArgumentList '${args}').ExitCode`));
-  const seat = "C:\\Users\\viewer\\AppData\\Local\\Programs\\Afterlight Cinema\\afterlight-cinema.exe", there = () => ps(`Test-Path '${seat}'`) === "True"; assert.equal(asViewer(`/i ${msi} /qn /norestart`), 0); assert.ok(there(), "installed in their own folder"); assert.ok(!existsSync(all)); assert.equal(asViewer(`/x ${msi} /qn /norestart`), 0); assert.ok(!there()); step("a standard account installs and removes it without an administrator");
+  // Windows doesn't hand over another account's exit code, so a small script writes it down.
+  const code = join(box, "code.txt"), script = join(box, "run.cmd"), note = join(box, "viewer.log"); execFileSync("icacls", [box, "/grant", "*S-1-5-32-545:(OI)(CI)M"]);
+  const asViewer = async (args) => {
+    rmSync(code, { force: true }); rmSync(note, { force: true }); writeFileSync(script, `start "" /wait msiexec ${args} /l*v ${note}\r\n(echo %errorlevel%)> ${code}\r\n`);
+    const said = ps(`$c=New-Object PSCredential('viewer',(ConvertTo-SecureString '${pass}' -AsPlainText -Force)); Start-Process cmd -Credential $c -LoadUserProfile -WorkingDirectory C:\\ -ArgumentList '/c ${script}' 2>&1 | Out-String`);
+    try { return Number(await until("the other account's result", () => existsSync(code) && readFileSync(code, "utf8").trim(), 180000)); } catch (e) { throw new Error(`${e.message} ${said}`); } finally { if (existsSync(note)) cpSync(note, join(out, `msi-${++n}.log`)); }
+  };
+  const seat = "C:\\Users\\viewer\\AppData\\Local\\Programs\\Afterlight Cinema\\afterlight-cinema.exe", there = () => ps(`Test-Path '${seat}'`) === "True"; assert.equal(await asViewer(`/i ${msi} /qn /norestart`), 0); assert.ok(there(), "installed in their own folder"); assert.ok(!existsSync(all)); assert.equal(await asViewer(`/x ${msi} /qn /norestart`), 0); assert.ok(!there()); step("a standard account installs and removes it without an administrator");
   // For this user
   run(`/i "${msi}"`); only(mine); assert.ok(existsSync(join(mine, "..", "licenses", "Libraries.txt"))); step(`installed ${plain} for this user, with shortcuts, icon, publisher and links`);
   const s = await opened(mine); assert.equal(s.kind, "msi"); assert.equal(s.now, V); step("it opens, and knows it came from the MSI");
