@@ -191,12 +191,22 @@ impl Engine {
     }
 
     pub async fn watch_open(self: &Arc<Self>, room: &str) -> Result<Value> {
+        self.watch_look(room, false).await
+    }
+    /// Asks the host again about the room that is open. One closed meanwhile stays closed.
+    pub async fn watch_again(self: &Arc<Self>, room: &str) -> Result<Value> {
+        self.watch_look(room, true).await
+    }
+    async fn watch_look(self: &Arc<Self>, room: &str, again: bool) -> Result<Value> {
         let link = self.link()?;
         let r: Room = serde_json::from_value(link.call("room.get", json!({"room": room})).await?)?;
         let solo = {
             let mut s = self.play.s.lock();
             let solo = s.solo;
             if s.room.as_deref() != Some(room) {
+                if again {
+                    return Ok(Value::Null);
+                }
                 *s = Session { room: Some(room.into()), speed: 1.0, ..Default::default() };
             }
             if r.playback.rev >= s.playback.rev {

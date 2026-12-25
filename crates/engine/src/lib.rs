@@ -366,7 +366,7 @@ impl Engine {
             // The room may have moved on while we were away.
             let room = self.play.s.lock().room.clone();
             if let Some(r) = room {
-                let _ = self.watch_open(&r).await;
+                let _ = self.watch_again(&r).await;
             }
             for t in self.transfers.map.lock().values() {
                 if t.status() == transfer::Status::Waiting {
@@ -413,7 +413,7 @@ impl Engine {
                 let room = v["room"].as_str().unwrap_or("").to_string();
                 if self.play.s.lock().room.as_deref() == Some(&room) {
                     let e = self.clone();
-                    tokio::spawn(async move { e.watch_open(&room).await });
+                    tokio::spawn(async move { e.watch_again(&room).await });
                 }
             }
             Some("addrs") => {
