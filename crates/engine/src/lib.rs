@@ -60,7 +60,8 @@ pub struct Engine {
     pub(crate) usage: usage::Usage,
     pub updates: update::Updates,
     pub finder: find::Finder,
-    clicked: Mutex<Option<String>>,
+    /// The invitation waiting for an answer, and how many were clicked: an answer names the one it is for.
+    clicked: Mutex<(u64, Option<String>)>,
     /// Rooms waiting to have their openings looked for, and how long after sharing that starts, in ms.
     intro_rooms: intro::Rooms,
     pub intro_wait: std::sync::atomic::AtomicU64,
@@ -440,13 +441,17 @@ impl Engine {
         let is = |s: &S| s.as_ref().get(..11).is_some_and(|h| h.eq_ignore_ascii_case("afterlight:"));
         let Some(s) = args.into_iter().find(is) else { return };
         // An empty one stands for a damaged link, so the person hears why nothing happens.
-        *self.clicked.lock() = Some(InviteLink::decode(s.as_ref()).map(|l| l.encode()).unwrap_or_default());
+        let link = InviteLink::decode(s.as_ref()).map(|l| l.encode()).unwrap_or_default();
+        {
+            let mut c = self.clicked.lock();
+            *c = (c.0 + 1, Some(link));
+        }
         self.emit(json!({"t": "invite"}));
     }
-    fn invite_look(&self, s: &str) -> Value {
-        let Some(l) = InviteLink::decode(s) else { return json!({"bad": true}) };
+    fn invite_look(&self, n: u64, s: &str) -> Value {
+        let Some(l) = InviteLink::decode(s) else { return json!({"n": n, "bad": true}) };
         let h = self.store.hosts().into_iter().find(|h| h.fp == l.f);
-        json!({"link": s, "host": h.as_ref().map(|h| &h.name), "known": h.is_some() && self.store.secret(&l.f).is_some(),
+        json!({"n": n, "link": s, "host": h.as_ref().map(|h| &h.name), "known": h.is_some() && self.store.secret(&l.f).is_some(),
             "own": h.as_ref().is_some_and(|h| h.own), "here": self.link().is_ok_and(|c| c.fp() == l.f), "at": l.h[0]})
     }
     fn invite_link(&self, code: &str) -> Result<String> {
@@ -733,11 +738,19 @@ impl Engine {
             }
             // An invitation somebody clicked. Nothing is contacted until the person says yes.
             "invite.waiting" => Ok(match &*self.clicked.lock() {
-                Some(s) => self.invite_look(s),
-                None => Value::Null,
+                (n, Some(s)) => self.invite_look(*n, s),
+                _ => Value::Null,
             }),
             "invite.dismiss" => {
-                *self.clicked.lock() = None;
+                #[derive(Deserialize)]
+                struct A {
+                    n: u64,
+                }
+                let (a, mut c): (A, _) = (arg(v)?, self.clicked.lock());
+                // One that was clicked since then still waits.
+                if c.0 == a.n {
+                    c.1 = None;
+                }
                 ok()
             }
             "conn.join" => {

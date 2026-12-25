@@ -36,12 +36,14 @@ export function JoinFlow({ onDone, given }: { onDone: () => void; given?: Clicke
   return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void go(); }}><Field label={tr("Invitation link or room code")} hint={tr("Codes work once you've joined that host before.")}><Input autoFocus value={link} onChange={(e) => setLink(e.target.value)} placeholder="afterlight://join/…" dir="ltr" /></Field><Button type="submit" tone="solid" size="lg" className="w-full" disabled={busy || !link.trim()}>{busy ? tr("Finding the host") : tr("Continue")}</Button></form>;
 }
 /** An invitation that was clicked in a browser or a chat. It asks before anything is contacted. */
-interface Clicked { link: string; host: string | null; known: boolean; own: boolean; here: boolean; at: string; bad?: boolean }
+interface Clicked { n: number; link: string; host: string | null; known: boolean; own: boolean; here: boolean; at: string; bad?: boolean }
+let answered = 0;
 export function ClickedInvite() {
-  const { data } = useQuery({ queryKey: ["invite"], queryFn: () => rpc<Clicked | null>("invite.waiting") });
-  const close = () => { qc.setQueryData(["invite"], null); void rpc("invite.dismiss"); };
+  const { data } = useQuery({ queryKey: ["invite"], queryFn: async () => { const c = await rpc<Clicked | null>("invite.waiting"); return c && c.n > answered ? c : null; } });
+  // Numbered, because a look already on its way may still bring this one back, and a new one may have been clicked meanwhile.
+  const close = (n: number) => { answered = Math.max(answered, n); qc.setQueryData<Clicked | null>(["invite"], (c) => (c && c.n > n ? c : null)); void rpc("invite.dismiss", { n }); };
   if (!data?.link && !data?.bad) return null;
-  return <Dialog open onClose={close} title={data.bad ? tr("That invitation doesn't work") : tr("You're invited")}>{data.bad ? <div className="space-y-4 text-sm"><p className="text-soft">{tr("The link is damaged or incomplete, so nothing was opened. Ask your friend to copy it again.")}</p><Button tone="solid" onClick={close}>{tr("Close")}</Button></div> : <JoinFlow key={data.link} given={data} onDone={close} />}</Dialog>;
+  return <Dialog open onClose={() => close(data.n)} title={data.bad ? tr("That invitation doesn't work") : tr("You're invited")}>{data.bad ? <div className="space-y-4 text-sm"><p className="text-soft">{tr("The link is damaged or incomplete, so nothing was opened. Ask your friend to copy it again.")}</p><Button tone="solid" onClick={() => close(data.n)}>{tr("Close")}</Button></div> : <JoinFlow key={data.n} given={data} onDone={() => close(data.n)} />}</Dialog>;
 }
 export function JoinDialog({ open, onClose }: { open: boolean; onClose: () => void }) { return <Dialog open={open} onClose={onClose} title={tr("Join a room")}>{open && <JoinFlow onDone={onClose} />}</Dialog>; }
 

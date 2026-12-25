@@ -59,6 +59,14 @@ describe("watching together", () => {
   });
 });
 describe("app", () => {
+  it("doesn't ask again about an invitation that was answered while the list was being refreshed", async () => {
+    const link = { n: 1, link: "afterlight://join/abc", host: "Layla's cinema", known: true, own: false, here: true, at: "" }, usual = answer; let waiting: object | null = link, late: (() => void) | undefined;
+    answer = (q, p) => { if (q === "invite.dismiss") { waiting = null; return {}; } if (q !== "invite.waiting") return usual(q, p); const now = waiting; return late === undefined ? now : new Promise((done) => { late = () => done(now); }); };
+    await start(); await screen.findByText("You're invited"); late = () => {}; await act(async () => fire({ t: "invite" })); await waitFor(() => expect(calls.filter((c) => c.m === "invite.waiting").length).toBeGreaterThan(1));
+    await userEvent.click(screen.getByRole("button", { name: "Not now" })); await act(async () => { late!(); await new Promise((d) => setTimeout(d, 30)); });
+    expect(screen.queryByText("You're invited")).toBeNull(); expect(calls.find((c) => c.m === "invite.dismiss")?.p).toEqual({ n: 1 });
+    waiting = { ...link, n: 2 }; late = undefined; await act(async () => fire({ t: "invite" })); await screen.findByText("You're invited");
+  });
   it("asks for an account when a link is from a new host", async () => {
     signedIn = false; const base = answer; answer = (q, p) => (q === "conn.join" ? (p.username ? { id: "r1" } : { needs: "account" }) : base(q, p));
     await start(); await userEvent.click(await screen.findByText("Join a friend")); await userEvent.type(screen.getByLabelText(/Invitation link/), "afterlight://join/abc"); await userEvent.click(screen.getByRole("button", { name: "Continue" }));

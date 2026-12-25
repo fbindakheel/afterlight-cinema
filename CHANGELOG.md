@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0-beta, unreleased
+## 0.5.0-beta, 25 December 2026
 **Starting together**
 - Fixed: a friend could still see the countdown while the film was already running for others. The number on screen was worked out from each PC's own clock, which may be seconds wrong, while the film followed the host's. Everyone, the host included, now waits on the first frame and sees the same countdown by the room's clock.
 - *Start now* counts down for everyone who is ready. Whoever isn't joins the running film.
