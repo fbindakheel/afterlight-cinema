@@ -16,10 +16,17 @@
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
 - The ten translations were written with AI and checked by machine for gaps, lost placeholders and layout. No native speaker has read them all yet. Corrections are welcome: each is one line in `apps/desktop/src/locales`.
 
+- **Security.** No outside person has audited the app. Two-step sign-in was checked against the published examples, not with a phone. Which networks are open was tested with separate networks on Linux and on GitHub's Windows PCs, not in real homes and cafés.
+
 ## Planned, not there yet
+- The player's decoder, libmpv, runs inside the app and not in a limited process of its own.
 - Push-to-talk works only while Afterlight is the active window.
 
 ## Limits to know about
+- From 0.6 on, other PCs reach yours only after you open a network in *Settings*, *Security*. Tailscale opens by itself.
+- Windows Firewall's entry for Afterlight stays after uninstalling, because removing it needs an administrator. *Allow an app through firewall* removes it.
+- Someone who loses their phone and their recovery codes can't sign in on that host again. They need a new account.
+- There is no way to reset a forgotten password.
 - The MSI can't tell a beta from the version it leads to, because Windows Installer knows only plain numbers. *Settings*, *Apps* shows 0.5.0 for 0.5.0-beta. Its window is in English, and installing for everyone works only from an administrator's prompt.
 - When the MSI is installed for everyone, copies that other people on the PC installed for themselves stay until they remove them.
 - Films watched away from the host reach it later as one stretch, dated by when they were last played.

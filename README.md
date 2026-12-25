@@ -90,13 +90,13 @@ Get-FileHash .\Afterlight-Cinema-0.5.0-beta-setup.exe
 ## Your first watch party
 
 **If you're hosting**
-1. Choose **Host from this PC**, and allow Afterlight on *private networks* when Windows Firewall asks.
+1. Choose **Host from this PC**, pick who can reach it, and allow Afterlight on *private networks* when Windows Firewall asks.
 2. Create a room, press **Invite** and send the link to your friends.
 3. Drop a film, or a season's folder, into the room. Point at it and press play.
 
 **If you're joining**
 1. Click the invitation link, or choose **Join a friend** and paste it. In Discord, where such links can't be clicked, paste it.
-2. Pick a name and a password. That's all.
+2. Pick a name and a password. The host then lets you in.
 
 The host's PC has to stay on while you use the rooms. **In different homes** you also need Tailscale, a free private network. Afterlight shows the steps under *Settings*, *Hosting*, *Show me how*, and so does the [hosting guide](HOSTING_GUIDE.md).
 
@@ -172,6 +172,7 @@ The full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and measurements are in 
 | "Couldn't reach the host" | Is their Afterlight open? In different homes, follow the [hosting guide](HOSTING_GUIDE.md), then create a **new** invitation |
 | Sound but no picture | *Settings*, *Transfers and performance*, *Open video in its own window* |
 | Friends buffer | They can press the button beside the reactions in the player and choose *Download and watch*. *Settings*, *Hosting* shows how each friend is connected |
+| Friends can't reach the host after an update | *Settings*, *Security* on the host's PC: open the network they come from |
 | A friend can't connect at all | *Settings*, *Hosting*, *Test* on their side says what is missing |
 | Ratings shows only anime | The host hasn't added a TMDB key |
 | "Not sure it fits" on a subtitle file | It's probably for another version. Adjust it under *Timing*, or try another file |
@@ -186,7 +187,7 @@ The full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and measurements are in 
 **Still stuck, or have an idea?** [Open an issue](https://github.com/fbindakheel/afterlight-cinema/issues/new/choose). It needs a free GitHub account; otherwise tell the friend who invited you. Please leave out invitation links, passwords, addresses and film titles. For a security problem, follow [SECURITY.md](SECURITY.md) instead.
 
 ## Privacy
-Films, messages, ratings and history stay on the PCs of the people involved. The host can read what happens in their rooms: traffic is encrypted on the way, but not end to end. [docs/NETWORKING.md](docs/NETWORKING.md) lists every outside service the app contacts and when. Share only what you have the right to share.
+Films, messages, ratings and history stay on the PCs of the people involved. The host can read what happens in their rooms: traffic is encrypted on the way, but not end to end. [docs/NETWORKING.md](docs/NETWORKING.md) lists every outside service the app contacts and when. Share only what you have the right to share. How the app is protected, and what it can't protect against, is in [SECURITY.md](SECURITY.md).
 
 ## For developers
 Rust, Tauri 2, React and libmpv. [Contributing](CONTRIBUTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Decisions](docs/DECISIONS.md) · [Changelog](CHANGELOG.md)

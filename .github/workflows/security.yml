@@ -1,7 +1,7 @@
 name: Security
 # Looks for known weaknesses in dependencies, leaked keys and risky code. Free tools, nothing leaves GitHub.
 on:
-  push: { branches: [claude/project-thread-ard1hv, main] }
+  push: { branches: [main] }
   pull_request:
   workflow_call: # Releases wait for this.
   workflow_dispatch:

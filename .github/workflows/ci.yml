@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [claude/project-thread-ard1hv, main, ratings, subtitles, watch-choice]
+    branches: [main, ratings, subtitles, watch-choice]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
   workflow_call: # Releases wait for this too.

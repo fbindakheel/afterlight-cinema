@@ -1,13 +1,15 @@
 # Networking
 | Port (TCP) | Purpose | Open when |
 |---|---|---|
-| 47800 | Rooms, chat, sync, relay | This PC is hosting |
-| 47801 | Files you shared | You're signed in to a host |
+| 47800 | Rooms, chat, sync, relay | This PC is hosting. On 127.0.0.1, and on each network you opened |
+| 47801 | Films you shared | You're signed in to a host and share something. On the same networks |
 | 11434, 127.0.0.1 or ::1 only | Afterlight → Ollama, for translation | While translating or testing, and when *Settings*, *Subtitles* is open. Ollama opens this port, not Afterlight |
 | random, 127.0.0.1 only | Player ↔ transfer | Always; needs a per-run secret |
 Voice uses UDP chosen by WebRTC.
 
-**Finding a path.** An invitation lists the host's home-network and private-network addresses, and public ones only if the host turned that on. All are tried at the same time, and only the PC with the pinned certificate counts. Once one has answered, the others get 0.06 to 1.2 s more, so a dead address costs nobody time.
+**Which networks are open.** None, until you choose in *Settings*, *Security*. Tailscale opens by itself, but only after `tailscale status` confirms that the address belongs to it, because phone networks use the same range. A home network is opened by the identity Windows gives it together with its address range, so a café with the same numbers stays closed. When Windows reports that an address came or went, that identity is asked for again. The internet has a switch of its own. Each address is listened on separately, and a connection from outside the opened network is dropped before any encryption. If Windows or Tailscale doesn't answer, the door stays shut.
+
+**Finding a path.** An invitation lists only addresses that are open. All are tried at the same time, and only the PC with the pinned certificate counts. Once one has answered, the others get 0.06 to 1.2 s more, so a dead address costs nobody time.
 
 **Choosing.** Home network first. Among the rest, a path measured at least 30 % faster wins; otherwise the shorter round trip, with a handicap for recent failures and a small preference for Tailscale, because nothing is then open to the internet. "Public" is never preferred for its name. When two kinds of path are left and neither has been measured in the last half hour, a transfer of at most 1 MB or 2 s over each decides.
 
@@ -23,7 +25,7 @@ Voice uses UDP chosen by WebRTC.
 
 **Order on the way out.** Every request says how urgent it is, by how many seconds of film the player still has: under 10, under 30, or more. While something more urgent is going out, the rest gets about 1 Mbps, enough to keep connections alive. The home network is exempt.
 
-**NAT.** *Open ports* asks the router by UPnP, only when pressed, then checks the router's outside address: a private or 100.64/10 address means CGNAT, and the app says so. There is no hole punching of our own; Tailscale does that well. IPv6 works like any other public address.
+**NAT.** Afterlight never asks a router to open anything; UPnP was removed in 0.6. There is no hole punching of our own; Tailscale does that well. IPv6 works like any other public address, and is closed like one.
 
 **Outside services contacted**
 | Service | When | What it learns |

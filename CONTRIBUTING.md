@@ -21,6 +21,10 @@ node tests/ui/quality.mjs /tmp/shots                 # smaller pictures for slow
 python3 tests/make_speech_film.py <speech.wav> /tmp/sf && node tests/ui/subtitles.mjs /tmp/sf /tmp/shots
 ```
 
+**Security checks** run on every change (`.github/workflows/security.yml`): known weaknesses in libraries, keys in the history, the workflows, Semgrep and CodeQL. `sudo python3 tests/attack.py` plays seven attackers against a copy in networks of its own. A release waits for all of them. When a finding is wrong, write why where the scanner reads it: `osv-scanner.toml`, `.gitleaks.toml` or `scripts/codeql_gate.py`, and in `SECURITY_AUDIT.md`. Never accept a true one.
+
+**Subtitle engine.** After changing its requirements, run `bash scripts/lock-worker.sh`, which writes the exact files and hashes the app installs.
+
 **Rules**
 - Permissions are decided on the server, never only in the interface. New actions need a test as a non-member.
 - Don't claim something works on hardware it wasn't run on. Put gaps in `KNOWN_ISSUES.md`.

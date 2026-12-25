@@ -1,10 +1,12 @@
 # Hosting guide
 Your PC keeps the rooms. Friends can connect while Afterlight is open on it. Nothing here costs money.
 
+**Your PC is closed until you choose who may reach it**, in *Settings*, *Security*, or when you set up hosting. New people then wait at the door until you, or a moderator, let them in.
+
 You don't choose a connection. Your invitation holds every way to reach your PC, and each friend's Afterlight tries them all at once, checks that it really is your PC, and uses the best one.
 
 ## Friends in your home
-Nothing to set up. When Windows Firewall asks, allow Afterlight on *private networks*.
+In *Settings*, *Security*, turn on your home network. When Windows Firewall asks, allow Afterlight on *private networks*.
 
 ## Friends in other homes: Tailscale
 Tailscale is a free private network. It needs no router changes, and nothing on your PC becomes open to the internet. You share **only this one PC**, not your home network. The same steps are in the app: *Settings*, *Hosting*, *Show me how*.
@@ -13,7 +15,7 @@ Tailscale is a free private network. It needs no router changes, and nothing on 
 1. Install Tailscale from [tailscale.com/download](https://tailscale.com/download) and sign in.
 2. Open [your list of machines](https://console.tailscale.com/admin/machines), press the three dots beside this PC, then **Share**.
 3. Copy the invite link and send it to your friend. Make one per friend, or turn on **Reusable link**. Treat it like a password.
-4. In Afterlight, check that *Settings*, *Hosting* says **Tailscale connected**. Then create a **new** invitation in your room and send it.
+4. In Afterlight, check that *Settings*, *Security* says **Reachable through Tailscale**. Then create a **new** invitation in your room and send it.
 
 **Each friend, once**
 1. Install Tailscale and sign in with their own account.
@@ -41,11 +43,12 @@ What people are watching always goes first. Limits are in *Settings*, *Transfers
 In new rooms a friend who wants to keep a copy asks first. You, a moderator or whoever shared the film can allow, pause or stop it. *Room settings*, *Ways to watch* changes the rules. **A finished download can't be taken back.** Rooms from before version 0.4 keep letting everyone download until you turn asking on.
 
 ## Without Tailscale: your public address
-For people who know their router. *Settings*, *Hosting*, *Advanced*:
-- **Open ports** asks the router to forward TCP 47800 and 47801, or forward them yourself and fill in *Public address*.
-- **Reachable from the internet** puts your public addresses, IPv6 included, into invitations.
+Not recommended, and only for people who know their router.
+1. *Settings*, *Security*: turn on **The internet**, and read the warning.
+2. Forward TCP 47800 and 47801 in your router yourself. Afterlight never changes a router or Windows Firewall.
+3. *Settings*, *Hosting*, *Addresses and ports*: fill in *Public address*. IPv6 addresses are added by themselves.
 
-The sign-in page is then open to the internet. An invitation is still needed to get in, and Afterlight never changes Windows Firewall or your router by itself. If the app reports CGNAT, your provider shares one address between customers: use Tailscale.
+Anyone in the world can then try to sign in. An invitation and your yes are still needed to get in. If your router's outside address starts with 100.64 to 100.127, your provider shares it between customers: use Tailscale.
 
 ## Is it working? A five-minute test with a friend
 1. You: *Settings*, *Hosting* shows **Hosting is on** and **Tailscale connected**.
@@ -59,7 +62,7 @@ If something is off, [open an issue](https://github.com/fbindakheel/afterlight-c
 | They see | It means |
 |---|---|
 | Tailscale isn't installed, or isn't connected | The next step is in the message |
-| Tailscale is on, but the host's PC didn't answer | Your Afterlight is closed, you haven't shared your PC in Tailscale, or Windows Firewall blocks it |
+| Tailscale is on, but the host's PC didn't answer | Your Afterlight is closed, Tailscale is off in *Settings*, *Security*, you haven't shared your PC in Tailscale, or Windows Firewall blocks it |
 | *Tailscale, relayed* and a low speed | Works, but download before watching |
 
 **Windows Firewall:** open *Firewall & network protection*, *Allow an app through firewall*, and check that Afterlight Cinema is allowed on private networks.
