@@ -262,7 +262,10 @@ pub fn login(app: &App, from: &From, v: Value) -> R<Value> {
         let right = check_two(&app.db.lock(), app, &id, &a.second)?;
         if !right {
             no("second");
-            return Err(ApiError(StatusCode::UNAUTHORIZED, format!("That code isn't right. {SECOND}")));
+            return Err(ApiError(
+                StatusCode::UNAUTHORIZED,
+                "That code isn't right. Enter the six digits from your authenticator app, or a recovery code.".into(),
+            ));
         }
     }
     app.wrong.lock().clear(&name, &net);
@@ -431,7 +434,9 @@ pub fn call(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
             }
             if !check_two(&c, app, me, &a.code)? {
                 app.wrong.lock().add(&key, &net);
-                return Err(ApiError::bad(format!("That code isn't right. {SECOND}")));
+                return Err(ApiError::bad(
+                    "That code isn't right. Enter the six digits from your authenticator app, or a recovery code.",
+                ));
             }
             app.wrong.lock().clear(&key, &net);
             if method == "two.codes" {

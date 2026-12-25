@@ -612,9 +612,10 @@ impl Engine {
             bail!("Afterlight's own folder can't be shared. It holds your sign-ins and messages.");
         }
         let t = p.to_string_lossy();
-        let tail = t.strip_prefix(r"\\?\").unwrap_or(&t);
-        let odd =
-            tail.starts_with(r"\\.\") || tail.to_lowercase().starts_with("globalroot") || tail.chars().skip(2).any(|c| c == ':');
+        let tail = t.strip_prefix("\\\\?\\").unwrap_or(&t);
+        let odd = tail.starts_with("\\\\.\\")
+            || tail.to_lowercase().starts_with("globalroot")
+            || tail.chars().skip(2).any(|c| c == ':');
         if !p.is_absolute() || (cfg!(windows) && odd) {
             bail!("That isn't a file or folder that can be shared.");
         }
