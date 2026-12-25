@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+[[allowlists]]
+description = "A public key made for one test. Its private half was thrown away."
+condition = "AND"
+paths = ['''crates/engine/src/update\.rs''']
+regexTarget = "line"
+regexes = ['''let key = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk''']

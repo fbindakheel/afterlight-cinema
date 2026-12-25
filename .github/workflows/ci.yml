@@ -1,24 +1,26 @@
 name: CI
 on:
   push:
-    branches: [main, ratings, subtitles, watch-choice]
+    branches: [claude/project-thread-ard1hv, main, ratings, subtitles, watch-choice]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
+  workflow_call: # Releases wait for this too.
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22, cache: npm, cache-dependency-path: apps/desktop/package-lock.json }
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: System libraries (retried, because package mirrors sometimes stall)
         timeout-minutes: 30
         run: |
@@ -34,6 +36,8 @@ jobs:
       - run: cargo test --locked
       - name: Page switching in a real browser
         run: cargo build --locked -p afterlight-devbridge && node tests/ui/navigation.mjs shots
+      - name: Who gets in, what they can do, and how it ends
+        run: node tests/ui/security.mjs shots
       - name: An open app at rest stays quiet
         run: node tests/ui/idle.mjs
       - name: Evenings together and the year in review
@@ -75,16 +79,17 @@ jobs:
         run: cargo test --locked -p afterlight-server live_kitsu -- --nocapture
         env: { AFTERLIGHT_TEST_LIVE: "1" }
       - name: Known vulnerabilities in Rust dependencies
-        run: cargo install cargo-audit --locked && cargo audit
+        run: cargo install cargo-audit@0.23.0 --locked && cargo audit
   speech:
     # The real speech model, in its smallest size, on a synthetic voice: from sound to lines in both languages.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with: { python-version: "3.12" }
       - name: System libraries (retried, because package mirrors sometimes stall)
         run: |
@@ -93,7 +98,7 @@ jobs:
             timeout 500 sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=5 install -y --no-install-recommends ffmpeg libmpv2 espeak-ng && exit 0
           done; exit 1
       - name: The same versions the app installs
-        run: pip install --require-hashes --only-binary :all: -r services/subtitle-worker/cpu.lock
+        run: "pip install --require-hashes --only-binary :all: -r services/subtitle-worker/cpu.lock"
       - name: Cutting and joining, without a model
         run: python3 tests/subtitle_worker.py
       - name: Speech becomes English and Arabic subtitles

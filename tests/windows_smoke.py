@@ -27,7 +27,7 @@ try:
         rpc(port, "settings.set", host_port=48200 + port % 10, peer_port=48210 + port % 10)
     rpc(7201, "conn.host", username="layla", display_name="Layla", password="moonlight-88"); print("ok  host: TLS server, database, Credential Manager")
     until("link", lambda: rpc(7201, "conn.status")["current"]["up"])
-    room = api(7201, "room.create", name="R")["id"]; link = rpc(7201, "invite.link", room=room)["link"]
+    room = api(7201, "room.create", name="R", ask=False)["id"]; link = rpc(7201, "invite.link", room=room)["link"]
     rpc(7202, "conn.join", link=link, username="omar", display_name="Omar", password="moonlight-88"); print("ok  join with pinned certificate")
     rpc(7201, "share.add", room=room, paths=[P + media])
     m = until("share", lambda: next(iter(api(7202, "media.list", room=room)), None)); print("ok  FFprobe, hashing, thumbnail:", m["title"], m["info"]["width"], "x", m["info"]["height"])

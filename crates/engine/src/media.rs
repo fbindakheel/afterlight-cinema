@@ -296,6 +296,17 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn downloads_are_marked() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("film.mkv");
+        std::fs::write(&p, "x").unwrap();
+        from_elsewhere(&p);
+        let mark = std::fs::read_to_string(d.path().join("film.mkv:Zone.Identifier")).unwrap();
+        assert!(mark.contains("ZoneId=3"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"x");
+    }
     #[test]
     fn a_list_is_not_a_film() {
         let d = tempfile::tempdir().unwrap();

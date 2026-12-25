@@ -1,0 +1,64 @@
+name: Security
+# Looks for known weaknesses in dependencies, leaked keys and risky code. Free tools, nothing leaves GitHub.
+on:
+  push: { branches: [claude/project-thread-ard1hv, main] }
+  pull_request:
+  workflow_call: # Releases wait for this.
+  workflow_dispatch:
+  schedule: [{ cron: "17 5 * * 1" }] # Weaknesses are found in old versions too.
+permissions:
+  contents: read
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      # Built from source by exact version. Go checks each against the public checksum log.
+      - run: |
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.8.1
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+        env: { GOTOOLCHAIN: auto }
+      - name: Known weaknesses in every library, for Rust, the interface and the subtitle engine
+        # osv-scanner.toml names what was looked at and accepted, with the reason.
+        run: osv-scanner scan source --config osv-scanner.toml -L Cargo.lock -L apps/desktop/package-lock.json -L requirements.txt:services/subtitle-worker/gpu.lock
+      - name: Keys or passwords, anywhere in the history
+        run: gitleaks git --no-banner --redact .
+      - name: The workflows themselves
+        run: pipx run --spec zizmor==1.33.1 zizmor --offline --min-severity medium .github
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/attest-build-provenance@v3
+        if: false
+        with: { subject-path: x }
+  code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - name: Semgrep
+        run: pipx run --spec semgrep==1.190.0 semgrep scan --metrics=off --error --severity ERROR --severity WARNING --config p/security-audit --config p/rust --config p/typescript --config p/react --config p/python --config p/github-actions .
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: { contents: read, security-events: write }
+    strategy:
+      fail-fast: false
+      matrix: { language: [rust, javascript-typescript, python, actions] }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: github/codeql-action/init@v4
+        with: { languages: "${{ matrix.language }}", build-mode: none, queries: security-extended }
+      - uses: github/codeql-action/analyze@v4
+        id: look
+        with: { category: "${{ matrix.language }}", output: found, upload: "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork && 'never' || 'always' }}" }
+      - name: Anything serious stops here
+        run: python3 scripts/codeql_gate.py found

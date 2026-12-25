@@ -1,0 +1,4 @@
+rules:
+  cache-poisoning:
+    # The build turns its caches off for a tag. The other jobs only test or publish files whose checksums they verify.
+    ignore: [windows.yml]

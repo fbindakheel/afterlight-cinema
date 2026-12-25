@@ -18,7 +18,7 @@ def until(f, s=120):
     raise SystemExit("timeout")
 a, t0 = run("a", 7301); print(f"engine start, first run: {t0:.0f} ms"); print(f"engine idle, not signed in: {rss(a.pid):.0f} MB, {load(a.pid, 15):.2f}% of one core")
 rpc(7301, "settings.set", host_port=48301, peer_port=48311); rpc(7301, "conn.host", username="layla", display_name="Layla", password="moonlight-88"); until(lambda: rpc(7301, "conn.status")["current"]["up"])
-room = api(7301, "room.create", name="R")["id"]; B, _ = run("b", 7302); rpc(7302, "settings.set", host_port=48302, peer_port=48312); rpc(7302, "conn.join", link=rpc(7301, "invite.link", room=room)["link"], username="omar", password="moonlight-88"); until(lambda: rpc(7302, "conn.status")["current"]["up"])
+room = api(7301, "room.create", name="R", ask=False)["id"]; B, _ = run("b", 7302); rpc(7302, "settings.set", host_port=48302, peer_port=48312); rpc(7302, "conn.join", link=rpc(7301, "invite.link", room=room)["link"], username="omar", password="moonlight-88"); until(lambda: rpc(7302, "conn.status")["current"]["up"])
 r = api(7301, "room.get", room=room); r["rules"]["approve"] = False; api(7301, "room.update", **{**r, "room": room})
 for p in (7301, 7302): rpc(p, "watch.open", room=room)
 print(f"hosting, 2 people in a room, nothing playing: {rss(a.pid):.0f} MB, {load(a.pid, 20):.2f}% of one core; guest {rss(B.pid):.0f} MB, {load(B.pid, 20):.2f}%")

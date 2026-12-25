@@ -8,7 +8,8 @@ curl -fsSLO "$MPV/sha256.txt"; F=$(grep -oE 'mpv-dev-lgpl-x86_64-[0-9]+-git-[0-9
 curl -fsSLO "$MPV/$F"; grep " $F\$" sha256.txt | sha256sum -c
 FF=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest; Z=ffmpeg-master-latest-win64-lgpl-shared.zip
 curl -fsSLO "$FF/$Z"; curl -fsSL "$FF/checksums.sha256" | grep " $Z\$" | sha256sum -c
-pip download uv==0.14.0 --platform win_amd64 --only-binary=:all: --no-deps -d uv >/dev/null
+echo 'uv==0.14.0 --hash=sha256:bf2aa77b0798ddc74520593c4a89f37deca603761eec08a792587a934f42ecb3' > uv.txt
+pip download -r uv.txt --require-hashes --platform win_amd64 --only-binary=:all: --no-deps -d uv >/dev/null
 mkdir -p "$L/ffmpeg" "$L/licenses/uv"; 7z x -y -ompv "$F" >/dev/null; cp mpv/libmpv-2.dll "$L/"
 # 7-Zip rather than unzip: Windows build machines have only the former. Relative paths keep Git Bash from rewriting them.
 7z e -y -off "$Z" -r ffmpeg.exe ffprobe.exe '*.dll' LICENSE.txt >/dev/null; rm ff/LICENSE.txt; cp ff/* "$L/ffmpeg/"
