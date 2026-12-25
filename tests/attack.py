@@ -53,7 +53,7 @@ class Pc(Net):
     def mem(s): return next(int(l.split()[1]) / 1024 for l in open(f"/proc/{s.k.pid}/smaps_rollup") if l.startswith("Private_Dirty"))
 
 
-TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); TLS.check_hostname = False; TLS.verify_mode = ssl.CERT_NONE # The attacker doesn't care who answers.
+TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); TLS.check_hostname = False; TLS.verify_mode = ssl.CERT_NONE; TLS.minimum_version = ssl.TLSVersion.TLSv1_2 # The attacker doesn't care who answers.
 def ask(at, path, body=None, token=None, head=None, method=None, port=PORT, timeout=20):
     c = http.client.HTTPSConnection(at, port, context=TLS, timeout=timeout)
     try:
