@@ -198,7 +198,8 @@ Accepted ones are written in the files the scanners read, each with its reason. 
 - `tailscale serve` or a port forward you set up yourself makes requests look as if they came from this PC. They still need a sign-in, and host controls stay closed.
 - The history keeps 5,000 entries, so a long flood can push old ones out.
 - If the key in Credential Manager is lost, two-step codes stop working on that host; recovery codes still do.
-- **The branch is public.** Anyone reading it can learn what 0.5.0-beta gets wrong before a fixed version is out.
+- **The branch was public for some hours on 25 December 2026.** Anyone who read it then can know what 0.5.0-beta gets wrong before a fixed version is out.
+- While the repository is private, CodeQL and GitHub's build records aren't free, so CodeQL pauses. All other checks go on. CodeQL last passed in all four languages on `f2ab31d`; after it only tests, workflows and documents changed.
 - Not tried: real Tailscale, two real homes, a real authenticator app, graphics cards, HDR, translations read by native speakers.
 
 ## Settings that are up to you

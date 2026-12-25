@@ -40,6 +40,8 @@ jobs:
       - name: Semgrep
         run: pipx run --spec semgrep==1.190.0 semgrep scan --metrics=off --error --severity ERROR --severity WARNING --config p/security-audit --config p/rust --config p/typescript --config p/react --config p/python --config p/github-actions .
   codeql:
+    # GitHub offers CodeQL for free only while the repository is public. A release needs it public as well.
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions: { contents: read, security-events: write }
