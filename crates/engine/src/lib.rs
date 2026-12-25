@@ -1214,7 +1214,7 @@ impl Engine {
                     "{}.{}.{}",
                     a.name,
                     b["lang"].as_str().unwrap_or(""),
-                    b["format"].as_str().unwrap_or("srt")
+                    subs::format_of(b["format"].as_str().unwrap_or(""))
                 )));
                 subgen::atomic_write(&p, body.as_bytes())?;
                 Ok(json!({"path": p}))

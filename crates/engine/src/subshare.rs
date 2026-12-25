@@ -30,7 +30,7 @@ const LOCAL: &str = "local:";
 
 impl Engine {
     fn local_path(&self, hash: &str) -> Result<PathBuf> {
-        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !is_hash(hash) {
             bail!("Unknown video.");
         }
         let d = self.dirs.data.join("my-subs");
@@ -59,7 +59,7 @@ impl Engine {
         if let Some(x) = id.strip_prefix(LOCAL) {
             let hash = x.split('/').next().unwrap_or("");
             let l = self.locals(hash).into_iter().find(|l| l.meta.id == id).ok_or_else(|| anyhow!("That track was removed."))?;
-            return Ok((l.meta.format, l.body));
+            return Ok((subs::format_of(&l.meta.format).into(), l.body));
         }
         let key = format!("{id}@{rev}");
         if let Some(x) = self.sub_bodies.lock().iter().find(|x| x.0 == key) {
@@ -71,12 +71,13 @@ impl Engine {
                 let l: Vec<Value> = serde_json::from_str(&x.subs).unwrap_or_default();
                 if let Some(s) = l.iter().find(|s| s["id"] == id) {
                     let get = |k: &str| s[k].as_str().unwrap_or("").to_string();
-                    return Ok((get("format"), get("body")));
+                    return Ok((subs::format_of(&get("format")).into(), get("body")));
                 }
             }
         }
         let v = self.link()?.call("sub.get", json!({"id": id})).await?;
-        let (f, b) = (v["format"].as_str().unwrap_or("srt").to_string(), v["body"].as_str().unwrap_or("").to_string());
+        let (f, b) =
+            (subs::format_of(v["format"].as_str().unwrap_or("")).to_string(), v["body"].as_str().unwrap_or("").to_string());
         let mut c = self.sub_bodies.lock();
         if c.len() >= 8 {
             c.remove(0);

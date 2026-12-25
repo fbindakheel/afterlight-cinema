@@ -1088,11 +1088,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 return Err(ApiError::bad("That file describes itself at too great a length."));
             }
             let man = B64S.decode(&a.manifest).map_err(|_| ApiError::bad("Damaged manifest."))?;
-            if a.hash.len() != 64
-                || !a.hash.bytes().all(|b| b.is_ascii_hexdigit())
-                || a.size == 0
-                || man.len() as u64 != a.size.div_ceil(CHUNK) * 32
-            {
+            if !is_hash(&a.hash) || a.size == 0 || man.len() as u64 != a.size.div_ceil(CHUNK) * 32 {
                 return Err(ApiError::bad("Damaged manifest."));
             }
             let thumb = a

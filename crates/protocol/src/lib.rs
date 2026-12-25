@@ -19,6 +19,16 @@ pub fn steady_ms() -> i64 {
     wall + t.elapsed().as_millis() as i64
 }
 
+/// What names a file everywhere: 64 lowercase hexadecimal digits, so it is always safe as a file name too.
+pub fn is_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+/// Whoever sends a film's description, the host included, can't make its name a path.
+fn hash_only<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if is_hash(&s) { Ok(s) } else { Err(serde::de::Error::custom("not a file's fingerprint")) }
+}
+
 macro_rules! wire { ($($i:item)*) => { $(
     #[derive(Debug, Clone, Serialize, Deserialize, TS)]
     #[ts(export, export_to = "../../../packages/shared-types/")]
@@ -176,7 +186,8 @@ wire! {
     }
     #[derive(Default)]
     pub struct Media {
-        pub id: String, pub room: String, pub hash: String,
+        pub id: String, pub room: String,
+        #[serde(deserialize_with = "hash_only")] pub hash: String,
         #[ts(type = "number")] pub size: u64,
         pub name: String, pub kind: String, pub title: String,
         pub season: Option<u32>, pub episode: Option<u32>, pub year: Option<u32>,
@@ -388,6 +399,19 @@ impl InviteLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_fingerprint_is_never_a_path() {
+        let read = |h: &str| {
+            let mut v = serde_json::to_value(Media { hash: "a".repeat(64), ..Default::default() }).unwrap();
+            v["hash"] = h.into();
+            serde_json::from_value::<Media>(v).is_ok()
+        };
+        assert!(read(&"0f".repeat(32)));
+        let up = format!("..\\{}", "a".repeat(61));
+        for bad in ["", "a", "../../x", r"\\server\share\x", r"C:\x", &"A".repeat(64), &"g".repeat(64), &up, &"a".repeat(65)] {
+            assert!(!read(bad), "{bad}");
+        }
+    }
     #[test]
     fn invite_roundtrip() {
         let l = InviteLink { h: vec!["100.64.0.1:47800".into()], f: "ab".into(), c: "K7QM-2XPA".into() };
