@@ -80,6 +80,16 @@ Most of the memory is WebView2. The working set counts pages that the processes 
 
 **Two people, one machine, film streamed between them:** players 42 ms apart (median, one frame), 125 ms at worst.
 
+**0.4.0-beta against 0.5.0-beta**, same kind of machine, one run each, all 7 processes. Runs differ by several MB.
+
+| | 0.4.0-beta | 0.5.0-beta |
+|---|---|---|
+| First start | 7.2 s | 7.9 s |
+| Memory, idle: private, working set | 130, 400 MB | 138, 409 MB |
+| Minimized | not measured | 138, 308 MB |
+| Processor, idle | 0.7 % of one core | 0.9 % |
+| Memory, playing: private | 260 MB | 262 MB |
+
 ## Page switching (Linux, Chrome, 820 changes)
 Median 10 ms, worst 39 ms, no long tasks, memory level at about 7 MB. Before the fix the whole interface disappeared during the first visit to a page.
 
