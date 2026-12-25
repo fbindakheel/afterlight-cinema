@@ -163,6 +163,8 @@ async fn four_ways_in_one_room() {
         .then_some(())
     })
     .await;
+    // On a slow machine all this takes long enough for the whole film to arrive, and then nothing is left to turn into a download.
+    go(both, "settings.set", json!({"down_limit_kbps": 2_000})).await;
     assert_eq!(keep.transfers.map.lock().values().next().unwrap().progress(), 0.0, "not a byte before the yes");
     let asks = api(a, "dl.asks", json!({"room": room})).await;
     assert_eq!(asks.as_array().unwrap().iter().filter(|x| x["state"] == "asked").count(), 2, "{asks}");
@@ -190,6 +192,8 @@ async fn four_ways_in_one_room() {
         both.transfers.map.lock().values().next().unwrap().view()["done"].as_u64().unwrap() >= had,
         "nothing is fetched twice"
     );
+    // The rest has to be there before the film ends: what follows changes files while it runs.
+    go(both, "settings.set", json!({"down_limit_kbps": 20_000})).await;
     // Someone late joins the running film.
     go(tardy, "watch.open", json!({"room": room})).await;
     choose(tardy, "stream").await;
@@ -213,6 +217,7 @@ async fn four_ways_in_one_room() {
     .await;
     until("the kept file is whole", 60, || async { both.store.file(&m.hash).filter(|f| f.origin == "download") }).await;
     assert_eq!(std::fs::read(both.store.file(&m.hash).unwrap().path).unwrap(), std::fs::read(&film_path).unwrap());
+    println!("BENCH the kept file was whole at {:?} s of 90", place(a));
     go(a, "play", json!({"action": "seek", "args": {"position": 5.0}})).await;
     until("still playing after the switch to the finished file", 20, || async {
         (plays(both, 6.0) && place(both).unwrap() < 40.0).then_some(())
