@@ -1,9 +1,10 @@
 //! Subtitles that appear while they are still being made. The film is heard in short pieces, each piece
 //! is translated a few lines at a time, and the scene being watched always goes first. Everything done is
 //! kept on disk, so a pause, a crash or a restart costs at most one piece.
+use crate::tools;
 use crate::{
     Engine,
-    media::{command, normalize_lang},
+    media::normalize_lang,
     ollama::{self, Fault, Kind},
     subgen::{Held, Helper, Job, MODELS, Talk, atomic_write, is_fault},
     subs::{self, Cue},
@@ -520,19 +521,18 @@ impl Live<'_> {
             let (from, to, last) = (self.border(i), self.border(i + 1), i + 1 >= self.parts());
             let start = (from - EDGE).max(0.0);
             let wav = self.work.join(format!("part{i}.wav"));
-            let mut c = command(&self.e.tool("ffmpeg"));
+            let mut c = tools::film(&self.e.tool("ffmpeg"));
             c.args(["-v", "error", "-y", "-ss", &format!("{start:.3}")]);
             if !last {
                 c.args(["-t", &format!("{:.3}", to + EDGE - start)]);
             }
-            let o = c
-                .arg("-i")
+            c.arg("-i")
                 .arg(self.film)
                 .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000"])
                 // Keeps the film's own times when the sound starts late or has holes.
                 .args(["-af", "aresample=async=1:first_pts=0", "-c:a", "pcm_s16le"])
-                .arg(&wav)
-                .output();
+                .arg(&wav);
+            let o = tools::run(&mut c, tools::Trust::Maker, Duration::from_secs(1800));
             tokio::pin!(o);
             let o = loop {
                 tokio::select! {
@@ -848,9 +848,13 @@ fn threads() -> usize {
 }
 /// The memory of the largest NVIDIA card, the only kind the speech model can use.
 async fn graphics_memory() -> Option<f64> {
-    let mut c = command(Path::new("nvidia-smi"));
-    let ask = c.args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]).output();
-    let o = tokio::time::timeout(Duration::from_secs(5), ask).await.ok()?.ok()?;
+    #[cfg(windows)]
+    let tool = &tools::system32("nvidia-smi.exe")?;
+    #[cfg(not(windows))]
+    let tool = Path::new("nvidia-smi");
+    let mut c = tools::command(tool);
+    c.args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]);
+    let o = tools::run(&mut c, tools::Trust::Helper, Duration::from_secs(5)).await.ok()?;
     let mb = String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse::<f64>().ok()).fold(0.0, f64::max);
     (o.status.success() && mb > 0.0).then_some(mb * 1_048_576.0)
 }

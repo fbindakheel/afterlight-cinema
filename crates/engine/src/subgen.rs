@@ -1,8 +1,9 @@
 //! The automatic subtitle pipeline: reuse embedded tracks, then sidecar files, and only then
 //! recognize speech and translate, all on this computer.
+use crate::tools;
 use crate::{
     Engine,
-    media::{command, normalize_lang},
+    media::normalize_lang,
     ollama::{self, Fault, Kind},
     subs::{self, Cue},
 };
@@ -24,6 +25,8 @@ pub struct Model {
     pub id: &'static str,
     pub name: &'static str,
     pub repo: &'static str,
+    /// The exact version, so a later change to the repository changes nothing here. Ollama keeps its own.
+    pub revision: &'static str,
     pub license: &'static str,
     pub bytes: u64,
     pub kind: &'static str,
@@ -34,6 +37,7 @@ pub const MODELS: &[Model] = &[
         id: "large-v3-turbo",
         name: "Whisper Large V3 Turbo",
         repo: "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+        revision: "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
         license: "MIT",
         bytes: 1_620_000_000,
         kind: "asr",
@@ -43,6 +47,7 @@ pub const MODELS: &[Model] = &[
         id: "large-v3",
         name: "Whisper Large V3",
         repo: "Systran/faster-whisper-large-v3",
+        revision: "edaa852ec7e145841d8ffdb056a99866b5f0a478",
         license: "MIT",
         bytes: 3_090_000_000,
         kind: "asr",
@@ -52,6 +57,7 @@ pub const MODELS: &[Model] = &[
         id: "small",
         name: "Whisper Small",
         repo: "Systran/faster-whisper-small",
+        revision: "536b0662742c02347bc0e980a01041f333bce120",
         license: "MIT",
         bytes: 486_000_000,
         kind: "asr",
@@ -61,6 +67,7 @@ pub const MODELS: &[Model] = &[
         id: "gemma4",
         name: "Gemma 4 12B",
         repo: "gemma4:12b",
+        revision: "",
         license: "Apache 2.0",
         bytes: 8_000_000_000,
         kind: "llm",
@@ -70,6 +77,7 @@ pub const MODELS: &[Model] = &[
         id: "hy-mt2",
         name: "Hy-MT2 7B",
         repo: "hf.co/tencent/Hy-MT2-7B-GGUF:Q6_K",
+        revision: "",
         license: "Apache 2.0",
         bytes: 6_160_000_000,
         kind: "llm",
@@ -79,6 +87,7 @@ pub const MODELS: &[Model] = &[
         id: "madlad-3b",
         name: "MADLAD-400 3B",
         repo: "Nextcloud-AI/madlad400-3b-mt-ct2-int8",
+        revision: "aa32bbdeba7880eff2096ec044cb155a340a9400",
         license: "Apache 2.0",
         bytes: 2_960_000_000,
         kind: "mt",
@@ -276,7 +285,7 @@ pub(crate) fn is_fault(e: &anyhow::Error) -> bool {
 pub(crate) struct Helper {
     pipe: tokio::process::ChildStdin,
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
-    _child: tokio::process::Child,
+    _child: tools::Kid,
 }
 impl Helper {
     pub async fn send(&mut self, v: &Value) -> Result<()> {
@@ -359,33 +368,34 @@ impl Engine {
         let (uv, venv) = (self.tool("uv"), self.ai_dir().join("venv"));
         std::fs::create_dir_all(self.ai_dir())?;
         let py = venv.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-        let mut pk = vec![
-            "faster-whisper==1.2.1",
-            "ctranslate2==4.9.4",
-            "av==19.1.0",
-            "onnxruntime==1.29.0",
-            "tokenizers==0.23.3",
-            "sentencepiece==0.2.3",
-            "huggingface_hub==2.8.0",
-        ];
-        if gpu {
-            pk.extend(["nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"]);
-        }
+        // Exact files with their hashes, built into the app. Only ready-made ones: building one would run its code.
+        let list = if gpu {
+            include_str!("../../../services/subtitle-worker/gpu.lock")
+        } else {
+            include_str!("../../../services/subtitle-worker/cpu.lock")
+        };
+        let lock = self.ai_dir().join("packages.lock");
+        std::fs::write(&lock, list)?;
         for args in [
             vec!["venv".to_string(), "--python".into(), "3.12".into(), "--clear".into(), venv.to_string_lossy().into()],
             [
                 vec!["pip".to_string(), "install".into(), "--python".into(), py.to_string_lossy().into()],
-                pk.iter().map(|s| s.to_string()).collect(),
+                ["--require-hashes", "--only-binary", ":all:", "--default-index", "https://pypi.org/simple", "-r"]
+                    .map(String::from)
+                    .to_vec(),
+                vec![lock.to_string_lossy().into()],
             ]
             .concat(),
         ] {
             let installing = args[0] == "pip";
-            let mut c = command(&uv);
-            let run = c
-                .args(&args)
+            let mut c = tools::command(&uv);
+            c.args(&args)
+                // Settings another program left for uv don't decide what is installed here.
+                .env("UV_NO_CONFIG", "1")
+                .env("UV_PYTHON_PREFERENCE", "only-managed")
                 .env("UV_CACHE_DIR", self.ai_dir().join("uv-cache"))
-                .env("UV_PYTHON_INSTALL_DIR", self.ai_dir().join("python"))
-                .output();
+                .env("UV_PYTHON_INSTALL_DIR", self.ai_dir().join("python"));
+            let run = tools::run(&mut c, tools::Trust::Helper, Duration::from_secs(6 * 3600));
             tokio::pin!(run);
             let o = loop {
                 tokio::select! {
@@ -439,15 +449,19 @@ impl Engine {
                 e.ensure_runtime(|v| set(&e, v)).await?;
                 set(&e, json!({"stage": "download", "progress": 0.0}));
                 let mut last = 0.0;
-                e.worker(json!({"cmd": "download", "repo": m.repo, "dir": e.model_dir(m.id)}), &AtomicBool::new(false), |v| {
-                    if v["e"] == "progress" {
-                        let p = v["p"].as_f64().unwrap_or(0.0);
-                        if p - last > 0.005 {
-                            last = p;
-                            set(&e, json!({"stage": "download", "progress": p}));
+                e.worker(
+                    json!({"cmd": "download", "repo": m.repo, "revision": m.revision, "dir": e.model_dir(m.id)}),
+                    &AtomicBool::new(false),
+                    |v| {
+                        if v["e"] == "progress" {
+                            let p = v["p"].as_f64().unwrap_or(0.0);
+                            if p - last > 0.005 {
+                                last = p;
+                                set(&e, json!({"stage": "download", "progress": p}));
+                            }
                         }
-                    }
-                })
+                    },
+                )
                 .await
             }
             .await;
@@ -488,7 +502,7 @@ impl Engine {
         let py = self
             .python()
             .ok_or_else(|| anyhow!("The subtitle engine isn't installed yet. Install it in Settings, under Subtitles."))?;
-        let mut c = command(&py);
+        let mut c = tools::command(&py);
         c.arg("-I")
             .arg("-u")
             .arg(self.dirs.resources.join("subtitle-worker/worker.py"))
@@ -496,7 +510,7 @@ impl Engine {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .env("PYTHONUTF8", "1");
-        let mut child = c.spawn().context("The subtitle engine couldn't start.")?;
+        let mut child = tools::spawn(&mut c, tools::Trust::Helper).context("The subtitle engine couldn't start.")?;
         let mut h = Helper {
             pipe: child.stdin.take().unwrap(),
             lines: BufReader::new(child.stdout.take().unwrap()).lines(),
@@ -639,13 +653,13 @@ impl Engine {
             j.check()?;
             let ass = t.codec == "ass" || t.codec == "ssa";
             let out = work.join(format!("track{}.{}", t.index, if ass { "ass" } else { "srt" }));
-            let o = command(&self.tool("ffmpeg"))
-                .args(["-v", "error", "-y", "-i"])
+            let mut c = tools::film(&self.tool("ffmpeg"));
+            c.args(["-v", "error", "-y", "-i"])
                 .arg(&path)
                 .args(["-map", &format!("0:{}", t.index), "-c:s", if ass { "copy" } else { "srt" }])
-                .arg(&out)
-                .output()
-                .await?;
+                .arg(&out);
+            // Reads the whole film, which on a slow disk takes a while.
+            let o = tools::run(&mut c, tools::Trust::Maker, Duration::from_secs(3600)).await?;
             if !o.status.success() {
                 continue;
             }
@@ -1065,12 +1079,10 @@ impl Engine {
             "ass" | "ssa" => ("ass", subs::decode(&raw)),
             "srt" | "vtt" => ("srt", subs::to_srt(&subs::parse(&subs::decode(&raw)))),
             _ => {
-                let o = command(&self.tool("ffmpeg"))
-                    .args(["-v", "error", "-i"])
-                    .arg(f)
-                    .args(["-f", "srt", "pipe:1"])
-                    .output()
-                    .await?;
+                crate::media::own_content(f)?;
+                let mut c = tools::film(&self.tool("ffmpeg"));
+                c.args(["-v", "error", "-i"]).arg(f).args(["-f", "srt", "pipe:1"]);
+                let o = tools::run(&mut c, tools::Trust::Reader, Duration::from_secs(60)).await?;
                 if !o.status.success() {
                     bail!("That subtitle format isn't supported.");
                 }

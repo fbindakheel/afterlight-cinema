@@ -1,5 +1,7 @@
 //! Which networks other PCs may come in from. Everything is closed until it is opened by name: a private network by
 //! the person, the internet only with a setting of its own, and Tailscale once Tailscale confirms that this PC is on it.
+#[cfg(windows)]
+use crate::tools;
 use crate::{Engine, address_kind, paths::kind_of};
 use afterlight_server::gate::Net;
 use serde::Serialize;
@@ -53,10 +55,11 @@ fn read_profiles(v: &Value) -> HashMap<String, Profile> {
 }
 #[cfg(windows)]
 async fn profiles() -> Option<HashMap<String, Profile>> {
-    let shell = crate::media::system32("WindowsPowerShell\\v1.0\\powershell.exe")?;
+    let shell = tools::system32("WindowsPowerShell\\v1.0\\powershell.exe")?;
     let ask = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ConvertTo-Json -Compress @(Get-NetConnectionProfile | Select-Object InterfaceAlias,Name,InstanceID,@{n='NetworkCategory';e={[int]$_.NetworkCategory}})";
-    let run = crate::media::command(&shell).args(["-NoProfile", "-NonInteractive", "-Command", ask]).output();
-    let o = tokio::time::timeout(std::time::Duration::from_secs(20), run).await.ok()?.ok()?;
+    let mut c = tools::command(&shell);
+    c.args(["-NoProfile", "-NonInteractive", "-Command", ask]);
+    let o = tools::run(&mut c, tools::Trust::Helper, std::time::Duration::from_secs(20)).await.ok()?;
     Some(read_profiles(&serde_json::from_slice(&o.stdout).ok()?))
 }
 #[cfg(not(windows))]
@@ -70,14 +73,16 @@ async fn profiles() -> Option<HashMap<String, Profile>> {
 #[cfg(windows)]
 async fn firewall() -> Value {
     async fn on(profile: &str) -> Option<bool> {
-        let reg = crate::media::system32("reg.exe")?;
+        let reg = tools::system32("reg.exe")?;
         // A company's rule counts before the PC's own setting.
         for root in [
             "SOFTWARE\\Policies\\Microsoft\\WindowsFirewall",
             "SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy",
         ] {
             let key = format!("HKLM\\{root}\\{profile}");
-            let o = crate::media::command(&reg).args(["query", &key, "/v", "EnableFirewall"]).output().await.ok()?;
+            let mut c = tools::command(&reg);
+            c.args(["query", &key, "/v", "EnableFirewall"]);
+            let o = tools::run(&mut c, tools::Trust::Reader, std::time::Duration::from_secs(10)).await.ok()?;
             if let Some(on) = read_switch(&String::from_utf8_lossy(&o.stdout)) {
                 return Some(on);
             }

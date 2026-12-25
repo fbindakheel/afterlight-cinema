@@ -4,8 +4,9 @@
 //!
 //! Only on the PC that shared the episodes, one file at a time and below normal priority. The answer is a pair of
 //! times and how sure it is. Nothing is ever skipped by itself, and times set by a person are never touched.
+use crate::Engine;
 use crate::check::{STEP, hear, sketch_differs};
-use crate::{Engine, media};
+use crate::tools;
 use afterlight_protocol::*;
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -317,7 +318,9 @@ impl Engine {
     }
 }
 async fn chapters(ffprobe: &Path, p: &Path) -> Vec<(f64, f64, String)> {
-    let o = media::command(ffprobe).args(["-v", "error", "-of", "json", "-show_chapters"]).arg(p).output().await;
+    let mut c = tools::film(ffprobe);
+    c.args(["-v", "error", "-of", "json", "-show_chapters"]).arg(p);
+    let o = tools::run(&mut c, tools::Trust::Reader, std::time::Duration::from_secs(60)).await;
     let v: Value = o.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
     let t = |x: &Value| x.as_str().and_then(|s| s.parse::<f64>().ok()).filter(|x| x.is_finite());
     let one = |c: &Value| Some((t(&c["start_time"])?, t(&c["end_time"])?, c["tags"]["title"].as_str()?.to_string()));

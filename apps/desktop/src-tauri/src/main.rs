@@ -62,15 +62,20 @@ fn invitation_links(engine: State<'_, Eng>, on: Option<bool>) -> links::Owner {
 }
 /// Opens Explorer with the file selected. Files are never launched from here.
 #[tauri::command]
-fn reveal(path: String) -> Result<(), String> {
+fn reveal(engine: State<'_, Eng>, path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
+    if !engine.may_show(&p) {
+        return Err("Afterlight doesn't open that folder.".into());
+    }
     if !p.is_absolute() || !p.exists() {
         return Err("That file has been moved or deleted.".into());
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let mut c = std::process::Command::new("explorer.exe");
+        let mut c = std::process::Command::new(
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("explorer.exe"),
+        );
         if p.is_dir() {
             c.arg(&p);
         } else {

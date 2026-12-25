@@ -776,7 +776,7 @@ impl Engine {
             p.set("cache-secs", if low { 26 } else { 3600 })?;
             p.set("network-timeout", if low { 0 } else { 60 })?;
             // Only for the playlist this app writes itself, whose pieces are checked to be nothing but video.
-            p.set("access-references", if low { "yes" } else { "no" })?;
+            p.only(low)?;
             p.set("start", format!("{:.3}", (expected(&pb, clock()) + shift).max(0.0)))?;
             p.cmd(&["loadfile", &src, "replace"])?;
             self.apply_volume();

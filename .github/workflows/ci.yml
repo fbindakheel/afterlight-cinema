@@ -93,7 +93,7 @@ jobs:
             timeout 500 sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=5 install -y --no-install-recommends ffmpeg libmpv2 espeak-ng && exit 0
           done; exit 1
       - name: The same versions the app installs
-        run: pip install faster-whisper==1.2.1 ctranslate2==4.9.4 av==19.1.0 onnxruntime==1.29.0 tokenizers==0.23.3 huggingface_hub==2.8.0
+        run: pip install --require-hashes --only-binary :all: -r services/subtitle-worker/cpu.lock
       - name: Cutting and joining, without a model
         run: python3 tests/subtitle_worker.py
       - name: Speech becomes English and Arabic subtitles

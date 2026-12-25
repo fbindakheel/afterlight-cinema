@@ -917,6 +917,9 @@ impl Engine {
         }
         moved.context("The file finished downloading but couldn't be moved into place.")?;
         let kept = *t.kind.lock() == Kind::Download;
+        if kept {
+            crate::media::from_elsewhere(&dest);
+        }
         let serve = self.store.settings().serve_downloads;
         self.store.add_file(&t.media.hash, &t.host, &dest, if kept { "download" } else { "cache" }, serve && kept)?;
         self.doors_soon();
@@ -1366,6 +1369,7 @@ impl Engine {
         })
         .await?;
         moved.context("Couldn't put the film in the download folder.")?;
+        crate::media::from_elsewhere(&dest);
         let serve = self.store.settings().serve_downloads;
         self.store.add_file(&m.hash, &link.fp(), &dest, "download", serve)?;
         self.doors_soon();

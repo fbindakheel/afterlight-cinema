@@ -18,6 +18,7 @@ pub mod subs;
 pub mod subshare;
 pub mod timing;
 pub mod tls;
+pub mod tools;
 pub mod transfer;
 pub mod update;
 pub mod usage;
@@ -585,14 +586,13 @@ impl Engine {
         }
         let mut files = vec![];
         for p in &paths {
+            self.may_share(p)?;
             let mut v = vec![];
             walk(p, 0, &mut v);
-            // Subtitle files inside a folder belong to their videos and are picked up automatically.
+            // A folder stands for the films, music and pictures in it. Whatever else lies there is shared only when it
+            // is chosen itself. Subtitle files belong to their videos and are picked up automatically.
             if p.is_dir() {
-                v.retain(|f| {
-                    !["srt", "ass", "ssa", "vtt", "sub", "idx", "nfo", "txt"]
-                        .contains(&f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default().as_str())
-                });
+                v.retain(|f| media::is_media(f));
             }
             files.extend(v);
         }
@@ -603,6 +603,27 @@ impl Engine {
             self.share_one(room.clone(), f.clone());
         }
         Ok(json!({"count": files.len()}))
+    }
+    /// Afterlight's own folder holds sign-ins and messages. Devices, and streams hidden behind a file's name, aren't files.
+    fn may_share(&self, p: &Path) -> Result<()> {
+        let real = p.canonicalize().context("That file has been moved or deleted.")?;
+        let own = |d: &Path| d.canonicalize().is_ok_and(|d| real.starts_with(&d) || d.starts_with(&real));
+        if own(&self.dirs.data) {
+            bail!("Afterlight's own folder can't be shared. It holds your sign-ins and messages.");
+        }
+        let t = p.to_string_lossy();
+        let tail = t.strip_prefix(r"\\?\").unwrap_or(&t);
+        let odd =
+            tail.starts_with(r"\\.\") || tail.to_lowercase().starts_with("globalroot") || tail.chars().skip(2).any(|c| c == ':');
+        if !p.is_absolute() || (cfg!(windows) && odd) {
+            bail!("That isn't a file or folder that can be shared.");
+        }
+        Ok(())
+    }
+    /// Whether the interface may have Explorer show this: something Afterlight keeps or shares, or its own folders.
+    pub fn may_show(&self, p: &Path) -> bool {
+        let dirs = [self.download_dir(), self.dirs.pictures.clone(), self.dirs.data.clone()];
+        dirs.iter().any(|d| p == d) || self.store.files().iter().any(|f| f.path == p)
     }
     fn share_one(self: &Arc<Self>, room: String, path: PathBuf) {
         let id = afterlight_server::auth::random_id();

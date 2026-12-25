@@ -6,7 +6,7 @@
   "app": {
     "windows": [{ "label": "main", "title": "Afterlight Cinema", "width": 1360, "height": 860, "minWidth": 980, "minHeight": 620, "center": true, "transparent": true, "visible": false, "theme": "Dark", "backgroundColor": [0, 0, 0, 0],
       "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,WebRtcHideLocalIpsWithMdns --autoplay-policy=no-user-gesture-required" }],
-    "security": { "csp": "default-src 'self'; img-src 'self' data: blob: https://image.tmdb.org https://www.themoviedb.org https://media.kitsu.app https://media.kitsu.io; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'", "freezePrototype": false }
+    "security": { "csp": "default-src 'self'; img-src 'self' data: blob: https://image.tmdb.org https://www.themoviedb.org https://media.kitsu.app https://media.kitsu.io; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'", "freezePrototype": true }
   },
   "plugins": { "deep-link": { "desktop": { "schemes": ["afterlight"] } } },
   "bundle": { "active": true, "category": "Entertainment", "shortDescription": "Private watch parties with friends", "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico", "icons/icon.png"] }

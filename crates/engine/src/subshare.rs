@@ -2,7 +2,8 @@
 //!
 //! A file can stay on this PC ("only me") or go to everyone through the host. Either way its text is
 //! kept exactly as it was, and its timing is a separate, reversible list of changes.
-use crate::{Engine, media::command, subgen, subs, timing};
+use crate::tools;
+use crate::{Engine, subgen, subs, timing};
 use afterlight_protocol::*;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -337,16 +338,15 @@ impl Engine {
         crate::media::own_content(path)?;
         // In surround sound, dialogue has the center speaker nearly to itself.
         let front = m.info.audio.first().is_some_and(|a| a.channels >= 6);
-        let mut c = command(&self.tool("ffmpeg"))
-            .args(["-v", "error", "-i"])
+        let mut c = tools::film(&self.tool("ffmpeg"));
+        c.args(["-v", "error", "-i"])
             .arg(path)
             .args(["-map", "0:a:0", "-vn", "-sn", "-dn"])
             .args(if front { ["-af", "pan=mono|c0=FC"] } else { ["-ac", "1"] })
             .args(["-ar", "16000", "-f", "s16le", "pipe:1"])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("The audio tool couldn't start.")?;
+            .stderr(Stdio::null());
+        let mut c = tools::spawn(&mut c, tools::Trust::Reader).context("The audio tool couldn't start.")?;
         let out = tokio::io::BufReader::with_capacity(1 << 16, c.stdout.take().unwrap());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let (stop, long) = (cancel.clone(), m.info.duration.max(1.0));

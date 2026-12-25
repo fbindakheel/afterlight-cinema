@@ -1,7 +1,8 @@
 //! Choosing how to reach another PC. Every known address is tried at the same time; whoever answers with the
 //! right certificate is a candidate. Home network first, then whichever of the rest is really better,
 //! by what was measured rather than by its name. A path in use is only given up for a clear gain.
-use crate::{Engine, address_kind, media::command};
+use crate::tools;
+use crate::{Engine, address_kind};
 use afterlight_protocol::*;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
@@ -176,9 +177,9 @@ impl Engine {
             crate::local_ips().iter().map(|i| i.to_string()).filter(|i| kind_of(&format!("{i}:1")) == "tailscale").collect();
         let mut t = match tailscale_exe() {
             Some(exe) => {
-                let run = command(&exe).args(["status", "--json"]).output();
-                match tokio::time::timeout(Duration::from_secs(5), run).await {
-                    Ok(Ok(o)) => serde_json::from_slice(&o.stdout)
+                let mut c = tools::command(&exe);
+                match tools::run(c.args(["status", "--json"]), tools::Trust::Helper, Duration::from_secs(5)).await {
+                    Ok(o) => serde_json::from_slice(&o.stdout)
                         .map(|v| read_tailscale(&v))
                         .unwrap_or(Tailscale { state: "stopped".into(), ..Default::default() }),
                     _ => Tailscale { state: "stopped".into(), ..Default::default() },
