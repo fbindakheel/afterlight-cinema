@@ -8,6 +8,9 @@
     ${IfNot} ${Silent}
       MessageBox MB_ICONINFORMATION|MB_OK "Afterlight Cinema is already installed for everyone on this PC. Remove that copy in Windows Settings first. Your rooms and settings stay."
     ${EndIf}
+    ; The folder was made just before this. Only an empty one goes.
+    SetOutPath "$TEMP"
+    RMDir "$INSTDIR"
     SetErrorLevel 2
     Quit
   ${EndIf}
@@ -20,6 +23,8 @@
       ${IfNot} ${Silent}
         MessageBox MB_ICONEXCLAMATION|MB_OK "The copy installed from the MSI couldn't be removed (code $1). Close Afterlight, then try again."
       ${EndIf}
+      SetOutPath "$TEMP"
+      RMDir "$INSTDIR"
       SetErrorLevel 2
       Quit
     ${EndIf}
