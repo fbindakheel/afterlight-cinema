@@ -14,9 +14,9 @@ Private watch parties for Windows: films in step, voice and chat, and Arabic and
 [![Downloads](https://img.shields.io/github/downloads/fbindakheel/afterlight-cinema/total?color=9a8cff)](https://github.com/fbindakheel/afterlight-cinema/releases)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
 
-### [⬇ Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.4.0-beta/Afterlight-Cinema-0.4.0-beta-setup.exe)
+### [⬇ Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta-setup.exe)
 
-[Portable version, no installation](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.4.0-beta/Afterlight-Cinema-0.4.0-beta-portable.zip) · [All releases and checksums](https://github.com/fbindakheel/afterlight-cinema/releases) · [Report a problem](https://github.com/fbindakheel/afterlight-cinema/issues/new/choose)
+[Portable version, no installation](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta-portable.zip) · [All releases and checksums](https://github.com/fbindakheel/afterlight-cinema/releases) · [Report a problem](https://github.com/fbindakheel/afterlight-cinema/issues/new/choose)
 
 </div>
 
@@ -47,13 +47,20 @@ Private watch parties for Windows: films in step, voice and chat, and Arabic and
 
 ## Install
 
-1. **[Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.4.0-beta/Afterlight-Cinema-0.4.0-beta-setup.exe)** and open it.
+1. **[Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta-setup.exe)** and open it.
 2. Windows shows *Windows protected your PC*. This appears because the app isn't signed: a signing certificate costs money every year. Choose **More info**, then **Run anyway**.
 3. Open **Afterlight Cinema** from the Start menu.
 
 It installs for you only, asks for no administrator rights, and brings everything it needs. You don't need a GitHub account.
 
-**Portable:** unzip [this file](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.4.0-beta/Afterlight-Cinema-0.4.0-beta-portable.zip) anywhere and open `afterlight-cinema.exe`. It uses the same settings folder as the installed app.
+**Portable:** unzip [this file](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta-portable.zip) anywhere and open `afterlight-cinema.exe`. It uses the same settings folder as the installed app.
+
+**MSI:** [this file](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta.msi) is for people who manage PCs, or prefer it. It also installs for you only, without an administrator, and takes the place of a copy from the normal installer, or the other way round. Your data stays.
+```
+msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn                          silently, for you
+msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn DESKTOPSHORTCUT=0        without a desktop shortcut
+msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn ALLUSERS=1               for everyone, from an administrator's prompt
+```
 
 **Updating:** run the newer installer over the old one. Rooms, history, ratings and settings stay. The host should update first.
 
@@ -63,7 +70,7 @@ It installs for you only, asks for no administrator rights, and brings everythin
 
 Download `SHA256SUMS.txt` from the same release, then run this in PowerShell and compare:
 ```powershell
-Get-FileHash .\Afterlight-Cinema-0.4.0-beta-setup.exe
+Get-FileHash .\Afterlight-Cinema-0.5.0-beta-setup.exe
 ```
 </details>
 

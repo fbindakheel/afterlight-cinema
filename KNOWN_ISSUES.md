@@ -17,10 +17,11 @@
 - The ten translations were written with AI and checked by machine for gaps, lost placeholders and layout. No native speaker has read them all yet. Corrections are welcome: each is one line in `apps/desktop/src/locales`.
 
 ## Planned, not there yet
-- MSI installer. Not validated, so not offered.
 - Push-to-talk works only while Afterlight is the active window.
 
 ## Limits to know about
+- The MSI can't tell a beta from the version it leads to, because Windows Installer knows only plain numbers. *Settings*, *Apps* shows 0.5.0 for 0.5.0-beta. Its window is in English, and installing for everyone works only from an administrator's prompt.
+- When the MSI is installed for everyone, copies that other people on the PC installed for themselves stay until they remove them.
 - Films watched away from the host reach it later as one stretch, dated by when they were last played.
 - Who watched with whom is known from version 0.5 on. Older records show who saw a film in a room, but add nothing to *Who you watched with most*.
 - Dolby Vision films are offered only at original quality, and smaller versions carry the first four soundtracks in stereo. Both the sharer and the friend need 0.5.

@@ -216,6 +216,12 @@ fn installed_as() -> Kind {
         Kind::Portable
     }
 }
+/// The MSI can put Afterlight where everyone on the PC finds it. Replacing that copy takes an administrator, whom Windows asks.
+#[cfg(windows)]
+fn for_everyone() -> bool {
+    let exe = std::env::current_exe().unwrap_or_default();
+    std::env::var_os("ProgramFiles").is_some_and(|p| exe.starts_with(p))
+}
 /// The engine has just checked this file's signature and still holds on to it.
 #[cfg(windows)]
 fn run_installer(p: &std::path::Path, kind: Kind, again: bool) -> anyhow::Result<()> {
@@ -223,11 +229,13 @@ fn run_installer(p: &std::path::Path, kind: Kind, again: bool) -> anyhow::Result
     let (file, args) = if kind == Kind::Msi {
         let root = std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into());
         let how = if again { "/passive AUTOLAUNCHAPP=True" } else { "/quiet" };
-        (PathBuf::from(root).join("System32\\msiexec.exe"), format!("/i \"{}\" {how} /norestart", p.display()))
+        let all = if for_everyone() { " ALLUSERS=1" } else { "" };
+        (PathBuf::from(root).join("System32\\msiexec.exe"), format!("/i \"{}\" {how}{all} /norestart", p.display()))
     } else {
         (p.to_path_buf(), if again { "/P /UPDATE /R" } else { "/S /UPDATE" }.to_string())
     };
-    let (verb, file, args) = (w("open".as_ref()), w(file.as_os_str()), w(args.as_ref()));
+    let (verb, file, args) =
+        (w(if kind == Kind::Msi && for_everyone() { "runas" } else { "open" }.as_ref()), w(file.as_os_str()), w(args.as_ref()));
     let r = unsafe {
         let none = std::ptr::null();
         windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), none, 1)

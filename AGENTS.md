@@ -36,6 +36,8 @@ cargo run -p afterlight-devbridge -- 7400 /tmp/person-a apps/desktop/dist
 ```
 For a second person, use another port and another profile folder, and give that profile its own `host_port` and `peer_port` in settings. Never point a test at `%LOCALAPPDATA%\app.afterlight.cinema`: that is the owner's real data.
 
+The MSI: add `--bundles nsis,msi` and a plain version number, as `.github/workflows/windows.yml` does. Its life is tested by `tests/windows_msi.mjs`, on Windows only.
+
 Windows app: `bash scripts/fetch-runtime.sh`, then `cd apps/desktop && npm ci && npx tauri build`.
 
 ## Check it

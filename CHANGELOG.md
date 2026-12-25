@@ -34,6 +34,10 @@
 - The installer registers the links. The portable version does it itself when no other copy has them, and *Settings*, *About* can turn that off.
 - Pasting a link or a room code works as before.
 
+**An MSI as well**
+- For people who manage PCs or prefer one. For you only and without an administrator, or for everyone with `ALLUSERS=1`; silent with `/qn`. It takes the place of a copy from the normal installer and the other way round, so there are never two. Rooms and settings always stay.
+- The normal installer speaks the app's eleven languages. The MSI speaks English.
+
 **Your language**
 - The whole app now speaks العربية, Español, Français, Deutsch, Türkçe, 日本語, 한국어, 简体中文, Português and Русский as well as English. It starts in the language Windows uses; *Settings*, *Appearance* and the first screen change it.
 - In Arabic everything runs from right to left. The film's own controls don't, because time doesn't.

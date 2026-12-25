@@ -27,9 +27,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Fetch bundled runtime (checksums verified)
         run: bash scripts/fetch-runtime.sh
-      - name: Build installer
+      - name: Build the installers
         working-directory: apps/desktop
-        run: npm ci && npx tauri build --bundles nsis
+        # Windows Installer knows no betas, so the MSI carries the plain number.
+        run: |
+          npm ci; V=$(node -p 'require("./package.json").version.split("-")[0]')
+          npx tauri build --bundles nsis,msi --config "{\"bundle\":{\"windows\":{\"wix\":{\"version\":\"$V\"}}}}"
         # Public, so it is a variable and not a secret. Without it, the app announces new versions but doesn't install them.
         # The page that makes invitations clickable in Discord. Also optional: see CONTRIBUTING.md.
         env: { AFTERLIGHT_UPDATE_KEY: "${{ vars.AFTERLIGHT_UPDATE_KEY }}", AFTERLIGHT_JOIN_PAGE: "${{ vars.AFTERLIGHT_JOIN_PAGE }}" }
@@ -37,6 +40,14 @@ jobs:
         run: bash scripts/package.sh
       - uses: actions/upload-artifact@v4
         with: { name: release, path: release, retention-days: 7 }
+      - name: The same MSI with a higher number, to test upgrading (never released)
+        working-directory: apps/desktop
+        run: |
+          rm ../../target/release/bundle/msi/*.msi
+          npx tauri bundle --bundles msi --config '{"bundle":{"windows":{"wix":{"version":"99.0.0"}}}}'
+          mkdir -p ../../later; cp ../../target/release/bundle/msi/*.msi ../../later/later.msi
+      - uses: actions/upload-artifact@v4
+        with: { name: later-msi, path: later, retention-days: 7 }
       - name: A second person for the tests (never released)
         run: cargo build --locked --release -p afterlight-devbridge
       - uses: actions/upload-artifact@v4
@@ -114,12 +125,36 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: windows-lifecycle, path: shots, retention-days: 7, if-no-files-found: ignore }
+  msi:
+    # A machine of its own again. An MSI for one person, for everyone, over and under the setup program.
+    if: always() && (needs.build.result == 'success' || inputs.from_run)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions: { contents: read, actions: read }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: release, path: release, run-id: "${{ inputs.from_run || github.run_id }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: later-msi, path: later, run-id: "${{ inputs.from_run || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: npm install --no-save --ignore-scripts --prefix apps/desktop playwright-core
+      - name: Install, repair, upgrade, change installers, uninstall
+        run: |
+          reg add 'HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments' //v afterlight-cinema.exe //t REG_SZ //d '--remote-debugging-port=9333 --autoplay-policy=no-user-gesture-required' //f
+          node tests/windows_msi.mjs release later/later.msi shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-msi, path: shots, retention-days: 7, if-no-files-found: ignore }
   release:
-    # Both checks must have passed on these very files, whichever way the release was started.
+    # All checks must have passed on these very files, whichever way the release was started.
     if: >-
-      always() && needs.check.result == 'success' && needs.lifecycle.result == 'success' &&
+      always() && needs.check.result == 'success' && needs.lifecycle.result == 'success' && needs.msi.result == 'success' &&
       ((startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success') || (inputs.publish_tag && inputs.from_run))
-    needs: [build, check, lifecycle]
+    needs: [build, check, lifecycle, msi]
     runs-on: ubuntu-latest
     permissions: { contents: write, actions: read }
     env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ inputs.publish_tag || github.ref_name }}", FROM: "${{ inputs.from_run }}" }

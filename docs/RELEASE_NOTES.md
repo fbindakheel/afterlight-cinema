@@ -1,7 +1,7 @@
 **Public beta.** Watch films together with friends, on your own PCs.
 
-### [⬇ Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.4.0-beta/Afterlight-Cinema-0.4.0-beta-setup.exe)
-No GitHub account needed. [Portable version](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.4.0-beta/Afterlight-Cinema-0.4.0-beta-portable.zip) if you'd rather not install.
+### [⬇ Download the installer](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta-setup.exe)
+No GitHub account needed. [Portable version](https://github.com/fbindakheel/afterlight-cinema/releases/download/v0.5.0-beta/Afterlight-Cinema-0.5.0-beta-portable.zip) if you'd rather not install.
 
 Windows will show *Windows protected your PC*, because the app isn't signed (a certificate costs money every year). Choose **More info**, then **Run anyway**. To check the file first, compare it with `SHA256SUMS.txt`.
 
