@@ -32,6 +32,8 @@ Voice uses UDP chosen by WebRTC.
 | `api.themoviedb.org`, `kitsu.app` | Someone uses Ratings. Only the host's PC asks | Titles looked up, the host's address |
 | `image.tmdb.org`, `media.kitsu.app` | Posters appear on your screen | Your address and which picture |
 | `www.themoviedb.org` | You open *Settings*, *Ratings* or *About*, which show their logo | Your address |
+| `api.github.com`, `github.com` | Afterlight looks for a new version, once a day and when you ask; it downloads one only as you chose in *Settings*. Can be turned off | Your address |
+| `api.opensubtitles.com`, `api.subdl.com`, `dl.subdl.com` | You search for subtitles, and only with a key of your own | Your address and key; title, year, episode and languages; for OpenSubtitles also a checksum of the file |
 | `tailscale.com`, `console.tailscale.com` | You press a link in the Tailscale guide. Opens in your browser | What any website learns |
 | `go.microsoft.com` | The installer, if WebView2 is missing | Your address |
 | `huggingface.co`, `pypi.org`, GitHub, `registry.ollama.ai` | You install a subtitle model | Your address |
