@@ -255,7 +255,7 @@ impl Engine {
             }
             round += 1;
             let now = crate::local_ips();
-            if now != seen {
+            if now != seen || e.networks_stale().await {
                 seen = now;
                 tracing::info!("the network changed");
                 *e.tail.lock().await = None;

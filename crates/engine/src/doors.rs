@@ -34,6 +34,67 @@ pub struct Profile {
     name: String,
     public: bool,
 }
+/// Windows tells here when addresses come and go. Another network can hand out the very same address, so comparing
+/// addresses alone would leave this PC open there under the name of the one at home.
+#[cfg(windows)]
+mod news {
+    use std::{
+        ffi::c_void,
+        sync::{
+            OnceLock,
+            atomic::{AtomicU32, Ordering::SeqCst},
+        },
+    };
+    use windows_sys::Win32::{NetworkManagement::IpHelper::*, Networking::WinSock::AF_UNSPEC};
+    static MOVED: AtomicU32 = AtomicU32::new(0);
+    static STIRRED: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "system" fn address(_: *const c_void, _: *const MIB_UNICASTIPADDRESS_ROW, what: MIB_NOTIFICATION_TYPE) {
+        if what != MibParameterNotification {
+            MOVED.fetch_add(1, SeqCst);
+        }
+    }
+    unsafe extern "system" fn adapter(_: *const c_void, _: *const MIB_IPINTERFACE_ROW, _: MIB_NOTIFICATION_TYPE) {
+        STIRRED.fetch_add(1, SeqCst);
+    }
+    /// How often addresses came or went, and how often anything about an adapter changed. Nothing if Windows won't tell.
+    pub fn count() -> Option<(u32, u32)> {
+        static ON: OnceLock<bool> = OnceLock::new();
+        let on = ON.get_or_init(|| {
+            let (mut a, mut b) = (std::ptr::null_mut(), std::ptr::null_mut());
+            // SAFETY: both functions only count, and stay registered as long as the program runs.
+            unsafe {
+                NotifyUnicastIpAddressChange(AF_UNSPEC, Some(address), std::ptr::null(), 0, &mut a) == 0
+                    && NotifyIpInterfaceChange(AF_UNSPEC, Some(adapter), std::ptr::null(), 0, &mut b) == 0
+            }
+        });
+        on.then(|| (MOVED.load(SeqCst), STIRRED.load(SeqCst)))
+    }
+}
+#[cfg(not(windows))]
+mod news {
+    pub fn count() -> Option<(u32, u32)> {
+        Some((0, 0))
+    }
+}
+/// What Windows last said about the networks, and what was true when it said so.
+pub(crate) struct Known {
+    ips: Vec<IpAddr>,
+    news: Option<(u32, u32)>,
+    at: std::time::Instant,
+    profiles: Option<HashMap<String, Profile>>,
+}
+impl Known {
+    /// Adapters stir for many small reasons, so that alone counts once a minute.
+    fn holds(&self, ips: &[IpAddr], news: Option<(u32, u32)>) -> bool {
+        let old = self.at.elapsed().as_secs() >= 60;
+        let same = match (self.news, news) {
+            (Some(a), Some(b)) => a.0 == b.0 && (a.1 == b.1 || !old),
+            _ => !old,
+        };
+        self.profiles.is_some() && self.ips == ips && same
+    }
+}
+
 /// Nothing when Windows doesn't answer as expected, and then nothing opens.
 fn read_profiles(v: &Value) -> HashMap<String, Profile> {
     let one = |p: &Value| {
@@ -194,13 +255,20 @@ impl Engine {
         let known = {
             // Asking Windows takes about a second, so only after something changed.
             let mut g = self.profiles.lock().await;
-            if g.as_ref().is_none_or(|x| x.0 != ips || x.1.is_none()) {
-                *g = Some((ips, profiles().await));
+            // Counted before asking: what changes meanwhile makes the answer old.
+            let news = news::count();
+            if g.as_ref().is_none_or(|x| !x.holds(&ips, news)) {
+                *g = Some(Known { ips, news, at: std::time::Instant::now(), profiles: profiles().await });
             }
-            g.as_ref().and_then(|x| x.1.clone())
+            g.as_ref().and_then(|x| x.profiles.clone())
         };
         let sure = if tail.sure { tail.ips } else { vec![] };
         look(&all, known.as_ref(), &sure, &self.store.settings())
+    }
+    /// Whether what Windows said about an opened network may no longer be so.
+    pub(crate) async fn networks_stale(&self) -> bool {
+        !self.store.settings().networks.is_empty()
+            && self.profiles.lock().await.as_ref().is_some_and(|k| k.profiles.is_some() && !k.holds(&k.ips, news::count()))
     }
     /// Opens and closes until exactly what the person allowed is open, for hosting and for shared files. Returns
     /// whether everything wanted is open.
@@ -340,6 +408,38 @@ mod tests {
     fn reads_the_firewall_switch() {
         let v = |x: &str| read_switch(&format!("\r\nHKEY_LOCAL_MACHINE\\X\r\n    EnableFirewall    REG_DWORD    {x}\r\n\r\n"));
         assert_eq!((v("0x1"), v("0x0"), v("?"), read_switch("")), (Some(true), Some(false), None, None));
+    }
+    #[test]
+    fn the_same_address_may_be_another_network() {
+        let old = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(61)).unwrap();
+        let k = |news, at| Known { ips: vec![ip("192.168.1.5")], news, at, profiles: Some(HashMap::new()) };
+        let (now, home) = (std::time::Instant::now(), [ip("192.168.1.5")]);
+        assert!(k(Some((1, 1)), old).holds(&home, Some((1, 1))) && k(Some((1, 1)), now).holds(&home, Some((1, 9))));
+        assert!(!k(Some((1, 1)), now).holds(&home, Some((2, 1))), "an address went and came back");
+        assert!(!k(Some((1, 1)), old).holds(&home, Some((1, 9))));
+        assert!(!k(None, old).holds(&home, None), "not told, so asked again now and then");
+        assert!(!k(Some((1, 1)), now).holds(&[ip("192.168.1.6")], Some((1, 1))));
+        assert!(news::count().is_some());
+    }
+    /// Needs an administrator, as on GitHub's own PCs. Elsewhere it says that it did nothing.
+    #[cfg(windows)]
+    #[test]
+    fn windows_tells_when_an_address_comes() {
+        let was = news::count().unwrap();
+        let sh = |a: &str| {
+            let all = ["interface", "ipv4", a, "address", "Loopback Pseudo-Interface 1", "10.77.0.1"];
+            let mask: &[&str] = if a == "add" { &["255.255.255.255"] } else { &[] };
+            std::process::Command::new(tools::system32("netsh.exe").unwrap()).args(all).args(mask).status().unwrap().success()
+        };
+        if !sh("add") {
+            return println!("not an administrator, so nothing was tried");
+        }
+        let told = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            news::count().unwrap().0 != was.0
+        });
+        sh("delete");
+        assert!(told);
     }
     #[test]
     fn nothing_is_open_until_somebody_says_so() {

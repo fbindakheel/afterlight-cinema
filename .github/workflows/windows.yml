@@ -69,7 +69,7 @@ jobs:
       - run: bash scripts/fetch-runtime.sh
       - run: |
           export PATH="$PWD/apps/desktop/src-tauri/lib/ffmpeg:$PATH"
-          cargo test --locked -p afterlight-engine --lib --test hostile_host --test share --test doors
+          cargo test --locked -p afterlight-engine --no-fail-fast --lib --test hostile_host --test share --test doors
           cargo test --locked -p afterlight-server
   film:
     runs-on: ubuntu-latest

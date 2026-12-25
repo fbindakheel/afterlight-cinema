@@ -53,13 +53,20 @@ class Pc(Net):
     def mem(s): return next(int(l.split()[1]) / 1024 for l in open(f"/proc/{s.k.pid}/smaps_rollup") if l.startswith("Private_Dirty"))
 
 
-TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); TLS.check_hostname = False; TLS.verify_mode = ssl.CERT_NONE; TLS.minimum_version = ssl.TLSVersion.TLSv1_2 # The attacker doesn't care who answers.
+def anyone():
+    """The attacker doesn't care who answers."""
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); c.minimum_version = ssl.TLSVersion.TLSv1_2; c.check_hostname = False; c.verify_mode = ssl.CERT_NONE; return c
+TLS = anyone()
 def ask(at, path, body=None, token=None, head=None, method=None, port=PORT, timeout=20):
-    c = http.client.HTTPSConnection(at, port, context=TLS, timeout=timeout)
-    try:
-        h = {**({"authorization": f"Bearer {token}"} if token else {}), **(head or {})}
-        c.request(method or ("POST" if body is not None else "GET"), path, body if isinstance(body, (bytes, type(None))) else json.dumps(body), h); r = c.getresponse(); return r.status, r.read()
-    finally: c.close()
+    h = {**({"authorization": f"Bearer {token}"} if token else {}), **(head or {})}
+    for left in (3, 2, 1, 0):
+        c = http.client.HTTPSConnection(at, port, context=TLS, timeout=timeout)
+        try: c.request(method or ("POST" if body is not None else "GET"), path, body if isinstance(body, (bytes, type(None))) else json.dumps(body), h); r = c.getresponse(); return r.status, r.read()
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+            # Told to slow down before a large request was all sent. A server that fell over would refuse the next tries too.
+            if not left: raise
+            time.sleep(.7)
+        finally: c.close()
 def call(at, m, p, token=None, **k): return ask(at, f"/api/{m}", p, token, **k)
 def opens(at, port, timeout=.5):
     try: socket.create_connection((at, port), timeout).close(); return True

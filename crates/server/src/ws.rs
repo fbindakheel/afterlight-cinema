@@ -99,6 +99,12 @@ async fn run(app: App, who: Who, sock: WebSocket, ip: SocketAddr) {
         drop(tx);
         w
     };
+    // It may have ended between the first look and the line above, when nobody could close this connection yet.
+    if account::session(&app.db.lock(), &who.session, &who.from).is_err()
+        && let Some(v) = app.live.lock().conns.get_mut(&user)
+    {
+        v.retain(|c| c.id != id);
+    }
     if first {
         rpc::presence(&app, &user);
     }

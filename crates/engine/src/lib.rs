@@ -86,8 +86,7 @@ pub struct Engine {
     pub(crate) open: Mutex<Vec<IpAddr>>,
     pub(crate) doors_turn: tokio::sync::Mutex<()>,
     pub(crate) doors_knob: Arc<Notify>,
-    #[allow(clippy::type_complexity)]
-    pub(crate) profiles: tokio::sync::Mutex<Option<(Vec<IpAddr>, Option<HashMap<String, doors::Profile>>)>>,
+    pub(crate) profiles: tokio::sync::Mutex<Option<doors::Known>>,
     /// Proves to the host in this app that a request comes from this app.
     pub(crate) here: String,
     pub(crate) loopback_port: AtomicU16,

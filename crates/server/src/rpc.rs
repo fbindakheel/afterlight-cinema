@@ -991,6 +991,12 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 if n >= limit {
                     return Err(ApiError::bad("This room is full."));
                 }
+                // Before the invitation is used up, so it still works later.
+                let waits: i64 =
+                    c.query_row("SELECT count(*) FROM knocks WHERE room=? AND state='asked'", [&room], |r| r.get(0))?;
+                if ask && waits >= 50 {
+                    return Err(ApiError::bad("Too many people are waiting to be let in. Try again later."));
+                }
                 c.execute(
                     "UPDATE invites SET uses_left=uses_left-1 WHERE code=? AND uses_left IS NOT NULL",
                     [a.code.trim().to_uppercase()],
@@ -1000,11 +1006,6 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                     enter_room(&c, &room, me)?;
                     (room, None)
                 } else {
-                    let waits: i64 =
-                        c.query_row("SELECT count(*) FROM knocks WHERE room=? AND state='asked'", [&room], |r| r.get(0))?;
-                    if waits >= 50 {
-                        return Err(ApiError::bad("Too many people are waiting to be let in. Try again later."));
-                    }
                     c.execute("INSERT OR REPLACE INTO knocks VALUES(?,?,'asked',?)", params![room, me, now_ms()])?;
                     let who: Vec<String> = c
                         .prepare("SELECT user FROM members WHERE room=?")?
