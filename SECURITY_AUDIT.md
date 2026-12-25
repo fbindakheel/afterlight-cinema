@@ -170,7 +170,8 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | Interface unit tests | 34 pass; type check and lint clean |
 | Interface tests in Chrome | 17 of 17: navigation, watch, quality, update, ratings, together, idle, invite, pip, live, skip, find, translator, security, party, subtitles, languages (88 pages in each language). *Watch* failed twice before that and had found a real fault: a friend who joined could land on Home. It is fixed, with a test of its own |
 | `tests/attack.py` | 92 checks pass on the final code. First run: 2 real weaknesses (18, 19), fixed, repeated |
-| Windows on GitHub | Installer, MSI, upgrade from the last release, a watch party and uninstalling pass (run 51816655338). The Windows limits: 55 engine tests pass, among them low integrity, download marks and address changes (run 51823674972). One test there had failed only because the bundled FFmpeg can't write its test film; it is being repeated |
+| Windows 11 PC with an RTX 4080, final code | `cargo test`: 104 pass, 0 fail, 1 skipped because it could change a network setting. In Windows Sandbox, a fresh one each time: clean install 19 steps, upgrade from 0.5.0-beta 22, the app on the screen 21, the MSI 13, all pass. The upgrade and the app test first failed because of the tests: one counted firewall rules that Windows had made for 0.5.0-beta (0.6.0-beta adds none), one pressed a button after it had hidden itself. Both were corrected and repeated |
+| Windows on GitHub | Not on this version: GitHub's machines can't start while the repository is private and the free minutes are used up. An earlier commit passed (run 51816655338). **They have to pass before a release** |
 | OSV-Scanner 2.8.1, on the final code | 0 known weaknesses; 3 unmaintained libraries accepted, below |
 | cargo audit, npm audit | 0 weaknesses |
 | Gitleaks 8.30.1, whole history | 0 secrets |

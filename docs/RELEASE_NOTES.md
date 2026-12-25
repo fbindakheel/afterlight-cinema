@@ -11,6 +11,7 @@ Windows will show *Windows protected your PC*, because the app isn't signed (a c
 1. **Tailscale** opens by itself and is the recommended way. Friends in your own home need you to turn on your home network in *Settings*, *Security*.
 2. Turn on **two-step sign-in** on the same page. It is optional and recommended, and works with any free authenticator app. Keep the recovery codes somewhere safe.
 3. Someone new now waits at the door until you let them in.
+4. If friends can't reach you, look in *Windows Security*, *Firewall & network protection*, *Allow an app through firewall*. What you answered there for an older version still counts.
 
 ## New
 - **Settings, Security.** Who can reach your PC, who is signed in and where, and what happened lately, on one page.
@@ -32,7 +33,7 @@ Everything else: [changelog](https://github.com/fbindakheel/afterlight-cinema/bl
 The Ratings system was inspired by a community suggestion from @Alhariri-1. Thank you for helping improve Afterlight Cinema!
 
 ## What was checked
-**Tested automatically on real Windows machines, on these exact files:** the installer without administrator rights, upgrading from 0.4.0 with everything kept, the MSI in all its ways, a friend joining and watching in step, sharing subtitles, ratings and their privacy, uninstalling, and the portable version.
+**Tested automatically on Windows 11, with this version's code:** the installer without administrator rights, upgrading from 0.5.0-beta with everything kept, the MSI in all its ways, watching and sharing subtitles with a second copy on the same PC, uninstalling, and the portable version.
 
 **Tested with up to 16 separate copies of Afterlight on one Linux machine**, each in a network of its own with a limited line: never more than one frame apart in 95 of 100 looks, without stops. [Numbers](https://github.com/fbindakheel/afterlight-cinema/blob/main/docs/BENCHMARKS.md).
 

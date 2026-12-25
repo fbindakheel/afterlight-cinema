@@ -70,7 +70,7 @@ If something is off, [open an issue](https://github.com/fbindakheel/afterlight-c
 | Tailscale is on, but the host's PC didn't answer | Your Afterlight is closed, Tailscale is off in *Settings*, *Security*, you haven't shared your PC in Tailscale, or Windows Firewall blocks it |
 | *Tailscale, relayed* and a low speed | Works, but download before watching |
 
-**Windows Firewall:** open *Firewall & network protection*, *Allow an app through firewall*, and check that Afterlight Cinema is allowed on private networks.
+**Windows Firewall:** open *Firewall & network protection*, *Allow an app through firewall*, and check that Afterlight Cinema is allowed on private networks. A refusal given to an older version still counts after updating.
 
 ## Always-on server (optional)
 Run `afterlight-server` with `AFTERLIGHT_DATA` set, and `AFTERLIGHT_ADDRS` to a comma-separated list of addresses friends can use. It listens on `127.0.0.1:47800` unless you name another address. It prints a setup code for the first account. The app has no screen for claiming such a server yet.
