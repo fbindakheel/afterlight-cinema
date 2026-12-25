@@ -134,7 +134,7 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | Account recovery | P | recovery codes, and the host can end sessions; there is no password reset |
 | Secrets in Windows Credential Manager | P | sign-ins, API keys and the key that locks two-step secrets are. TLS and ticket keys are files only your account can read |
 | Host approval, bans, invitations that end, single use, limits | IV | |
-| Permission for every call on the server | IV | 93 calls tried without signing in, and as a member |
+| Permission for every call on the server | IV | 94 calls tried without signing in, and as a member |
 | Only shared files, by opaque id | IV | |
 | Links and junctions, device paths, streams, network shares | P | links inside shared folders are skipped. A folder you choose on a network share is allowed on purpose |
 | A file swapped after sharing | IV | fingerprint checked, sharing stops |
@@ -149,7 +149,7 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | Prompt injection in subtitles | P | the model has no tools and sees only lines of text; answers must fit the lines asked for. A film can still make its own translation wrong |
 | Ollama only on this PC, not reachable by friends | IV | |
 | SQL, scripts, shell, forged requests, foreign web pages | IV | bound parameters, no shell, the sign-in travels in a header, which web pages can't send |
-| Overload | IV | flooded with 12,000 requests in 8 s the host answered its owner in 17 ms and grew by 0 MB |
+| Overload | IV | flooded with 15,000 requests in 8 s the host answered its owner in 23 ms and grew by 1 MB |
 | Many addresses at once on an internet-open host | P | limits per address and in total; it can be kept busy |
 | Security page, Emergency Stop | IV | |
 | Dependencies locked, scanned, listed in each release | IV | |
@@ -166,33 +166,34 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 ## Tools and exact results
 | What | Result |
 |---|---|
-| `cargo test` | all pass: engine 53 and 16 suites of whole apps, server 38 and the strangers test, protocol 37, timing 4 |
-| Interface unit tests | 33 pass; type check and lint clean |
-| Interface tests in Chrome | 17 of 17: navigation, watch, quality, update, ratings, together, idle, invite, pip, live, skip, find, translator, security, party, subtitles, languages (88 pages in each of 11 languages) |
-| `tests/attack.py` | 84 checks pass. First run: 2 real weaknesses (18, 19), fixed, repeated |
+| `cargo test`, Linux | all pass: engine 53 and 16 suites of whole apps, server 41 and the strangers test, protocol 37, timing 4 |
+| Interface unit tests | 34 pass; type check and lint clean |
+| Interface tests in Chrome | 17 of 17: navigation, watch, quality, update, ratings, together, idle, invite, pip, live, skip, find, translator, security, party, subtitles, languages (88 pages in each language). *Watch* failed twice before that and had found a real fault: a friend who joined could land on Home. It is fixed, with a test of its own |
+| `tests/attack.py` | 92 checks pass on the final code. First run: 2 real weaknesses (18, 19), fixed, repeated |
 | Windows on GitHub | Installer, MSI, upgrade from the last release, a watch party and uninstalling pass (run 51816655338). The Windows limits: 55 engine tests pass, among them low integrity, download marks and address changes (run 51823674972). One test there had failed only because the bundled FFmpeg can't write its test film; it is being repeated |
-| OSV-Scanner 2.8.1 | 0 known weaknesses; 3 unmaintained libraries accepted, below |
+| OSV-Scanner 2.8.1, on the final code | 0 known weaknesses; 3 unmaintained libraries accepted, below |
 | cargo audit, npm audit | 0 weaknesses |
 | Gitleaks 8.30.1, whole history | 0 secrets |
 | zizmor 1.33.1 | 0 findings |
-| Semgrep 1.190.0 | 6 findings at first, all changed or explained; 0 now |
-| CodeQL, four languages | 0 serious findings beyond the three below |
+| Semgrep 1.190.0 | 6 findings at first, all changed or explained; 0 on the final code |
+| CodeQL, four languages | on an earlier commit, `f2ab31d`: 0 serious findings beyond the three below. Not yet on this version |
 
 OWASP ZAP and Trivy were not used: the server has no web pages to crawl, and there are no containers. `attack.py` does what ZAP would have done, with sign-ins.
 
-**Speed and memory**, 0.5.0-beta against this version, same Linux PC with 4 virtual cores and no graphics card, optimized, two people on one PC:
+**Speed and memory**, 0.5.0-beta against the final code, twice each in turn, same Linux PC with 4 virtual cores and no graphics card, optimized, two people on one PC:
 
-| | 0.5.0-beta | Now |
+| | 0.5.0-beta | 0.6.0-beta |
 |---|---|---|
-| Idle | 11 MB, 0 % of a core | 11 MB, under 0.1 % |
-| Hosting two people | 37 MB, 0.05 % | 38 MB, 0.1 % |
-| Answer from the host, middle and 95th percentile | 0.9 and 1.3 ms | 1.1 and 1.6 ms |
-| Download of 1 GB, checked | 487 MB/s | 441 MB/s |
-| 1080p at 12 Mbps: processor, host and friend | 10 % and 9 % | 10 % and 9 % |
-| 1080p: memory, host and friend | 154 and 198 MB | 154 and 198 MB |
-| 1440p at 24 Mbps: processor | 15 % and 15 % | 16 % and 15 % |
-| 1440p: memory | 191 and 327 MB | 192 and 329 MB |
-| Ready after *Stream now* | 0.2 to 0.4 s | 0.4 to 0.5 s |
+| Idle | 10 MB, 0 % of a core | 11 MB, under 0.1 % |
+| Hosting two people | 36 MB, 0.1 % | 37 MB, 0.05 % |
+| Answer from the host, middle and 95th percentile | 0.9 to 1.0 and 1.3 ms | 0.9 to 1.0 and 1.5 to 1.6 ms |
+| Download of 1 GB, checked | 462 and 463 MB/s | 450 and 463 MB/s |
+| Hosting and signed in after a restart | 107 ms | 158 ms |
+| 1080p at 12 Mbps: processor, host and friend | 9 to 10 % and 9 % | 9 to 10 % and 8 to 9 % |
+| 1080p: memory, host and friend | 158 and 183 to 188 MB | 155 and 166 to 200 MB |
+| 1440p at 24 Mbps: processor | 15 to 16 % and 14 to 15 % | 15 to 16 % and 15 to 16 % |
+| 1440p: memory | 193 to 198 and 328 to 334 MB | 199 and 313 to 337 MB |
+| Ready after *Stream now* | 0.4 s | 0.2 to 0.4 s |
 | Time between the two screens, buffering | 0 ms, none | 0 ms, none |
 
 The player ran without a screen. **Graphics cards, the whole app's memory with WebView2 on a real PC, and real lines between homes were not measured.**
@@ -224,7 +225,7 @@ Accepted ones are written in the files the scanners read, each with its reason. 
 - The history keeps 5,000 entries, so a long flood can push old ones out.
 - If the key in Credential Manager is lost, two-step codes stop working on that host; recovery codes still do.
 - **The branch was public for some hours on 25 December 2026.** Anyone who read it then can know what 0.5.0-beta gets wrong before a fixed version is out.
-- While the repository is private, CodeQL and GitHub's build records aren't free, so CodeQL pauses. All other checks go on. CodeQL last passed in all four languages on `f2ab31d`; after it only tests, workflows and documents changed.
+- While the repository is private, CodeQL and GitHub's build records aren't free, so CodeQL pauses. All other checks go on. CodeQL last passed in all four languages on `f2ab31d`. **The code has changed since, so CodeQL has not seen this version**, and it has to pass before a release.
 - Not tried: two real homes over Tailscale, a real authenticator app, Intel and AMD cards, Windows 10, HDR, translations read by native speakers.
 
 ## Settings that are up to you

@@ -38,10 +38,11 @@ The Ratings system was inspired by a community suggestion from @Alhariri-1. Than
 
 **Not proven yet, and where your help counts:**
 - The countdown between real PCs in different homes. The fault was found and fixed with made-up wrong clocks.
-- Smaller pictures made by NVIDIA, Intel and AMD cards, and from real HDR films.
+- Smaller pictures made by Intel and AMD cards, and from real HDR films. NVIDIA was tried on one PC, an RTX 4080.
 - *Skip intro* on real series, and subtitles from the live OpenSubtitles and SubDL services.
 - The translations. They were made with AI, and no native speaker has read them all.
-- Real Tailscale connections, lines that lose data, long evenings and real microphones.
+- Real Tailscale connections between homes, a real authenticator app, lines that lose data, long evenings and real microphones.
+- Windows 10. The Windows tests of this version ran on Windows 11.
 
 ## Getting started
 One person picks **Host from this PC**, creates a room and sends the invitation link. Everyone else clicks it, or picks **Join a friend**. In different homes, read the [hosting guide](https://github.com/fbindakheel/afterlight-cinema/blob/main/HOSTING_GUIDE.md) first.
