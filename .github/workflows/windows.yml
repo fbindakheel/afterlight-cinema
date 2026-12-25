@@ -35,7 +35,7 @@ jobs:
         # Windows Installer knows no betas, so the MSI carries the plain number.
         run: |
           npm ci; V=$(node -p 'require("./package.json").version.split("-")[0]')
-          npx tauri build --bundles nsis,msi --config "{\"bundle\":{\"windows\":{\"wix\":{\"version\":\"$V\"}}}}"
+          npx tauri build --bundles nsis,msi --config "{\"bundle\":{\"windows\":{\"wix\":{\"version\":\"$V\"}}}}" -- --locked
         # Public, so it is a variable and not a secret. Without it, the app announces new versions but doesn't install them.
         # The page that makes invitations clickable in Discord. Also optional: see CONTRIBUTING.md.
         env: { AFTERLIGHT_UPDATE_KEY: "${{ vars.AFTERLIGHT_UPDATE_KEY }}", AFTERLIGHT_JOIN_PAGE: "${{ vars.AFTERLIGHT_JOIN_PAGE }}" }

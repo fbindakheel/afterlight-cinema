@@ -1,0 +1,4 @@
+# The exact FFmpeg and libmpv that go into the app. A build uses these files or stops. Nothing newer slips in unseen.
+# name  sha256  address. Renew with: bash scripts/fetch-runtime.sh --renew   (then test, and commit this file)
+ffmpeg f9e42d2432040ad050c1eb565795d9cba1d263a0a523c2ab7e1b394cd6ed102a https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-25-12-42/ffmpeg-N-130772-g8f210b5753-win64-lgpl-shared.zip
+mpv f50b754efb9a9dbb86e24c203e4a3bb3aee4fc60968061d75882cf8efdc9db79 https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-25-af4a2cd749/mpv-dev-lgpl-x86_64-20261225-git-af4a2cd749.7z
