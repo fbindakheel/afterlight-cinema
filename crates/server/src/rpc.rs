@@ -1,4 +1,4 @@
-use crate::{ApiError, App, Keeping, R, Seat, auth};
+use crate::{ApiError, App, Keeping, R, Seat, account, auth};
 use afterlight_protocol::*;
 use afterlight_sync::{counting, expected, halted, rebase};
 use axum::http::StatusCode;
@@ -43,26 +43,21 @@ pub(crate) fn picture(s: Option<String>, max: usize) -> R<Option<String>> {
     Ok(Some(s))
 }
 
-fn new_session(c: &Connection, user: &str) -> R<Value> {
-    let t = auth::random_token();
-    c.execute("INSERT INTO sessions VALUES(?,?,?)", params![auth::token_hash(&t), user, now_ms() + 60 * 86_400_000])?;
-    Ok(json!({"token": t, "user": user}))
-}
-pub fn register(app: &App, v: Value) -> R<Value> {
+pub fn register(app: &App, from: &account::From, v: Value) -> R<Value> {
     #[derive(Deserialize)]
     struct A {
         username: String,
         display_name: String,
         password: String,
         code: String,
+        #[serde(default)]
+        device: String,
     }
     let a: A = de(v)?;
     if !(3..=24).contains(&a.username.len()) || !a.username.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) {
         return Err(ApiError::bad("Usernames are 3 to 24 letters, digits, dots, dashes or underscores."));
     }
-    if a.password.chars().count() < 8 {
-        return Err(ApiError::bad("Use a password of at least 8 characters."));
-    }
+    account::good_password(&a.password, &a.username)?;
     let name = need(&a.display_name, 40, "Display name")?;
     let invited = |c: &Connection| -> R<()> {
         let empty: bool = c.query_row("SELECT count(*)=0 FROM users", [], |r| r.get(0))?;
@@ -84,32 +79,8 @@ pub fn register(app: &App, v: Value) -> R<Value> {
     if n == 0 {
         return Err(ApiError(StatusCode::CONFLICT, "That username is taken on this host.".into()));
     }
-    new_session(&c, &id)
-}
-pub fn login(app: &App, v: Value) -> R<Value> {
-    #[derive(Deserialize)]
-    struct A {
-        username: String,
-        password: String,
-    }
-    let a: A = de(v)?;
-    let row: Option<(String, String)> = app
-        .db
-        .lock()
-        .query_row("SELECT id,pass FROM users WHERE username=?", [&a.username], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()?;
-    // Spend the same time whether or not the account exists.
-    let ok = match &row {
-        Some((_, h)) => auth::check_password(&a.password, h),
-        None => {
-            auth::hash_password(&a.password);
-            false
-        }
-    };
-    if !ok {
-        return Err(ApiError(StatusCode::UNAUTHORIZED, "Wrong username or password.".into()));
-    }
-    new_session(&app.db.lock(), &row.unwrap().0)
+    account::note(&c, "joined", Some(&id), &from.shown(), "");
+    account::open_session(&c, &id, from, &account::device(&a.device))
 }
 fn valid_invite(c: &Connection, code: &str) -> R<Option<String>> {
     Ok(c.query_row(
@@ -339,7 +310,6 @@ pub fn cleanup(app: &App) {
     let now = now_ms();
     let stale: Vec<String> = {
         let c = app.db.lock();
-        let _ = c.execute("DELETE FROM sessions WHERE expires<?", [now]);
         let _ = c.execute("DELETE FROM invites WHERE expires<?", [now]);
         let _ = c.execute("DELETE FROM parties WHERE at<?", [now - 6 * 3_600_000]);
         let mut q = c.prepare("SELECT id FROM rooms WHERE temporary=1 AND created<?").unwrap();
@@ -672,15 +642,6 @@ struct IdArg {
 pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
     let ok = || Ok(json!({}));
     match method {
-        "logout" => {
-            #[derive(Deserialize)]
-            struct A {
-                token: String,
-            }
-            let a: A = de(v)?;
-            app.db.lock().execute("DELETE FROM sessions WHERE hash=? AND user=?", params![auth::token_hash(&a.token), me])?;
-            ok()
-        }
         "me" => js(user(app, &app.db.lock(), me)?),
         "server.info" => js(
             json!({"name": app.db.lock().query_row("SELECT display_name FROM users ORDER BY created LIMIT 1", [], |r| r.get::<_, String>(0))?, "ticket_key": auth::public_key(&app.key), "version": env!("CARGO_PKG_VERSION"), "addrs": *app.addrs.lock()}),
@@ -704,26 +665,6 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             )?;
             presence(app, me);
             ok()
-        }
-        "password.change" => {
-            #[derive(Deserialize)]
-            struct A {
-                old: String,
-                new: String,
-            }
-            let a: A = de(v)?;
-            let h: String = app.db.lock().query_row("SELECT pass FROM users WHERE id=?", [me], |r| r.get(0))?;
-            if !auth::check_password(&a.old, &h) {
-                return Err(ApiError::bad("Your current password is wrong."));
-            }
-            if a.new.chars().count() < 8 {
-                return Err(ApiError::bad("Use a password of at least 8 characters."));
-            }
-            let h = auth::hash_password(&a.new);
-            let c = app.db.lock();
-            c.execute("UPDATE users SET pass=? WHERE id=?", [&h, me])?;
-            c.execute("DELETE FROM sessions WHERE user=?", [me])?;
-            new_session(&c, me)
         }
         "friends" => {
             let c = app.db.lock();
@@ -1557,8 +1498,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
         // Who is connected and how, for the person whose PC this is.
         "host.people" => {
             let c = app.db.lock();
-            let first: String = c.query_row("SELECT id FROM users ORDER BY created LIMIT 1", [], |r| r.get(0))?;
-            if first != me {
+            if account::admin(&c)? != me {
                 return Err(ApiError::denied("see this"));
             }
             type One = (String, Option<String>, Option<Net>, Watching, f64);
@@ -2304,13 +2244,25 @@ fn cut_off(app: &App, holders: &[String], user: &str) {
     // Relays run through this PC, so they end here.
     app.live.lock().flows.retain(|_, f| f.0 != user);
 }
+/// The same in every room they are in.
+pub fn cut_everywhere(app: &App, user: &str) -> R<()> {
+    let l: Vec<String> = {
+        let c = app.db.lock();
+        let mut q = c.prepare_cached(
+            "SELECT DISTINCT h.user FROM holders h JOIN media m ON m.id=h.media JOIN members b ON b.room=m.room AND b.user=?",
+        )?;
+        q.query_map([user], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    cut_off(app, &l, user);
+    Ok(())
+}
 /// Everyone who sends files in a room.
 fn room_holders(c: &Connection, room: &str) -> R<Vec<String>> {
     let mut q = c.prepare_cached("SELECT DISTINCT h.user FROM holders h JOIN media m ON m.id=h.media WHERE m.room=?")?;
     let v = q.query_map([room], |r| r.get(0))?.collect::<Result<_, _>>()?;
     Ok(v)
 }
-fn remove_member(app: &App, room: &str, user: &str) -> R<()> {
+pub fn remove_member(app: &App, room: &str, user: &str) -> R<()> {
     let holders = {
         let c = app.db.lock();
         c.execute("DELETE FROM members WHERE room=? AND user=?", [room, user])?;
@@ -2336,22 +2288,18 @@ fn remove_member(app: &App, room: &str, user: &str) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Inner, auth, db};
-    use std::sync::Arc;
+    use crate::auth;
     fn app() -> App {
-        Arc::new(Inner {
-            door: tokio::sync::Semaphore::new(3),
-            addrs: Default::default(),
-            db: parking_lot::Mutex::new(db::open(None).unwrap()),
-            live: Default::default(),
-            limiter: Default::default(),
-            key: auth::signing_key(),
-            setup_code: "SETUP".into(),
-            catalog: Default::default(),
-        })
+        crate::test_app()
+    }
+    fn from(ip: &str, here: bool) -> account::From {
+        account::From { ip: ip.parse().unwrap(), here }
+    }
+    fn login(a: &App, v: Value) -> R<Value> {
+        account::login(a, &from("192.168.1.9", false), v)
     }
     fn reg(a: &App, n: &str, code: &str) -> R<String> {
-        register(a, json!({"username": n, "display_name": n, "password": "long enough", "code": code}))
+        register(a, &from("127.0.0.1", false), json!({"username": n, "display_name": n, "password": "long enough", "code": code}))
             .map(|v| v["user"].as_str().unwrap().into())
     }
     fn setup() -> (App, String, String, String) {
@@ -2749,6 +2697,8 @@ mod tests {
         Box::leak(Box::new(rx));
         a.live.lock().conns.entry(who.into()).or_default().push(crate::Conn {
             id: 1,
+            session: vec![],
+            from: String::new(),
             tx,
             room: Some(room.into()),
             endpoint: None,

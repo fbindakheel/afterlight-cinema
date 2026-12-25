@@ -125,6 +125,23 @@ INSERT INTO media_prints SELECT m.id,p.data,p.at FROM prints p JOIN media m ON m
 DROP TABLE sources;
 DROP TABLE prints;
 "#,
+    r#"
+-- 0.6: sign-ins people can see and end, blocking, two-step sign-in, and a short history of what matters for safety.
+ALTER TABLE sessions ADD COLUMN id TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN device TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN addr TEXT NOT NULL DEFAULT '';
+-- Opened by the app on the host's own PC, and good only there.
+ALTER TABLE sessions ADD COLUMN here INTEGER NOT NULL DEFAULT 0;
+UPDATE sessions SET id=lower(hex(randomblob(9))), created=expires-5184000000, seen=unixepoch()*1000;
+ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN totp BLOB;
+ALTER TABLE users ADD COLUMN totp_new BLOB;
+ALTER TABLE users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE recovery(user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, hash BLOB NOT NULL, PRIMARY KEY(user,hash));
+CREATE TABLE security(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, user TEXT, addr TEXT NOT NULL, detail TEXT NOT NULL);
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {

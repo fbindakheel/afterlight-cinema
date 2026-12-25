@@ -1,4 +1,4 @@
-use crate::{App, Conn, R, rpc};
+use crate::{App, Conn, R, Who, account, rpc};
 use afterlight_protocol::*;
 use axum::{
     extract::{
@@ -19,8 +19,8 @@ pub async fn upgrade(
     h: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> R<Response> {
-    let user = app.user_of(&h)?;
-    Ok(ws.max_message_size(256 * 1024).on_upgrade(move |s| run(app, user, s, ip)))
+    let who = app.user_of(&h, ip)?;
+    Ok(ws.max_message_size(256 * 1024).max_frame_size(256 * 1024).on_upgrade(move |s| run(app, who, s, ip)))
 }
 
 #[derive(Deserialize)]
@@ -69,7 +69,8 @@ enum In {
     },
 }
 
-async fn run(app: App, user: String, sock: WebSocket, ip: SocketAddr) {
+async fn run(app: App, who: Who, sock: WebSocket, ip: SocketAddr) {
+    let user = who.user.clone();
     let (mut out, mut inp) = sock.split();
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     let (id, first) = {
@@ -81,7 +82,15 @@ async fn run(app: App, user: String, sock: WebSocket, ip: SocketAddr) {
         if v.len() >= 8 {
             v.remove(0);
         }
-        v.push(Conn { id, tx: tx.clone(), room: None, endpoint: None, net: None });
+        v.push(Conn {
+            id,
+            session: who.session.clone(),
+            from: who.from.shown(),
+            tx: tx.clone(),
+            room: None,
+            endpoint: None,
+            net: None,
+        });
         (id, v.len() == 1)
     };
     // Only the registry owns the sender: dropping a connection there must really close it.
@@ -101,9 +110,21 @@ async fn run(app: App, user: String, sock: WebSocket, ip: SocketAddr) {
         }
         let _ = out.close().await;
     });
+    let mut looked = std::time::Instant::now();
     // Clients ping every 5 s; silence for 20 s means the network dropped without a close frame.
     while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(20), inp.next()).await {
         let M::Text(t) = m else { if matches!(m, M::Close(_)) { break } else { continue } };
+        // Anyone sending far more than an app does is let go, whatever it is they send.
+        if !app.limiter.lock().allow(&format!("wire:{user}"), 600.0, 100.0) {
+            break;
+        }
+        // A session that ended or ran out closes what was opened with it.
+        if looked.elapsed().as_secs() >= 30 {
+            if account::session(&app.db.lock(), &who.session, &who.from).is_err() {
+                break;
+            }
+            looked = std::time::Instant::now();
+        }
         let Ok(m) = serde_json::from_str::<In>(&t) else { continue };
         if let In::Ping { c } = m {
             let sent =

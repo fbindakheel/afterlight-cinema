@@ -43,7 +43,7 @@ tokio-tungstenite = { version = "0.26", default-features = false, features = ["c
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ts-rs = "10"
+ts-rs = { version = "10", features = ["no-serde-warnings"] }
 
 [profile.release]
 opt-level = 3

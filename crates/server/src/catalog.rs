@@ -963,7 +963,7 @@ pub(crate) fn cleanup(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Inner, db, rpc};
+    use crate::rpc;
     use axum::{Json, Router, extract::Query, http::Uri, routing::get};
     use std::sync::atomic::{AtomicU16, AtomicU32, Ordering::SeqCst};
 
@@ -1021,18 +1021,13 @@ mod tests {
         if std::env::var("AFTERLIGHT_TEST_LIVE").is_err() {
             return;
         }
-        let a: App = Arc::new(Inner {
-            door: tokio::sync::Semaphore::new(3),
-            addrs: Default::default(),
-            db: Mutex::new(db::open(None).unwrap()),
-            live: Default::default(),
-            limiter: Default::default(),
-            key: auth::signing_key(),
-            setup_code: "SETUP".into(),
-            catalog: Default::default(),
-        });
-        let me = rpc::register(&a, json!({"username": "layla", "display_name": "L", "password": "long enough", "code": "SETUP"}))
-            .unwrap()["user"]
+        let a = crate::test_app();
+        let me = rpc::register(
+            &a,
+            &crate::test_from(),
+            json!({"username": "layla", "display_name": "L", "password": "long enough", "code": "SETUP"}),
+        )
+        .unwrap()["user"]
             .as_str()
             .unwrap()
             .to_string();
@@ -1060,18 +1055,14 @@ mod tests {
     #[tokio::test]
     async fn ratings_from_search_to_statistics() {
         sources().await;
-        let a: App = Arc::new(Inner {
-            door: tokio::sync::Semaphore::new(3),
-            addrs: Default::default(),
-            db: Mutex::new(db::open(None).unwrap()),
-            live: Default::default(),
-            limiter: Default::default(),
-            key: auth::signing_key(),
-            setup_code: "SETUP".into(),
-            catalog: Default::default(),
-        });
+        let a = crate::test_app();
         let reg = |n: &str, code: &str| {
-            rpc::register(&a, json!({"username": n, "display_name": n, "password": "long enough", "code": code})).unwrap()["user"]
+            rpc::register(
+                &a,
+                &crate::test_from(),
+                json!({"username": n, "display_name": n, "password": "long enough", "code": code}),
+            )
+            .unwrap()["user"]
                 .as_str()
                 .unwrap()
                 .to_string()
