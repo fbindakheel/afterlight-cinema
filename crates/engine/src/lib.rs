@@ -293,13 +293,14 @@ impl Engine {
     // ── Connecting ─────────────────────────────────────────────────────────────
     async fn adopt(self: &Arc<Self>, host: Host, token: String, addr: String) -> Result<()> {
         self.watch_close();
+        let fp = host.fp.clone();
         let new = Link::start(self.clone(), host, token, addr);
         if let Some((_, t)) = self.link.lock().replace(new) {
             t.abort();
         }
         self.doors().await;
         self.transfers_rekick();
-        self.emit(json!({"t":"conn"}));
+        self.emit(json!({"t":"conn","fp":fp}));
         Ok(())
     }
     fn transfers_rekick(self: &Arc<Self>) {

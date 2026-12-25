@@ -6,7 +6,7 @@ import type { Shelved, Conn, HistoryItem, Media, Message, Party, Room, RoomSumma
 import { can } from "./format";
 import { num, said, tr } from "./i18n";
 
-export type Page = { p: "home" } | { p: "rooms" } | { p: "room"; id: string } | { p: "downloads" } | { p: "history" } | { p: "watchlist" } | { p: "friends" } | { p: "ratings" } | { p: "title"; key: string } | { p: "settings"; tab?: string };
+export type Page = { p: "home" } | { p: "rooms" } | { p: "room"; id: string; host?: string } | { p: "downloads" } | { p: "history" } | { p: "watchlist" } | { p: "friends" } | { p: "ratings" } | { p: "title"; key: string } | { p: "settings"; tab?: string };
 export interface SubStyle { font: string; size: number; color: string; outline: number; background: number }
 export interface Prefs {
   /** Whether the first-launch setup has been finished on this PC. */
@@ -98,7 +98,12 @@ export function startEvents() {
     const set = useApp.setState;
     switch (e.t) {
       case "link": set({ up: e.up }); inv("conn"); if (e.up) void qc.invalidateQueries(); break;
-      case "conn": qc.removeQueries({ predicate: (q) => !["conn", "settings", "dl", "local", "invite"].includes(String(q.queryKey[0])) }); inv("conn"); set({ watching: false, page: { p: "home" }, trail: [] }); break;
+      case "conn": {
+        // News of the host just joined can arrive after its room has opened. That room stays; what it shows is asked for again.
+        const p = useApp.getState().page, mine = (q: { queryKey: readonly unknown[] }) => !["conn", "settings", "dl", "local", "invite"].includes(String(q.queryKey[0]));
+        if (e.fp && p.p === "room" && p.host === e.fp) { qc.removeQueries({ type: "inactive", predicate: mine }); void qc.invalidateQueries(); break; }
+        qc.removeQueries({ predicate: mine }); inv("conn"); set({ watching: false, page: { p: "home" }, trail: [] }); break;
+      }
       case "changed": {
         if (e.part === "all") { void qc.invalidateQueries(); break; }
         if (e.part === "deleted") { const p = useApp.getState().page; if (p.p === "room" && p.id === e.room) set({ page: { p: "rooms" }, watching: false }); inv("rooms"); break; }

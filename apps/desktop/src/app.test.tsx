@@ -106,6 +106,13 @@ describe("app", () => {
     act(() => fire({ t: "watch", media: "m1", stage: "buffering", how: "stream" })); expect(await screen.findByText(/Starts when everyone is ready/)).toBeTruthy(); expect(screen.queryByRole("heading", { name: "Choose how to watch" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Start now" })); await waitFor(() => expect(calls.some((c) => c.m === "play" && c.p.action === "play")).toBe(true));
   });
+  it("stays in the room just joined when the news of the new host comes late, and leaves it for another host", async () => {
+    const s = await open(); act(() => s.useApp.getState().go({ p: "room", id: "r1", host: "aa" }));
+    act(() => fire({ t: "conn", fp: "aa" })); expect(s.useApp.getState().page.p).toBe("room"); expect(await screen.findByRole("heading", { name: "رحلة الملح" })).toBeTruthy();
+    const n = calls.filter((c) => c.p.room === "r1").length; act(() => fire({ t: "changed", part: "media", room: "r1" })); await waitFor(() => expect(calls.filter((c) => c.p.room === "r1").length).toBeGreaterThan(n));
+    act(() => fire({ t: "conn", fp: "bb" })); expect(s.useApp.getState().page.p).toBe("home");
+    act(() => s.useApp.getState().go({ p: "room", id: "r1", host: "aa" })); act(() => fire({ t: "conn" })); expect(s.useApp.getState().page.p).toBe("home");
+  });
   it("shows a failure in plain words and keeps the message", async () => { const base = answer; answer = (q, p) => { if (q === "chat.send") throw new Error("The host isn't responding."); return base(q, p); }; await open(); const box = screen.getByLabelText("Message"); await userEvent.type(box, "hello{Enter}"); expect(await screen.findByText("The host isn't responding.")).toBeTruthy(); expect((box as HTMLTextAreaElement).value).toBe("hello"); });
   it("follows the room into the player; keys and personal settings work", async () => {
     const s = await open(); const pb = { ...r.playback, media: "m1", paused: false, rev: 2, at: Date.now() - 5000 }; r = { ...r, playback: pb };

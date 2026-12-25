@@ -28,6 +28,7 @@ A release about security. How it was tested and what is left is in [SECURITY_AUD
 - A hostile host can no longer choose where a guest's app writes files.
 - FFmpeg and libmpv in each release are exact versions too, held to checksums in the source.
 - Messages count towards the space each person has on the host's PC.
+- Fixed: on a busy PC, joining a friend's room could leave you on Home instead of in the room.
 - The subtitle engine and its models are exact versions, checked. If it is installed already, it keeps working.
 
 ## 0.5.0-beta, 25 December 2026

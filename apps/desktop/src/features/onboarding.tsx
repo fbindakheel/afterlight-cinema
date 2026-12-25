@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ArrowLeft, ArrowRight, Languages } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { rpc } from "../lib/bridge";
+import type { Conn } from "../lib/types";
 import { act, qc, useApp, useConn } from "../lib/state";
 import { Button, Dialog, Field, Input, LangPick, cx } from "../components/ui";
 import { tr, tx } from "../lib/i18n";
@@ -30,7 +31,7 @@ export function JoinFlow({ onDone, given }: { onDone: () => void; given?: Clicke
     setBusy(true); setAcc(extra);
     try {
       const r = await rpc<{ needs?: string; id?: string; waiting?: boolean }>("conn.join", { link, existing, room_password: pw || null, ...extra });
-      if (r.needs) setStep(r.needs === "second" ? "second" : "account"); else if (r.waiting) { await qc.invalidateQueries(); setStep("waiting"); } else { await qc.invalidateQueries(); onDone(); if (r.id) useApp.getState().go({ p: "room", id: r.id }); }
+      if (r.needs) setStep(r.needs === "second" ? "second" : "account"); else if (r.waiting) { await qc.invalidateQueries(); setStep("waiting"); } else { await qc.invalidateQueries(); onDone(); if (r.id) useApp.getState().go({ p: "room", id: r.id, host: qc.getQueryData<Conn>(["conn"])?.current?.fp }); }
     } catch (e) { const m = (e as Error).message; if (String((e as Error).cause).includes("needs a password")) setStep("password"); else useApp.getState().toast(m, true); } finally { setBusy(false); }
   };
   if (step === "account") return <><p className="mb-5 text-sm text-soft">{existing ? tr("Sign in with the account you already have on this host.") : tr("This is your first time on this host, so create an account there.")}</p><Account key={String(existing)} existing={existing} busy={busy} button={existing ? tr("Sign in and join") : tr("Create account and join")} submit={(v) => void go(v)} /><button className="mt-4 text-sm text-soft hover:text-ink" onClick={() => setEx(!existing)}>{existing ? tr("I need a new account") : tr("I already have an account here")}</button></>;
