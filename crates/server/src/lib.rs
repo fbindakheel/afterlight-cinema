@@ -407,16 +407,12 @@ pub struct Running {
     pub fingerprint: String,
     pub setup_code: String,
     pub app: App,
-    tls: Arc<rustls::ServerConfig>,
-    router: Router,
-    doors: Mutex<HashMap<SocketAddr, axum_server::Handle>>,
+    doors: gate::Doors,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 impl Running {
     pub fn stop(&self) {
-        for h in self.doors.lock().drain() {
-            h.1.shutdown();
-        }
+        self.doors.close();
         for t in &self.tasks {
             t.abort();
         }
@@ -425,49 +421,21 @@ impl Running {
     /// Takes back every session, invitation and ticket, then closes. The next start makes a new signing key.
     pub fn stop_everything(&self, dir: &Path) -> Result<()> {
         // Closed first: nobody slips in while the rest is taken back, and a failure below leaves nothing open.
-        for h in self.doors.lock().drain() {
-            h.1.shutdown();
-        }
+        self.doors.close();
         let r = account::stop_everything(&self.app).map_err(|e| anyhow::anyhow!(e.1));
         let k = std::fs::remove_file(dir.join("ticket.key"));
         self.stop();
         r?;
         Ok(k?)
     }
-    /// The addresses other PCs can use now, besides this PC itself.
+    /// Every address it listens on, with the one only this PC can use.
     pub fn doors(&self) -> Vec<SocketAddr> {
-        let mut v: Vec<_> = self.doors.lock().keys().copied().collect();
-        v.sort();
-        v
+        self.doors.list()
     }
     /// Opens and closes addresses until exactly these are open, each only to the networks named with it.
     /// One that can't be opened stays closed and is returned.
     pub fn listen(&self, want: &[(SocketAddr, Vec<gate::Net>)]) -> Vec<(SocketAddr, String)> {
-        let (mut doors, mut bad) = (self.doors.lock(), vec![]);
-        doors.retain(|a, h| {
-            let keep = *a == self.addr || want.iter().any(|w| w.0 == *a);
-            if !keep {
-                h.shutdown();
-                self.app.gate.allow(a.ip(), None);
-            }
-            keep
-        });
-        for (a, who) in want {
-            self.app.gate.allow(a.ip(), Some(who.clone()));
-            if doors.contains_key(a) {
-                continue;
-            }
-            match gate::serve(*a, self.tls.clone(), self.app.gate.clone(), self.router.clone()) {
-                Ok((_, h)) => {
-                    doors.insert(*a, h);
-                }
-                Err(e) => {
-                    self.app.gate.allow(a.ip(), None);
-                    bad.push((*a, e.to_string()));
-                }
-            }
-        }
-        bad
+        self.doors.set(self.addr, want)
     }
     pub fn drop_connections(&self, user: &str) {
         if let Some(v) = self.app.live.lock().conns.get_mut(user) {
@@ -601,8 +569,8 @@ pub async fn start_with(dir: Option<&Path>, addr: SocketAddr, o: Options) -> Res
         .route("/relay-up/{id}", post(relay_up).layer(DefaultBodyLimit::disable()))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .with_state(app.clone());
-    let tls = Arc::new(tls);
-    let (addr, h) = gate::serve(addr, tls.clone(), app.gate.clone(), router.clone())?;
+    let doors = gate::Doors::new(tls, app.gate.clone(), router);
+    let addr = doors.first(addr)?;
     let a = app.clone();
     let t2 = tokio::spawn(async move {
         loop {
@@ -612,6 +580,5 @@ pub async fn start_with(dir: Option<&Path>, addr: SocketAddr, o: Options) -> Res
             catalog::cleanup(&a);
         }
     });
-    let doors = Mutex::new(HashMap::from([(addr, h)]));
-    Ok(Running { addr, fingerprint, setup_code: app.setup_code.clone(), app, tls, router, doors, tasks: vec![t2] })
+    Ok(Running { addr, fingerprint, setup_code: app.setup_code.clone(), app, doors, tasks: vec![t2] })
 }

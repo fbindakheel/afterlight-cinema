@@ -79,7 +79,7 @@ async fn the_best_path_and_another_when_it_fails() {
     let link = b.link().unwrap();
     assert_eq!(link.addr(), near, "the quick one, though it was listed last");
     // The host's own list arrives and is remembered beside the old one.
-    go(&a, "settings.set", json!({"public_addr": "cinema.example.org"})).await;
+    go(&a, "settings.set", json!({"public_addr": "cinema.example.org", "public_hosting": true})).await;
     until("the host's addresses are known", 10, || async {
         let h = link.host.lock().addrs.clone();
         (h.contains(&near) && h.iter().any(|x| x.starts_with("cinema.example.org:"))).then_some(())

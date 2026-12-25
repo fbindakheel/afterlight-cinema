@@ -106,7 +106,7 @@ impl Link {
     pub fn start(eng: Arc<Engine>, host: Host, token: String, addr: String) -> (Arc<Link>, tokio::task::JoinHandle<()>) {
         let (tx, rx) = mpsc::channel(256);
         let l = Arc::new(Link {
-            http: tls::client(&host.fp),
+            http: tls::client_as(&host.fp, host.own.then_some(&eng.here)),
             host: Mutex::new(host),
             token,
             clock: Default::default(),
@@ -160,6 +160,14 @@ impl Link {
             }
         });
     }
+    /// The host signs with a new key after an emergency stop.
+    pub fn hear_key(&self, eng: &Engine, k: &str) {
+        let mut h = self.host.lock();
+        if !k.is_empty() && k != h.ticket_key {
+            h.ticket_key = k.into();
+            let _ = eng.store.save_host(&h);
+        }
+    }
     /// The host says where else it can be reached. The certificate still has to match, so a wrong address is
     /// only a wasted try.
     pub fn hear_addrs(&self, eng: &Engine, l: Vec<String>) {
@@ -167,7 +175,7 @@ impl Link {
         if h.own || l.is_empty() {
             return;
         }
-        let mut all: Vec<String> = l.into_iter().filter(|a| a.len() < 100).take(10).collect();
+        let mut all: Vec<String> = l.into_iter().filter(|a| is_address(a)).take(10).collect();
         for a in &h.addrs {
             if !all.contains(a) && all.len() < 16 {
                 all.push(a.clone());
@@ -207,6 +215,9 @@ impl Link {
         let addr = self.addr();
         let mut req = format!("wss://{addr}/ws").into_client_request()?;
         req.headers_mut().insert("authorization", format!("Bearer {}", self.token).parse()?);
+        if self.host.lock().own {
+            req.headers_mut().insert(afterlight_server::HERE, eng.here.parse()?);
+        }
         let conn = Connector::Rustls(Arc::new(tls::config(&self.fp())));
         let (ws, _) = tokio::time::timeout(
             Duration::from_secs(8),

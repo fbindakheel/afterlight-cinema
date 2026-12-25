@@ -151,8 +151,72 @@ impl<S> Accept<TcpStream, S> for Gate {
     }
 }
 
+/// Everywhere one server listens. Every address is a door of its own that can be opened and closed.
+pub struct Doors {
+    pub gate: Gate,
+    tls: Arc<rustls::ServerConfig>,
+    app: axum::Router,
+    open: Mutex<HashMap<SocketAddr, axum_server::Handle>>,
+}
+impl Doors {
+    pub fn new(tls: rustls::ServerConfig, gate: Gate, app: axum::Router) -> Self {
+        Doors { gate, tls: Arc::new(tls), app, open: Default::default() }
+    }
+    /// The first door, which stays open until everything closes.
+    pub fn first(&self, at: SocketAddr) -> io::Result<SocketAddr> {
+        let (at, h) = serve(at, self.tls.clone(), self.gate.clone(), self.app.clone())?;
+        self.open.lock().insert(at, h);
+        Ok(at)
+    }
+    /// Opens and closes doors until exactly `first` and these are left. Returns the ones that didn't open.
+    pub fn set(&self, first: SocketAddr, want: &[(SocketAddr, Vec<Net>)]) -> Vec<(SocketAddr, String)> {
+        let (mut open, mut bad) = (self.open.lock(), vec![]);
+        open.retain(|a, h| {
+            let keep = *a == first || want.iter().any(|w| w.0 == *a);
+            if !keep {
+                h.shutdown();
+                self.gate.allow(a.ip(), None);
+            }
+            keep
+        });
+        for (a, who) in want {
+            self.gate.allow(a.ip(), Some(who.clone()));
+            if open.contains_key(a) {
+                continue;
+            }
+            match serve(*a, self.tls.clone(), self.gate.clone(), self.app.clone()) {
+                Ok((_, h)) => {
+                    open.insert(*a, h);
+                }
+                Err(e) => {
+                    self.gate.allow(a.ip(), None);
+                    bad.push((*a, e.to_string()));
+                }
+            }
+        }
+        bad
+    }
+    pub fn list(&self) -> Vec<SocketAddr> {
+        let mut l: Vec<_> = self.open.lock().keys().copied().collect();
+        l.sort();
+        l
+    }
+    /// Closes them all, with every connection made through them.
+    pub fn close(&self) {
+        for (a, h) in self.open.lock().drain() {
+            h.shutdown();
+            self.gate.allow(a.ip(), None);
+        }
+    }
+}
+impl Drop for Doors {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+
 /// Serves `app` on one address behind the gate. Dropping or shutting down the handle closes that address only.
-pub fn serve(
+fn serve(
     at: SocketAddr,
     tls: Arc<rustls::ServerConfig>,
     gate: Gate,

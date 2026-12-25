@@ -83,6 +83,7 @@ pub fn rank(mut v: Vec<Answer>, past: &HashMap<String, Past>, now: Option<&str>,
 pub async fn survey(http: &reqwest::Client, addrs: &[String], path: &str) -> Vec<Answer> {
     let mut all: FuturesUnordered<_> = addrs
         .iter()
+        .filter(|a| is_address(a))
         .take(16)
         .map(|a| {
             let (h, a, url) = (http.clone(), a.clone(), format!("https://{a}{path}"));
@@ -115,6 +116,9 @@ pub struct Tailscale {
     /// missing | stopped | login | connected
     pub state: String,
     pub ips: Vec<String>,
+    /// Tailscale itself said so, which counts for more than an address that looks like one of its own.
+    #[serde(skip)]
+    pub sure: bool,
     #[serde(skip)]
     peers: Vec<(Vec<String>, bool, String)>,
 }
@@ -135,7 +139,7 @@ pub fn read_tailscale(v: &Value) -> Tailscale {
             (list(&p["TailscaleIPs"]), p["CurAddr"].as_str().is_some_and(|x| !x.is_empty()), relay.to_string())
         })
         .collect();
-    Tailscale { state: state.into(), ips: list(&v["Self"]["TailscaleIPs"]), peers }
+    Tailscale { state: state.into(), sure: state == "connected", ips: list(&v["Self"]["TailscaleIPs"]), peers }
 }
 impl Tailscale {
     /// Whether traffic to this address goes straight there. `None` when Tailscale doesn't say.
@@ -218,20 +222,20 @@ impl Engine {
     pub async fn best(&self, http: &reqwest::Client, addrs: &[String], path: &str, now: Option<&str>) -> Vec<Answer> {
         rank(survey(http, addrs, path).await, &self.past(), now, now_ms())
     }
-    /// Addresses to give to others. The public ones only if this person decided to be reachable from the internet.
+    /// Addresses to give to others: the open ones, and nothing about networks this PC is closed to.
     pub fn advertised(&self, port: u16) -> Vec<String> {
         let s = self.store.settings();
-        let open = s.public_hosting || !s.public_addr.trim().is_empty();
         let mut v = vec![];
         let a = s.public_addr.trim();
-        if !a.is_empty() {
+        if s.public_hosting && !a.is_empty() {
             v.push(match a.parse::<IpAddr>() {
                 Ok(ip) => crate::sock(ip, port),
                 Err(_) if a.contains(':') => a.into(),
                 _ => format!("{a}:{port}"),
             });
         }
-        v.extend(crate::local_ips().into_iter().filter(|i| open || address_kind(*i) != "public").map(|i| crate::sock(i, port)));
+        v.extend(self.open.lock().iter().map(|i| crate::sock(*i, port)));
+        v.retain(|a| is_address(a));
         v
     }
 
@@ -239,17 +243,26 @@ impl Engine {
     /// this PC reaches it. One small task with long pauses.
     pub async fn watch_network(me: std::sync::Weak<Self>) {
         let mut seen = crate::local_ips();
-        let (mut round, mut told) = (0u32, (Net::default(), Instant::now()));
+        let (mut round, mut told, mut settled) = (0u32, (Net::default(), Instant::now()), false);
         loop {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            let Some(knob) = me.upgrade().map(|e| e.doors_knob.clone()) else { return };
+            let asked = tokio::time::timeout(Duration::from_secs(5), knob.notified()).await.is_ok();
             let Some(e) = me.upgrade() else { return };
+            if asked {
+                settled = e.doors().await;
+                continue;
+            }
             round += 1;
             let now = crate::local_ips();
             if now != seen {
                 seen = now;
                 tracing::info!("the network changed");
                 *e.tail.lock().await = None;
-                e.network_changed().await;
+                settled = e.network_changed().await;
+            } else if !settled && round % 6 == 0 {
+                // Something that should be open isn't yet, such as Tailscale still starting up.
+                *e.tail.lock().await = None;
+                settled = e.doors().await;
             }
             let Ok(l) = e.link() else { continue };
             if !l.up.load(SeqCst) {
@@ -271,16 +284,14 @@ impl Engine {
             }
         }
     }
-    async fn network_changed(self: &Arc<Self>) {
+    async fn network_changed(self: &Arc<Self>) -> bool {
         self.transfers.forget_routes();
-        if let Some(h) = &*self.host.lock().await {
-            h.set_addrs(self.advertised(h.addr.port()));
-        }
+        let settled = self.doors().await;
         self.emit(json!({"t":"host"}));
         if let Ok(l) = self.link() {
-            l.send(json!({"t":"hello","endpoint":self.peer_endpoint()}));
             l.look.notify_one();
         }
+        settled
     }
     /// How this PC reaches the host right now. Only what was measured.
     pub async fn net_now(&self, ask: bool) -> Net {

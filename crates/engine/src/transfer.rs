@@ -524,7 +524,7 @@ impl Transfers {
         self.cuts.lock().get(&(p.host.clone(), p.who.clone())).is_some_and(|c| p.iat <= c.0)
     }
     fn is_greedy(&self, who: &str) -> bool {
-        self.uploads.lock().iter().filter(|(k, _)| k.0 == who).map(|(_, u)| u.live as usize).sum::<usize>() >= EACH
+        self.uploads.lock().iter().filter(|(k, _)| k.0 == who).map(|(_, u)| u.live).sum::<usize>() >= EACH
     }
     pub fn forget_sources(&self) {
         self.tickets.lock().clear();
@@ -919,6 +919,7 @@ impl Engine {
         let kept = *t.kind.lock() == Kind::Download;
         let serve = self.store.settings().serve_downloads;
         self.store.add_file(&t.media.hash, &t.host, &dest, if kept { "download" } else { "cache" }, serve && kept)?;
+        self.doors_soon();
         if serve
             && kept
             && let Ok(l) = self.link()
@@ -1367,6 +1368,7 @@ impl Engine {
         moved.context("Couldn't put the film in the download folder.")?;
         let serve = self.store.settings().serve_downloads;
         self.store.add_file(&m.hash, &link.fp(), &dest, "download", serve)?;
+        self.doors_soon();
         if f.path.exists() {
             let _ = std::fs::remove_file(&f.path);
         }
@@ -1769,9 +1771,15 @@ impl Engine {
     }
 }
 
+pub struct Peers {
+    /// The door only this PC can use. The port is the same at all of them.
+    pub at: SocketAddr,
+    pub fp: String,
+    pub doors: afterlight_server::gate::Doors,
+}
 /// The only thing other people's computers can reach here: explicitly shared files, by content
 /// hash, with a ticket signed by a host we belong to. No paths, no listings.
-pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, axum_server::Handle)> {
+pub fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<Peers> {
     #[derive(Clone)]
     struct S(Arc<Engine>, Arc<Semaphore>);
     async fn file(
@@ -1837,21 +1845,15 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
         }
     }
     let (cfg, fp) = afterlight_server::identity(Some(&eng.dirs.data), "peer")?;
-    let l = std::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
-        .or_else(|_| std::net::TcpListener::bind("0.0.0.0:0"))?;
-    l.set_nonblocking(true)?;
-    let port = l.local_addr()?.port();
     let app = Router::new()
         .route("/ping", get(|| async { "ok" }))
         .route("/f/{hash}", get(file))
         .route("/q/{hash}/{*part}", get(part))
         .with_state(S(eng, Arc::new(Semaphore::new(64))));
-    let h = axum_server::Handle::new();
-    let mut srv =
-        axum_server::from_tcp_rustls(l, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(cfg))).handle(h.clone());
-    afterlight_server::hang_up_on_silence(srv.http_builder());
-    tokio::spawn(srv.serve(app.into_make_service_with_connect_info::<SocketAddr>()));
-    Ok((port, fp, h))
+    let doors = afterlight_server::gate::Doors::new(cfg, Default::default(), app);
+    let here = |port| SocketAddr::from(([127, 0, 0, 1], port));
+    let at = doors.first(here(port)).or_else(|_| doors.first(here(0)))?;
+    Ok(Peers { at, fp, doors })
 }
 fn respond(partial: bool, a: u64, b: u64, size: u64, body: Body) -> Response {
     let mut r = Response::builder()

@@ -10,6 +10,12 @@ use std::{
     sync::atomic::{AtomicBool, Ordering::SeqCst},
 };
 
+/// One of Windows' own tools, by its full path, so a program with the same name elsewhere is never started instead.
+#[cfg(windows)]
+pub fn system32(name: &str) -> Option<std::path::PathBuf> {
+    let p = Path::new(&std::env::var_os("SystemRoot")?).join("System32").join(name);
+    p.is_file().then_some(p)
+}
 pub fn command(p: &Path) -> tokio::process::Command {
     #[allow(unused_mut)]
     let mut c = tokio::process::Command::new(p);

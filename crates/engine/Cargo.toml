@@ -17,7 +17,6 @@ blake3.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 if-addrs.workspace = true
-igd-next = { version = "0.16", features = ["aio_tokio"] }
 libloading.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true

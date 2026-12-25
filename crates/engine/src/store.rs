@@ -105,6 +105,12 @@ pub struct Settings {
     pub public_addr: String,
     /// The host agreed to be reachable from the internet, so public addresses may go into invitations.
     pub public_hosting: bool,
+    /// Friends come in through Tailscale, once Tailscale itself says that this PC is on it.
+    pub tailscale_hosting: bool,
+    /// Home and other private networks someone opened this PC to, one by one.
+    pub networks: Vec<String>,
+    /// After an emergency stop nothing opens again until the person asks for it.
+    pub halted: bool,
     pub auto_subtitles: bool,
     pub asr_model: String,
     pub translator: String,
@@ -147,6 +153,9 @@ impl Default for Settings {
             peer_port: 47801,
             public_addr: String::new(),
             public_hosting: false,
+            tailscale_hosting: true,
+            networks: vec![],
+            halted: false,
             auto_subtitles: true,
             asr_model: "large-v3-turbo".into(),
             translator: "auto".into(),
@@ -317,6 +326,11 @@ impl Store {
             .ok()
             .flatten()
             .filter(|f| f.intact())
+    }
+    /// Whether there is anything here that this host's people may fetch.
+    pub fn serves(&self, host: &str) -> bool {
+        let q = "SELECT count(*)>0 FROM files WHERE host=? AND serve=1";
+        self.db.lock().query_row(q, [host], |r| r.get(0)).unwrap_or(false)
     }
     pub fn add_file(&self, hash: &str, host: &str, path: &Path, origin: &str, serve: bool) -> Result<()> {
         let (size, mtime) = stat(path).ok_or_else(|| anyhow::anyhow!("{} is no longer there", path.display()))?;

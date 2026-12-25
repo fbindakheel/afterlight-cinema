@@ -64,7 +64,18 @@ pub fn config(fp: &str) -> rustls::ClientConfig {
         .with_no_client_auth()
 }
 pub fn client(fp: &str) -> reqwest::Client {
+    client_as(fp, None)
+}
+/// `here` proves to the host in this very app that a request comes from this app, not from elsewhere.
+pub fn client_as(fp: &str, here: Option<&str>) -> reqwest::Client {
+    let mut h = reqwest::header::HeaderMap::new();
+    if let Some(v) = here.and_then(|k| k.parse().ok()) {
+        h.insert(afterlight_server::HERE, v);
+    }
     reqwest::Client::builder()
+        .default_headers(h)
+        // Our own server never sends anyone elsewhere, so nobody else gets to either.
+        .redirect(reqwest::redirect::Policy::none())
         .use_preconfigured_tls(config(fp))
         .no_proxy()
         .connect_timeout(Duration::from_secs(4))
