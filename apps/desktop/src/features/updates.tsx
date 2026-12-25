@@ -16,7 +16,7 @@ const call = (m: string, p: object = {}) => act(() => rpc(`update.${m}`, p));
 
 /** Release notes are plain text with light Markdown. Shown as text, never as HTML. */
 function Notes({ text }: { text: string }) {
-  const lines = text.replace(/\r/g, "").replace(/<!--[\s\S]*?-->/g, "").split("\n"), plain = (s: string) => s.replace(/\*\*(.+?)\*\*/g, "$1").replace(/\[(.+?)\]\(.+?\)/g, "$1").replace(/[`*]/g, "");
+  const lines = text.replace(/\r/g, "").replace(/<!--[\s\S]*?(-->|$)/g, "").split("\n"), plain = (s: string) => s.replace(/\*\*(.+?)\*\*/g, "$1").replace(/\[(.+?)\]\(.+?\)/g, "$1").replace(/[`*]/g, "");
   return <div dir="auto" className="mt-3 max-h-64 max-w-[70ch] space-y-1 overflow-y-auto rounded-md bg-raised p-4 text-sm text-soft ring-1 ring-line">{lines.map((l, i) => { const h = /^#+\s+(.*)/.exec(l), b = /^\s*[-*]\s+(.*)/.exec(l); return h ? <p key={i} className="pt-2 font-medium text-ink first:pt-0">{plain(h[1]!)}</p> : b ? <p key={i} className="flex gap-2"><span aria-hidden>•</span><span>{plain(b[1]!)}</span></p> : l.trim() ? <p key={i}>{plain(l)}</p> : null; })}</div>;
 }
 const byHand = { portable: tr("This is the portable version, so replace it by hand: download the new zip and unpack it in place of this folder. Your rooms, films and settings are kept elsewhere and stay."), unsigned: tr("This build can't check signatures, so it doesn't install updates by itself. Download the new version from its page and run it over this one. Nothing of yours is lost."), missing: tr("This version has no signed installer for your copy. Download it from its page and run it over this one. Nothing of yours is lost.") };

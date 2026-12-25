@@ -219,7 +219,7 @@ jobs:
           base64 -d <<< "$PUBLIC" > key.pub
           for s in release/*.sig; do base64 -d "$s" > one.minisig; minisign -V -p key.pub -x one.minisig -m "${s%.sig}"; done
       - name: Record, signed by GitHub, which source and which run these files came from
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with: { subject-path: "release/*" }
       - name: Publish
         run: |

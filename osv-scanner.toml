@@ -1,1 +1,11 @@
 # Findings that were looked at and accepted. Each says why; nothing else is ignored.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant: no longer maintained, no weakness known. Only in Linux builds, which are never shipped."
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names: the same."
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive: the same."

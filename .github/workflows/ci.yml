@@ -38,6 +38,8 @@ jobs:
         run: cargo build --locked -p afterlight-devbridge && node tests/ui/navigation.mjs shots
       - name: Who gets in, what they can do, and how it ends
         run: node tests/ui/security.mjs shots
+      - name: Attacked from seven points of view, over networks made for it
+        run: sudo env "PATH=$PATH" python3 tests/attack.py
       - name: An open app at rest stays quiet
         run: node tests/ui/idle.mjs
       - name: Evenings together and the year in review
