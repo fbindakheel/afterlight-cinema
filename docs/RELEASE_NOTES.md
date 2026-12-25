@@ -25,7 +25,6 @@ Windows will show *Windows protected your PC*, because the app isn't signed (a c
 
 ## Better
 - A host that can be reached from the internet is much harder to keep busy from outside.
-- Afterlight gives memory back to Windows while it is minimized.
 - Before an update changes your data, a copy stays beside it. The [guide](https://github.com/fbindakheel/afterlight-cinema#install) says how to go back.
 
 Everything in detail: [changelog](https://github.com/fbindakheel/afterlight-cinema/blob/main/CHANGELOG.md).

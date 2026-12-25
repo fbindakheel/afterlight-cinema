@@ -164,7 +164,7 @@ pub fn spread(v: &[&Arc<Engine>]) -> f64 {
         .collect();
     p.iter().cloned().fold(f64::MIN, f64::max) - p.iter().cloned().fold(f64::MAX, f64::min)
 }
-/// TCP proxy that adds one-way delay with jitter, for simulating a distant friend.
+/// TCP proxy that adds one-way delay with jitter, and now and then the pause that a lost packet causes, for simulating a distant friend.
 pub async fn slow_path(to: String, ms: u64) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let a = l.local_addr().unwrap().to_string();
@@ -190,8 +190,10 @@ pub async fn slow_path(to: String, ms: u64) -> String {
                             break;
                         }
                         n += 1;
+                        // What follows a lost packet waits until it was sent again.
+                        let lost = if n.is_multiple_of(60) { 250 } else { 0 };
                         if tx
-                            .send((tokio::time::Instant::now() + Duration::from_millis(ms + n * 7 % 23), b[..k].to_vec()))
+                            .send((tokio::time::Instant::now() + Duration::from_millis(ms + n * 7 % 23 + lost), b[..k].to_vec()))
                             .await
                             .is_err()
                         {

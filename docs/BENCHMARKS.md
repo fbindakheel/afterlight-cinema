@@ -33,7 +33,7 @@ One Linux machine, a separate network with a limited line for each person, a fil
 | 8 | 100 Mbit/s | 0, 42 ms | 0 | 138 MB, 5 % |
 | 16 | 150 Mbit/s | 0, 42 ms | 0 | 162 MB, 9 % |
 
-42 ms is one frame. Lost packets couldn't be simulated on this machine; delay and cut connections are covered by other tests.
+42 ms is one frame. Real packet loss couldn't be simulated on this machine. Other tests add delay, jitter, cut connections and pauses of a quarter second like those that lost packets cause.
 
 ## Synchronization (3 real libmpv players, one behind 60–83 ms one-way delay and relayed; debug build)
 Spread between players: median 0–41 ms, worst 45 ms over four runs. The film runs at 24 fps, so 42 ms is one frame. Reconnect and resync after a cut connection: 1.3–1.4 s. Simulated 3-hour session with a 0.05 % clock error: under 60 ms, no seeks.
@@ -86,9 +86,10 @@ Most of the memory is WebView2. The working set counts pages that the processes 
 |---|---|---|
 | First start | 7.2 s | 7.9 s |
 | Memory, idle: private, working set | 130, 400 MB | 138, 409 MB |
-| Minimized | not measured | 138, 308 MB |
 | Processor, idle | 0.7 % of one core | 0.9 % |
 | Memory, playing: private | 260 MB | 262 MB |
+
+Telling WebView2 to use little memory while Afterlight is minimized was tried and taken out: private memory stayed at 138 MB, and in one of six runs the interface froze for 3.4 s soon after. Whether it was the cause isn't proven.
 
 ## Page switching (Linux, Chrome, 820 changes)
 Median 10 ms, worst 39 ms, no long tasks, memory level at about 7 MB. Before the fix the whole interface disappeared during the first visit to a page.
