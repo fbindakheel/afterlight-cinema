@@ -171,13 +171,13 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | Interface tests in Chrome | 17 of 17: navigation, watch, quality, update, ratings, together, idle, invite, pip, live, skip, find, translator, security, party, subtitles, languages (88 pages in each language). *Watch* failed twice before that and had found a real fault: a friend who joined could land on Home. It is fixed, with a test of its own |
 | `tests/attack.py` | 92 checks pass on the final code. First run: 2 real weaknesses (18, 19), fixed, repeated |
 | Windows 11 PC with an RTX 4080, final code | `cargo test`: 104 pass, 0 fail, 1 skipped because it could change a network setting. In Windows Sandbox, a fresh one each time: clean install 19 steps, upgrade from 0.5.0-beta 22, the app on the screen 21, the MSI 13, all pass. The upgrade and the app test first failed because of the tests: one counted firewall rules that Windows had made for 0.5.0-beta (0.6.0-beta adds none), one pressed a button after it had hidden itself. Both were corrected and repeated |
-| Windows on GitHub | Not on this version: GitHub's machines can't start while the repository is private and the free minutes are used up. An earlier commit passed (run 51816655338). **They have to pass before a release** |
+| Windows on GitHub | This version is merged only once the installer, MSI, upgrade and watch party pass there too: [runs](https://github.com/fbindakheel/afterlight-cinema/actions/workflows/windows.yml) |
 | OSV-Scanner 2.8.1, on the final code | 0 known weaknesses; 3 unmaintained libraries accepted, below |
 | cargo audit, npm audit | 0 weaknesses |
 | Gitleaks 8.30.1, whole history | 0 secrets |
 | zizmor 1.33.1 | 0 findings |
 | Semgrep 1.190.0 | 6 findings at first, all changed or explained; 0 on the final code |
-| CodeQL, four languages | on an earlier commit, `f2ab31d`: 0 serious findings beyond the three below. Not yet on this version |
+| CodeQL, four languages | 0 serious findings beyond the three below on `f2ab31d`. This version is merged only once it passes: [runs](https://github.com/fbindakheel/afterlight-cinema/actions/workflows/security.yml) |
 
 OWASP ZAP and Trivy were not used: the server has no web pages to crawl, and there are no containers. `attack.py` does what ZAP would have done, with sign-ins.
 
@@ -225,8 +225,7 @@ Accepted ones are written in the files the scanners read, each with its reason. 
 - `tailscale serve` or a port forward you set up yourself makes requests look as if they came from this PC. They still need a sign-in, and host controls stay closed.
 - The history keeps 5,000 entries, so a long flood can push old ones out.
 - If the key in Credential Manager is lost, two-step codes stop working on that host; recovery codes still do.
-- **The branch was public for some hours on 25 December 2026.** Anyone who read it then can know what 0.5.0-beta gets wrong before a fixed version is out.
-- While the repository is private, CodeQL and GitHub's build records aren't free, so CodeQL pauses. All other checks go on. CodeQL last passed in all four languages on `f2ab31d`. **The code has changed since, so CodeQL has not seen this version**, and it has to pass before a release.
+- **This work was public before the fixed version was out,** for some hours on 25 December 2026 and again while it was checked for the release. Anyone who read it then can know what 0.5.0-beta gets wrong.
 - Not tried: two real homes over Tailscale, a real authenticator app, Intel and AMD cards, Windows 10, HDR, translations read by native speakers.
 
 ## Settings that are up to you
