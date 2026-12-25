@@ -394,6 +394,12 @@ impl Engine {
                 }
                 return;
             }
+            Some("cut") => {
+                if let (Ok(l), Some(u), Some(at)) = (self.link(), v["user"].as_str(), v["at"].as_i64()) {
+                    self.cut(&l.fp(), u, at);
+                }
+                return;
+            }
             Some("grant") => self.on_grant(v["media"].as_str().unwrap_or(""), v["state"].as_str().unwrap_or("")),
             Some("print") => {
                 let (e, get) = (self.clone(), |k: &str| v[k].as_str().unwrap_or("").to_string());
@@ -927,8 +933,11 @@ impl Engine {
                 let a: A = arg(v)?;
                 let l = self.link()?;
                 let f = self.store.file(&a.hash).ok_or_else(|| anyhow!("Download this file first."))?;
+                // Offered in the room it came from, not wherever else the same file turns up.
+                let from = self.store.shelf().into_iter().find(|s| s.hash == a.hash && s.host == l.fp());
+                let media = from.and_then(|s| serde_json::from_str::<Media>(&s.media).ok()).map(|m| m.id);
                 self.store.add_file(&a.hash, &l.fp(), &f.path, &f.origin, true)?;
-                l.call("source.set", json!({"hash": a.hash, "on": true})).await
+                l.call("source.set", json!({"hash": a.hash, "on": true, "media": media})).await
             }
 
             "dl.start" => {

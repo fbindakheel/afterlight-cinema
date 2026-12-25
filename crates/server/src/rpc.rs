@@ -482,21 +482,28 @@ pub fn ticket(app: &App, user: &str, media: &str, keep: Option<bool>) -> R<Resul
         l.keeping.entry(me).or_insert(Keeping { seen: std::time::Instant::now(), done: 0.0, speed: 0.0 }).seen =
             std::time::Instant::now();
     }
-    // Permission to keep a copy can be taken back, so it has to be renewed often.
-    let life = if keep == Some(true) { 120_000 } else { 600_000 };
+    // Permission can be taken back, so it has to be renewed often. Apps ask again every few seconds.
+    let life = 120_000;
     let t = auth::sign_ticket(
         &app.key,
-        &auth::Ticket { hash: hash.clone(), user: user.into(), exp: now_ms() + life, keep: keep == Some(true) },
+        &auth::Ticket {
+            hash: hash.clone(),
+            user: user.into(),
+            exp: now_ms() + life,
+            keep: keep == Some(true),
+            from: Some(sources(&c, media)?),
+            iat: now_ms(),
+        },
     );
     Ok(Ok((hash, t)))
 }
 /// Room members who hold a file and may send it: everyone with a copy, or only whoever shared it.
 pub fn sources(c: &Connection, media: &str) -> R<Vec<String>> {
-    let (room, hash, by): (String, String, String) =
-        c.query_row("SELECT room,hash,uploader FROM media WHERE id=?", [media], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let (room, by): (String, String) =
+        c.query_row("SELECT room,uploader FROM media WHERE id=?", [media], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let all = rules(c, &room)?.share_copies;
-    let mut q = c.prepare_cached("SELECT s.user FROM sources s JOIN members m ON m.user=s.user AND m.room=? WHERE s.hash=?")?;
-    let v: Vec<String> = q.query_map([&room, &hash], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut q = c.prepare_cached("SELECT s.user FROM holders s JOIN members m ON m.user=s.user AND m.room=? WHERE s.media=?")?;
+    let v: Vec<String> = q.query_map([room.as_str(), media], |r| r.get(0))?.collect::<Result<_, _>>()?;
     Ok(v.into_iter().filter(|u| all || *u == by).collect())
 }
 
@@ -1109,9 +1116,11 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 allow(&c, &a.room, me, |p| p.upload, "share files")?;
                 c.execute("INSERT INTO media(id,room,hash,size,name,kind,title,season,episode,year,info,uploader,created,thumb,manifest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(room,hash) DO NOTHING",
                     params![auth::random_id(), a.room, a.hash, a.size as i64, name, kind, need(&a.title, 200, "Title")?, a.season, a.episode, a.year, about, me, now_ms(), thumb, man])?;
-                c.execute("INSERT OR IGNORE INTO sources VALUES(?,?)", [&a.hash, me])?;
                 activity(&c, &a.room, me, &format!("shared {name}"))?;
-                c.query_row("SELECT id FROM media WHERE room=? AND hash=?", [&a.room, &a.hash], |r| r.get::<_, String>(0))?
+                let id =
+                    c.query_row("SELECT id FROM media WHERE room=? AND hash=?", [&a.room, &a.hash], |r| r.get::<_, String>(0))?;
+                c.execute("INSERT OR IGNORE INTO holders VALUES(?,?)", [&id, me])?;
+                id
             };
             app.changed(&a.room, "media");
             js(json!({"id": id}))
@@ -1341,25 +1350,31 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             struct A {
                 hash: String,
                 on: bool,
+                /// The one entry it is about. Versions before 0.6 leave it out and mean every room they are in.
+                media: Option<String>,
             }
             let a: A = de(v)?;
             let rooms: Vec<String> = {
                 let c = app.db.lock();
-                let mut q =
-                    c.prepare("SELECT m.room FROM media m JOIN members b ON b.room=m.room AND b.user=? WHERE m.hash=?")?;
-                let v: Vec<String> = q.query_map([me, &a.hash], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                let mut q = c.prepare(
+                    "SELECT m.id,m.room FROM media m JOIN members b ON b.room=m.room AND b.user=? WHERE m.hash=? AND (?3 IS NULL OR m.id=?3)",
+                )?;
+                let v: Vec<(String, String)> =
+                    q.query_map(params![me, a.hash, a.media], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
                 if v.is_empty() && a.on {
                     return Err(ApiError::hidden());
                 }
-                c.execute(
+                for (id, room) in &v {
                     if a.on {
-                        "INSERT OR IGNORE INTO sources VALUES(?,?)"
+                        // Only what this person may fetch can be passed on by them.
+                        if allow(&c, room, me, |p| p.download, "share this file").is_ok() {
+                            c.execute("INSERT OR IGNORE INTO holders VALUES(?,?)", [id, me])?;
+                        }
                     } else {
-                        "DELETE FROM sources WHERE hash=? AND user=?"
-                    },
-                    [&a.hash, me],
-                )?;
-                v
+                        c.execute("DELETE FROM holders WHERE media=? AND user=?", [id, me])?;
+                    }
+                }
+                v.into_iter().map(|x| x.1).collect()
             };
             for r in rooms {
                 app.changed(&r, "media");
@@ -1507,6 +1522,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             };
             if a.state != "granted" {
                 app.live.lock().keeping.remove(&(a.media.clone(), a.user.clone()));
+                cut_off(app, &sources(&app.db.lock(), &a.media)?, &a.user);
             }
             app.send(&a.user, &json!({"t":"grant","media":a.media,"state":a.state}));
             app.changed(&room, "downloads");
@@ -1581,7 +1597,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let room = media_room(&c, &a.id)?;
             role(&c, &room, me)?;
             let hash: String = c.query_row("SELECT hash FROM media WHERE id=?", [&a.id], |r| r.get(0))?;
-            let d: Option<Vec<u8>> = c.query_row("SELECT data FROM prints WHERE hash=?", [&hash], |r| r.get(0)).optional()?;
+            let d: Option<Vec<u8>> =
+                c.query_row("SELECT data FROM media_prints WHERE media=?", [&a.id], |r| r.get(0)).optional()?;
             if d.is_none() {
                 let who = sources(&c, &a.id)?;
                 drop(c);
@@ -1608,7 +1625,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 .ok()
                 .filter(|d| (16..=400_000).contains(&d.len()))
                 .ok_or_else(|| ApiError::bad("That isn't usable."))?;
-            c.execute("INSERT OR IGNORE INTO prints SELECT hash,?,? FROM media WHERE id=?", params![d, now_ms(), a.id])?;
+            c.execute("INSERT OR IGNORE INTO media_prints VALUES(?,?,?)", params![a.id, d, now_ms()])?;
             ok()
         }
 
@@ -2277,8 +2294,32 @@ fn good_timing(p: &[Piece], shift: f64) -> R<()> {
         && shift.abs() <= 3600.0;
     if ok { Ok(()) } else { Err(ApiError::bad("That timing isn't valid.")) }
 }
+/// Tells the PCs that send films to stop sending to this person now, instead of when a ticket runs out. Whoever still
+/// has a right to something asks again and gets a new ticket.
+fn cut_off(app: &App, holders: &[String], user: &str) {
+    let ev = json!({"t":"cut","user":user,"at":now_ms()});
+    for h in holders.iter().filter(|h| *h != user) {
+        app.send(h, &ev);
+    }
+    // Relays run through this PC, so they end here.
+    app.live.lock().flows.retain(|_, f| f.0 != user);
+}
+/// Everyone who sends files in a room.
+fn room_holders(c: &Connection, room: &str) -> R<Vec<String>> {
+    let mut q = c.prepare_cached("SELECT DISTINCT h.user FROM holders h JOIN media m ON m.id=h.media WHERE m.room=?")?;
+    let v = q.query_map([room], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(v)
+}
 fn remove_member(app: &App, room: &str, user: &str) -> R<()> {
-    app.db.lock().execute("DELETE FROM members WHERE room=? AND user=?", [room, user])?;
+    let holders = {
+        let c = app.db.lock();
+        c.execute("DELETE FROM members WHERE room=? AND user=?", [room, user])?;
+        // Links they handed out go with them, and so does a yes to keep a copy.
+        c.execute("DELETE FROM invites WHERE room=? AND by=?", [room, user])?;
+        c.execute("DELETE FROM grants WHERE user=? AND media IN (SELECT id FROM media WHERE room=?)", [user, room])?;
+        room_holders(&c, room)?
+    };
+    cut_off(app, &holders, user);
     // Tell the removed person too, and evict their open windows from the room.
     app.send(user, &json!({"t":"changed","room":room,"part":"deleted"}));
     if let Some(v) = app.live.lock().conns.get_mut(user) {
@@ -2899,6 +2940,40 @@ mod tests {
             assert_eq!(call(&a, &out, k, v).unwrap_err().0, StatusCode::NOT_FOUND, "{k}");
         }
         assert!(call(&a, &m, "room.update", json!({})).is_err());
+    }
+    /// Knowing a film's fingerprint, from a room they were in once, gets nobody the film.
+    #[test]
+    fn a_fingerprint_opens_nothing_elsewhere() {
+        let (a, own, m, room) = setup();
+        let x = media(&a, &own, &room, 'a', 60.0);
+        call(&a, &own, "member.remove", json!({"room": room, "user": m})).unwrap();
+        assert_eq!(call(&a, &m, "source.list", json!({"id": x, "keep": true})).unwrap_err().0, StatusCode::NOT_FOUND);
+        // They make a room of their own, get the sharer into it, and claim to have the same file.
+        let mine = call(&a, &m, "room.create", json!({"name": "Trap"})).unwrap()["id"].as_str().unwrap().to_string();
+        let code = call(&a, &m, "invite.create", json!({"room": mine})).unwrap()["code"].as_str().unwrap().to_string();
+        call(&a, &own, "room.join", json!({"code": code})).unwrap();
+        let y = media(&a, &m, &mine, 'a', 60.0);
+        assert_eq!(sources(&a.db.lock(), &y).unwrap(), vec![m.clone()], "the sharer offers it in one room only");
+        let v = call(&a, &m, "source.list", json!({"id": y, "keep": true})).unwrap();
+        let t = auth::verify_ticket(&auth::public_key(&a.key), v["ticket"].as_str().unwrap(), now_ms()).unwrap();
+        assert_eq!(t.from, Some(vec![m.clone()]), "the ticket names who it is for");
+        // Nor can they plant a false sound print for the real entry.
+        call(&a, &m, "print.set", json!({"id": y, "data": B64S.encode([1u8; 64])})).unwrap();
+        assert!(call(&a, &own, "print.get", json!({"id": x})).unwrap().is_null());
+        // The sharer turning copies on for the first room says nothing about the second.
+        call(&a, &own, "source.set", json!({"hash": "a".repeat(64), "on": true, "media": x})).unwrap();
+        assert_eq!(sources(&a.db.lock(), &y).unwrap(), vec![m.clone()]);
+    }
+    #[test]
+    fn leaving_takes_links_and_permissions_along() {
+        let (a, own, m, room) = setup();
+        let x = media(&a, &own, &room, 'a', 60.0);
+        let code = call(&a, &m, "invite.create", json!({"room": room})).unwrap()["code"].as_str().unwrap().to_string();
+        call(&a, &own, "dl.grant", json!({"media": x, "user": m, "state": "granted"})).unwrap();
+        call(&a, &own, "member.remove", json!({"room": room, "user": m})).unwrap();
+        assert!(call(&a, &m, "room.join", json!({"code": code})).is_err(), "their own link doesn't bring them back");
+        let n: i64 = a.db.lock().query_row("SELECT count(*) FROM grants", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
     }
     #[test]
     fn playback_authority() {

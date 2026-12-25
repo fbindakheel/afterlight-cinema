@@ -484,8 +484,21 @@ enum Route {
     Direct(reqwest::Client, String),
     Relay,
 }
+/// What a verified ticket says.
+#[derive(Clone)]
+pub(crate) struct Pass {
+    pub who: String,
+    pub host: String,
+    pub keep: bool,
+    pub iat: i64,
+}
+/// Apps fetch four megabytes at a time. Nobody gets more in one go, so taking a right back works within seconds.
+const MOST: u64 = 16 << 20;
+/// Pieces one person may be sent at the same time, so that nobody can take every place.
+const EACH: usize = 24;
 #[derive(Default)]
 pub struct Transfers {
+    cuts: Mutex<HashMap<(String, String), (i64, Instant)>>,
     pub map: Mutex<HashMap<String, Arc<Transfer>>>,
     routes: Mutex<HashMap<String, (Instant, Arc<Route>)>>,
     clients: Mutex<HashMap<String, reqwest::Client>>,
@@ -507,6 +520,12 @@ pub struct Transfers {
     pub relay_only: AtomicBool,
 }
 impl Transfers {
+    fn is_cut(&self, p: &Pass) -> bool {
+        self.cuts.lock().get(&(p.host.clone(), p.who.clone())).is_some_and(|c| p.iat <= c.0)
+    }
+    fn is_greedy(&self, who: &str) -> bool {
+        self.uploads.lock().iter().filter(|(k, _)| k.0 == who).map(|(_, u)| u.live as usize).sum::<usize>() >= EACH
+    }
     pub fn forget_sources(&self) {
         self.tickets.lock().clear();
     }
@@ -905,7 +924,7 @@ impl Engine {
             && let Ok(l) = self.link()
             && l.fp() == t.host
         {
-            let _ = l.call("source.set", json!({"hash": t.media.hash, "on": true})).await;
+            let _ = l.call("source.set", json!({"hash": t.media.hash, "on": true, "media": t.media.id})).await;
         }
         t.set(Status::Done, None);
         self.tick.notify_one();
@@ -1352,7 +1371,7 @@ impl Engine {
             let _ = std::fs::remove_file(&f.path);
         }
         if serve {
-            let _ = link.call("source.set", json!({"hash": m.hash, "on": true})).await;
+            let _ = link.call("source.set", json!({"hash": m.hash, "on": true, "media": m.id})).await;
         }
         let t = self.make_transfer(
             m.clone(),
@@ -1527,14 +1546,14 @@ impl Engine {
         f: File,
         a: u64,
         b: u64,
-        who: String,
+        pass: Pass,
         name: String,
         hash: String,
         need: usize,
-        keep: bool,
         home: bool,
         height: Option<u32>,
     ) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
+        let (who, keep) = (pass.who.clone(), pass.keep && height.is_none());
         // The home network has room of its own. Limits and turns are for the line to the internet.
         struct Live(Arc<Engine>, (String, String), Option<usize>);
         impl Drop for Live {
@@ -1580,11 +1599,11 @@ impl Engine {
                 .clone()
         };
         let (f, live) = (Arc::new(f), Live(self.clone(), key, (!home).then_some(need)));
-        stream::unfold((a, f, live, mine), move |(pos, f, live, mine)| async move {
-            if pos > b {
+        stream::unfold((a, f, live, mine, pass), move |(pos, f, live, mine, pass)| async move {
+            let t = &live.0.transfers;
+            if pos > b || t.is_cut(&pass) {
                 return None;
             }
-            let t = &live.0.transfers;
             let mut n = (b - pos + 1).min(256 * 1024) as usize;
             if home {
                 t.up.total.fetch_add(n as u64, SeqCst);
@@ -1603,7 +1622,7 @@ impl Engine {
             if let Some(u) = live.0.transfers.uploads.lock().get_mut(&live.1) {
                 u.bytes += n as u64;
             }
-            Some((r, (pos + n as u64, f, live, mine)))
+            Some((r, (pos + n as u64, f, live, mine, pass)))
         })
     }
     /// Fetches `info` or a piece of a lower quality from the PC that shared the film. Only that one is asked: what
@@ -1682,16 +1701,28 @@ impl Engine {
             })
             .collect()
     }
-    fn authorize(&self, ticket: &str, hash: &str) -> Option<(crate::store::LocalFile, afterlight_server::auth::Ticket)> {
+    /// Who may have which file, by a host's signature. A ticket is only good for the PCs named in it, so someone with a
+    /// right to the same file in one room can't fetch it from the members of another.
+    fn authorize(&self, ticket: &str, hash: &str) -> Option<(crate::store::LocalFile, Pass)> {
         self.store.hosts().iter().find_map(|h| {
             let t = afterlight_server::auth::verify_ticket(
                 &h.ticket_key,
                 ticket,
                 now_ms() + self.link().map(|l| l.clock.lock().offset() as i64).unwrap_or(0),
             )
-            .filter(|t| t.hash == hash)?;
-            Some((self.store.servable(hash, &h.fp)?, t))
+            .filter(|t| t.hash == hash && t.from.as_ref().is_none_or(|l| l.contains(&h.user)))?;
+            let pass = Pass { who: t.user, host: h.fp.clone(), keep: t.keep, iat: t.iat };
+            if self.transfers.is_cut(&pass) {
+                return None;
+            }
+            Some((self.store.servable(hash, &h.fp)?, pass))
         })
+    }
+    /// The host took something back from this person: what is being sent to them stops, and older tickets are void.
+    pub fn cut(&self, host: &str, user: &str, at: i64) {
+        let mut l = self.transfers.cuts.lock();
+        l.retain(|_, x| x.1.elapsed().as_secs() < 900);
+        l.insert((host.into(), user.into()), (at, Instant::now()));
     }
     /// Answers a relay request by pushing the range out through our existing connection to the host.
     pub async fn relay_answer(self: Arc<Self>, v: Value) -> Result<()> {
@@ -1709,7 +1740,7 @@ impl Engine {
                 Ok(crate::quality::Part::Piece(p, h)) => {
                     let (fh, n) = (File::open(&p)?, std::fs::metadata(&p)?.len());
                     let name = f.path.file_name().unwrap_or_default().to_string_lossy().into();
-                    let s = self.file_stream(fh, 0, n - 1, t.user, name, t.hash, need, false, false, Some(h));
+                    let s = self.file_stream(fh, 0, n - 1, t, name, hash.into(), need, false, Some(h));
                     send(reqwest::Body::wrap_stream(s)).await?
                 }
                 // An empty answer says no at once, instead of leaving the friend to wait.
@@ -1720,12 +1751,11 @@ impl Engine {
         let body = self.file_stream(
             File::open(&f.path)?,
             a,
-            b,
-            t.user,
+            b.min(a + MOST - 1),
+            t,
             f.path.file_name().unwrap_or_default().to_string_lossy().into(),
-            t.hash,
+            hash.into(),
             v["need"].as_u64().unwrap_or(1) as usize,
-            t.keep,
             false,
             None,
         );
@@ -1752,27 +1782,23 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
     ) -> Response {
         let t = h.get("x-afterlight-ticket").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
         let Some((f, t)) = e.authorize(&t, &hash) else { return StatusCode::NOT_FOUND.into_response() };
+        if e.transfers.is_greedy(&t.who) {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
         let Ok(permit) = sem.try_acquire_owned() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
-        let (partial, (a, b)) = match h.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-            Some(r) => match parse_range(r, f.size) {
-                Some(x) => (true, x),
-                None => {
-                    return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{}", f.size))])
-                        .into_response();
-                }
-            },
-            None => (false, (0, f.size - 1)),
+        let r = h.get(header::RANGE).and_then(|v| v.to_str().ok()).unwrap_or("bytes=0-");
+        let Some((a, b)) = parse_range(r, f.size) else {
+            return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{}", f.size))]).into_response();
         };
+        let b = b.min(a + MOST - 1);
         let Ok(fh) = File::open(&f.path) else { return StatusCode::GONE.into_response() };
         let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(SOON);
         let name = f.path.file_name().unwrap_or_default().to_string_lossy().into();
-        let s = e.file_stream(fh, a, b, t.user, name, t.hash, need, t.keep, crate::address_kind(from.ip()) == "lan", None).map(
-            move |x| {
-                let _ = &permit;
-                x
-            },
-        );
-        respond(partial, a, b, f.size, Body::from_stream(s))
+        let s = e.file_stream(fh, a, b, t, name, hash, need, crate::address_kind(from.ip()) == "lan", None).map(move |x| {
+            let _ = &permit;
+            x
+        });
+        respond(true, a, b, f.size, Body::from_stream(s))
     }
     /// The same film at a lower quality, piece by piece.
     async fn part(
@@ -1783,6 +1809,9 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
     ) -> Response {
         let head = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
         let Some((f, t)) = e.authorize(head("x-afterlight-ticket"), &hash) else { return StatusCode::NOT_FOUND.into_response() };
+        if e.transfers.is_greedy(&t.who) {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
         let Ok(permit) = sem.try_acquire_owned() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
         match e.quality_part(&f, &part).await {
             Ok(crate::quality::Part::Info(v)) => axum::Json(v).into_response(),
@@ -1795,7 +1824,7 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
                 let (need, name) = (head("x-afterlight-need").parse().unwrap_or(SOON), f.path.file_name().unwrap_or_default());
                 let home = crate::address_kind(from.ip()) == "lan";
                 let name = name.to_string_lossy().into();
-                let s = e.file_stream(fh, 0, n - 1, t.user, name, t.hash, need, false, home, Some(height)).map(move |x| {
+                let s = e.file_stream(fh, 0, n - 1, t, name, hash, need, home, Some(height)).map(move |x| {
                     let _ = &permit;
                     x
                 });

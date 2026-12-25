@@ -42,7 +42,7 @@ pub fn invite_code() -> String {
 }
 
 /// Short-lived, signed proof that a member may read one file. Media hosts verify it offline.
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Ticket {
     pub hash: String,
     pub user: String,
@@ -50,6 +50,12 @@ pub struct Ticket {
     /// Whether the bytes are for a copy that stays. Sources send these after anything being watched.
     #[serde(default)]
     pub keep: bool,
+    /// The people it is good for asking. Hosts before 0.6 left this out.
+    #[serde(default)]
+    pub from: Option<Vec<String>>,
+    /// When it was written, so that everything written before a removal can be turned away.
+    #[serde(default)]
+    pub iat: i64,
 }
 
 pub fn sign_ticket(k: &SigningKey, t: &Ticket) -> String {
@@ -93,7 +99,7 @@ mod tests {
     #[test]
     fn tickets() {
         let k = signing_key();
-        let t = sign_ticket(&k, &Ticket { hash: "h".into(), user: "u".into(), exp: 100, keep: false });
+        let t = sign_ticket(&k, &Ticket { hash: "h".into(), user: "u".into(), exp: 100, ..Default::default() });
         assert!(verify_ticket(&public_key(&k), &t, 50).is_some());
         assert!(verify_ticket(&public_key(&k), &t, 101).is_none(), "expired");
         assert!(verify_ticket(&public_key(&signing_key()), &t, 50).is_none(), "wrong key");

@@ -116,6 +116,15 @@ INSERT INTO plays SELECT 'own-'||h.user||'-'||h.media,h.room,r.name,h.media,t.ti
   FROM history h JOIN rooms r ON r.id=h.room JOIN media m ON m.id=h.media LEFT JOIN media_titles t ON t.media=h.media WHERE h.seconds-h.together>=1;
 INSERT INTO seats SELECT 'own-'||user||'-'||media,user,seconds-together,0,position,completed AND together<1,first,last,0 FROM history WHERE seconds-together>=1;
 "#,
+    r#"
+-- 0.6: who offers a file, and how it sounds, belong to one room's entry. Knowing a file's fingerprint opens nothing elsewhere.
+CREATE TABLE holders(media TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(media,user));
+INSERT INTO holders SELECT m.id,s.user FROM sources s JOIN media m ON m.hash=s.hash JOIN members b ON b.room=m.room AND b.user=s.user;
+CREATE TABLE media_prints(media TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, data BLOB NOT NULL, at INTEGER NOT NULL);
+INSERT INTO media_prints SELECT m.id,p.data,p.at FROM prints p JOIN media m ON m.hash=p.hash;
+DROP TABLE sources;
+DROP TABLE prints;
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {

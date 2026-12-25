@@ -93,6 +93,8 @@ pub(crate) struct Live {
     /// Downloads going on, by media and user.
     pub keeping: HashMap<(String, String), Keeping>,
     pub relays: HashMap<String, (String, oneshot::Sender<Body>)>,
+    /// Films passing through this PC now: who receives each, and what ends it when dropped.
+    pub flows: HashMap<String, (String, oneshot::Sender<()>)>,
     pub next_conn: u64,
 }
 pub struct Inner {
@@ -206,6 +208,9 @@ async fn relay_down(State(app): State<App>, P((media, source)): P<(String, Strin
     let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1);
     let (hash, ticket) = rpc::ticket(&app, &user, &media, keep)?.map_err(|h| ApiError(StatusCode::FORBIDDEN, h.note().into()))?;
     let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).unwrap_or("bytes=0-").to_string();
+    if range.len() > 60 {
+        return Err(ApiError::bad("Invalid request."));
+    }
     // One piece of a lower quality instead of the file's own bytes, such as `720/12`.
     let part = h.get("x-afterlight-part").and_then(|v| v.to_str().ok()).unwrap_or("");
     if part.len() > 20 || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/') {
@@ -215,16 +220,44 @@ async fn relay_down(State(app): State<App>, P((media, source)): P<(String, Strin
     if !owns || !app.online(&source) {
         return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "That source is offline.".into()));
     }
-    let (tx, rx) = oneshot::channel();
+    let ((tx, rx), (stop, stopped)) = (oneshot::channel(), oneshot::channel::<()>());
     let id = auth::random_id();
-    app.live.lock().relays.insert(id.clone(), (source.clone(), tx));
+    {
+        let mut l = app.live.lock();
+        let mine = l.flows.values().filter(|f| f.0 == user).count();
+        if mine >= RELAYS_EACH || l.flows.len() >= RELAYS {
+            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too much is being passed on at once. Try again soon.".into()));
+        }
+        l.flows.insert(id.clone(), (user.clone(), stop));
+        l.relays.insert(id.clone(), (source.clone(), tx));
+    }
+    // Gives the place back however this ends, also when the downloader hangs up while waiting.
+    let flow = Flow(app.clone(), id.clone());
     app.send(&source, &json!({"t":"relay","id":id,"ticket":ticket,"hash":hash,"range":range,"need":need,"part":part}));
     match tokio::time::timeout(Duration::from_secs(if part.is_empty() { 12 } else { 45 }), rx).await {
-        Ok(Ok(body)) => Ok((StatusCode::PARTIAL_CONTENT, body).into_response()),
-        _ => {
-            app.live.lock().relays.remove(&id);
-            Err(ApiError(StatusCode::GATEWAY_TIMEOUT, "The source didn't answer.".into()))
+        Ok(Ok(body)) => {
+            let mut left = RELAY_MOST;
+            let s = body.into_data_stream().take_until(stopped).take_while(move |x| {
+                let _ = &flow;
+                left = left.saturating_sub(x.as_ref().map_or(0, |b| b.len()));
+                std::future::ready(left > 0)
+            });
+            Ok((StatusCode::PARTIAL_CONTENT, Body::from_stream(s)).into_response())
         }
+        _ => Err(ApiError(StatusCode::GATEWAY_TIMEOUT, "The source didn't answer.".into())),
+    }
+}
+/// Apps ask for a film four megabytes at a time, a few pieces at once.
+const RELAYS_EACH: usize = 24;
+const RELAYS: usize = 128;
+/// The most one relayed answer may carry: more than any piece, far less than a film.
+const RELAY_MOST: usize = 72 << 20;
+struct Flow(App, String);
+impl Drop for Flow {
+    fn drop(&mut self) {
+        let mut l = self.0.live.lock();
+        l.flows.remove(&self.1);
+        l.relays.remove(&self.1);
     }
 }
 async fn relay_up(State(app): State<App>, P(id): P<String>, h: HeaderMap, body: Body) -> R<StatusCode> {
