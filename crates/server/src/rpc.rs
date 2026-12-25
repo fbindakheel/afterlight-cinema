@@ -2183,13 +2183,22 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 seconds: f64,
                 position: f64,
                 completed: bool,
+                /// Watched alone, outside the room; versions before 0.5 don't say.
+                #[serde(default)]
+                solo: bool,
+                /// When it was watched, for time spent away from the host.
+                at: Option<i64>,
             }
             let a: A = de(v)?;
-            let c = app.db.lock();
+            if !a.seconds.is_finite() || !a.position.is_finite() {
+                return Err(ApiError::bad("That time isn't valid."));
+            }
+            let mut g = app.db.lock();
+            let c = g.transaction()?;
             let room = media_room(&c, &a.media)?;
             role(&c, &room, me)?;
             let s = a.seconds.clamp(0.0, 120.0);
-            let tog = if in_room(app, &room, me).is_empty() { 0.0 } else { s };
+            let tog = if a.solo || in_room(app, &room, me).is_empty() { 0.0 } else { s };
             let before: bool = c
                 .query_row("SELECT completed FROM history WHERE user=? AND room=? AND media=?", [me, &room, &a.media], |r| {
                     r.get(0)
@@ -2197,7 +2206,23 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 .optional()?
                 .unwrap_or(false);
             c.execute("INSERT INTO history VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8) ON CONFLICT(user,room,media) DO UPDATE SET seconds=seconds+?4,together=together+?5,position=?6,completed=max(completed,?7),last=?8", params![me, room, a.media, s, tog, a.position, a.completed, now_ms()])?;
-            drop(c);
+            let now = now_ms();
+            let at = if a.solo { a.at.unwrap_or(now).clamp(now - 400 * 86_400_000, now) } else { now };
+            crate::together::record(
+                &c,
+                &crate::together::Report {
+                    user: me,
+                    room: &room,
+                    media: &a.media,
+                    solo: a.solo,
+                    at,
+                    seconds: s,
+                    position: a.position.max(0.0),
+                    completed: a.completed,
+                },
+            )?;
+            c.commit()?;
+            drop(g);
             if a.completed && !before {
                 app.send(me, &json!({"t":"finished","media":a.media,"room":room}));
             }
@@ -2210,9 +2235,15 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 "duration": serde_json::from_str::<MediaInfo>(&r.get::<_, String>(6)?).unwrap_or_default().duration, "seconds": r.get::<_, f64>(7)?, "together": r.get::<_, f64>(8)?, "position": r.get::<_, f64>(9)?, "completed": r.get::<_, bool>(10)?, "last": r.get::<_, i64>(11)?, "first": r.get::<_, i64>(12)?})))?.collect::<Result<Vec<_>, _>>()?)
         }
         "history.clear" => {
-            app.db.lock().execute("DELETE FROM history WHERE user=?", [me])?;
+            let mut g = app.db.lock();
+            let c = g.transaction()?;
+            c.execute("DELETE FROM history WHERE user=?", [me])?;
+            crate::together::forget_all(&c, me)?;
+            c.commit()?;
             ok()
         }
+        "lib.wrapped" => crate::wrapped::wrapped(app, me, v),
+        m if m.starts_with("group.") => crate::together::call(app, me, m, v),
         m if m.starts_with("lib.") => crate::library::call(app, me, m, v),
         _ => Err(ApiError(StatusCode::NOT_FOUND, format!("Unknown method {method}."))),
     }
@@ -2286,6 +2317,229 @@ mod tests {
         assert!(reg(&a, "bad name!", "x").is_err());
         assert!(login(&a, json!({"username": "member", "password": "wrong password"})).is_err());
         assert!(login(&a, json!({"username": "MEMBER", "password": "long enough"})).is_ok(), "usernames ignore case");
+    }
+    fn title(a: &App, id: &str, kind: &str, series: bool, doc: Value) {
+        a.db.lock()
+            .execute(
+                "INSERT INTO titles(id,kind,series,title,norm,norm_original,genres,doc,source,fetched) VALUES(?,?,?,?,'','',?,?,'local',1)",
+                params![id, kind, series, doc["card"]["title"].as_str(), doc["card"]["genres"].to_string(), doc.to_string()],
+            )
+            .unwrap();
+        a.db.lock().execute("INSERT INTO title_ids VALUES(?1,?1)", [id]).unwrap();
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn watched(a: &App, who: &str, room: &str, media: &str, at: i64, from: f64, minutes: f64, done: bool) {
+        let (c, n) = (a.db.lock(), (minutes * 2.0) as i64);
+        for i in 1..=n {
+            let r = crate::together::Report {
+                user: who,
+                room,
+                media,
+                solo: false,
+                at: at + i * 30_000,
+                seconds: 30.0,
+                position: from + i as f64 * 30.0,
+                completed: done && i == n,
+            };
+            crate::together::record(&c, &r).unwrap();
+        }
+    }
+    /// Reports from several people arrive interleaved, as they do in a room.
+    fn evening(a: &App, who: &[&str], room: &str, media: &str, at: i64, minutes: i64, done: bool) {
+        for i in 0..minutes {
+            for (k, u) in who.iter().enumerate() {
+                watched(a, u, room, media, at + i * 60_000 + k as i64, i as f64 * 60.0, 1.0, done && i == minutes - 1);
+            }
+        }
+    }
+    const HOUR: i64 = 3_600_000;
+
+    #[test]
+    fn sittings_are_counted_once() {
+        let (a, own, m, room) = setup();
+        let id = media(&a, &own, &room, 'a', 6000.0);
+        let t0 = now_ms() - 40 * HOUR;
+        let list = |u: &str| call(&a, u, "group.list", json!({})).unwrap();
+        evening(&a, &[&own, &m], &room, &id, t0, 20, false);
+        // One of them drops out for an hour and comes back: still the same evening.
+        watched(&a, &m, &room, &id, t0 + 80 * 60_000, 1200.0, 5.0, false);
+        let l = list(&own);
+        assert_eq!(l["total"], 1, "{l}");
+        assert_eq!(l["items"][0]["people"].as_array().unwrap().len(), 2);
+        assert!((l["items"][0]["seconds"].as_f64().unwrap() - 1200.0).abs() < 5.0, "{l}");
+        // The same person playing on a second PC doesn't double their time.
+        for i in 0..20 {
+            for late in [0, 9_000] {
+                watched(&a, &own, &room, &id, t0 + 90 * 60_000 + i * 30_000 + late, 1500.0 + i as f64 * 30.0, 0.5, false);
+            }
+        }
+        let s = list(&own)["items"][0]["seconds"].as_f64().unwrap();
+        assert!((1790.0..1845.0).contains(&s), "{s}");
+        // Finished, then started again the same night: a rewatch, so a second record, and a straggling report stays in the first.
+        evening(&a, &[&own, &m], &room, &id, t0 + 102 * 60_000, 100, true);
+        let again = t0 + 203 * 60_000;
+        watched(&a, &own, &room, &id, again, 0.0, 1.0, false);
+        watched(&a, &m, &room, &id, again + 1000, 5970.0, 0.5, true);
+        for i in 1..5 {
+            watched(&a, &m, &room, &id, again + i * 60_000, i as f64 * 60.0, 1.0, false);
+            watched(&a, &own, &room, &id, again + i * 60_000, i as f64 * 60.0, 1.0, false);
+        }
+        let l = list(&m);
+        assert_eq!(l["total"], 2, "{l}");
+        assert_eq!(l["items"][0]["people"][0]["completed"], false, "{l}");
+        // The next day is another evening.
+        evening(&a, &[&own, &m], &room, &id, t0 + 27 * HOUR, 5, false);
+        assert_eq!(list(&own)["total"], 3);
+        // Watching the same film in the same room at different times isn't watching together.
+        let b = media(&a, &own, &room, 'b', 6000.0);
+        watched(&a, &own, &room, &b, t0, 0.0, 20.0, false);
+        watched(&a, &m, &room, &b, t0 + HOUR, 0.0, 20.0, false);
+        assert_eq!(list(&own)["total"], 3);
+        // Records outlive the file and the room.
+        call(&a, &own, "media.remove", json!({"id": id})).unwrap();
+        a.db.lock().execute("DELETE FROM rooms WHERE id=?", [&room]).unwrap();
+        assert_eq!(list(&own)["total"], 3);
+    }
+
+    #[test]
+    fn group_history_keeps_what_people_keep_private() {
+        let (a, own, m, room) = setup();
+        let code = call(&a, &own, "invite.create", json!({"room": room})).unwrap()["code"].as_str().unwrap().to_string();
+        let absent = reg(&a, "absent", &code).unwrap();
+        call(&a, &absent, "room.join", json!({"code": code})).unwrap();
+        let far = reg(&a, "outsider", &code).unwrap();
+        a.db.lock().execute("DELETE FROM members WHERE user=?", [&far]).unwrap();
+        let id = media(&a, &own, &room, 'a', 600.0);
+        title(
+            &a,
+            "t1",
+            "movie",
+            false,
+            json!({"card": {"key": "t1", "kind": "movie", "series": false, "title": "Film", "genres": ["Drama"]}}),
+        );
+        a.db.lock().execute("INSERT INTO media_titles VALUES(?,'t1',1)", [&id]).unwrap();
+        evening(&a, &[&own, &m], &room, &id, now_ms() - 5 * HOUR, 10, true);
+        let play = call(&a, &own, "group.list", json!({})).unwrap()["items"][0].clone();
+        let pid = play["id"].clone();
+        assert_eq!((&play["average"], &play["card"]["title"]), (&json!(null), &json!("Film")), "nothing rates itself");
+        let lib: i64 = a.db.lock().query_row("SELECT count(*) FROM library", [], |r| r.get(0)).unwrap();
+        assert_eq!(lib, 0, "watching never writes a rating");
+
+        let save = |u: &str, v: Value| crate::library::save(&a, u, "t1", &v).unwrap();
+        save(&own, json!({"rating": 9, "review": "Loved it", "visibility": "friends"}));
+        save(&m, json!({"rating": 3, "review": "My secret", "visibility": "private"}));
+        let g = call(&a, &own, "group.get", json!({"id": pid})).unwrap();
+        assert!(!g.to_string().contains("secret") && g["play"]["average"] == 9.0, "{g}");
+        let g = call(&a, &m, "group.get", json!({"id": pid})).unwrap();
+        assert!(g.to_string().contains("secret") && g["play"]["average"] == 6.0, "{g}");
+        save(&m, json!({"visibility": "friends"}));
+        let s = call(&a, &own, "group.stats", json!({})).unwrap();
+        assert_eq!(
+            (&s["best"][0]["average"], &s["split"][0]["gap"], &s["between"][0]["gap"]),
+            (&json!(6.0), &json!(6), &json!(6.0))
+        );
+        assert_eq!((&s["spread"][2], &s["spread"][8], &s["sessions"]), (&json!(1), &json!(1), &json!(1)));
+
+        // Someone in the room who wasn't there, and someone outside it, learn nothing.
+        for u in [&absent, &far] {
+            assert_eq!(call(&a, u, "group.list", json!({})).unwrap()["all"], 0);
+            assert_eq!(call(&a, u, "group.stats", json!({})).unwrap()["sessions"], 0);
+            assert_eq!(call(&a, u, "group.get", json!({"id": pid})).unwrap_err().0, StatusCode::NOT_FOUND);
+            assert_eq!(call(&a, u, "group.leave", json!({"id": pid})).unwrap_err().0, StatusCode::NOT_FOUND);
+        }
+        // Filters.
+        let n = |v: Value| call(&a, &own, "group.list", v).unwrap()["total"].clone();
+        assert_eq!((n(json!({"genre": "Drama"})), n(json!({"genre": "Horror"}))), (json!(1), json!(0)));
+        assert_eq!((n(json!({"kind": "movie"})), n(json!({"kind": "tv"}))), (json!(1), json!(0)));
+        assert_eq!((n(json!({"user": m})), n(json!({"user": absent}))), (json!(1), json!(0)));
+        assert_eq!((n(json!({"from": now_ms() - HOUR})), n(json!({"to": now_ms() - HOUR, "q": "fil"}))), (json!(0), json!(1)));
+
+        // Taking yourself out leaves no trace of you for the others, and doesn't touch your own time.
+        call(&a, &m, "group.leave", json!({"id": pid})).unwrap();
+        assert_eq!(n(json!({})), 0);
+        call(&a, &m, "group.privacy", json!({"hidden": true})).unwrap();
+        evening(&a, &[&own, &m], &room, &id, now_ms() - 30 * HOUR, 10, true);
+        assert_eq!(n(json!({})), 0);
+        let edges = |y: i64| (0..13).map(|i| now_ms() + (i - 12 + y) * 720 * HOUR + 1).collect::<Vec<_>>();
+        let w = call(&a, &m, "lib.wrapped", json!({"year": 2026, "edges": edges(0)})).unwrap();
+        assert!(w["seconds"].as_f64().unwrap() > 1190.0 && w["together"]["seconds"] == 0.0, "{w}");
+        assert!(call(&a, &m, "lib.wrapped", json!({"year": 2026, "edges": [1, 2]})).is_err());
+        call(&a, &m, "history.clear", json!({})).unwrap();
+        assert_eq!(call(&a, &m, "lib.wrapped", json!({"year": 2026, "edges": edges(0)})).unwrap()["seconds"], 0.0);
+    }
+
+    #[test]
+    fn a_year_adds_up() {
+        let (a, own, m, room) = setup();
+        let y = 1_704_067_200_000i64; // 1 January 2024, UTC
+        let days = [0i64, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366];
+        let edges: Vec<i64> = days.iter().map(|d| y + d * 24 * HOUR).collect();
+        let person = |n: &str, r: &str| json!({"name": n, "role": r, "photo": null});
+        for (t, dir) in [("t1", "Ann"), ("t2", "Ann")] {
+            title(
+                &a,
+                t,
+                "movie",
+                false,
+                json!({"card": {"key": t, "kind": "movie", "series": false, "title": t, "genres": ["Drama"]}, "cast": [person("Sam", "x")], "makers": [person(dir, "Director")]}),
+            );
+        }
+        title(
+            &a,
+            "s1",
+            "anime",
+            true,
+            json!({"card": {"key": "s1", "kind": "anime", "series": true, "title": "s1", "genres": ["Action"]}}),
+        );
+        let (f1, f2, e1, e2, none) = (
+            media(&a, &own, &room, 'a', 3600.0),
+            media(&a, &own, &room, 'b', 3600.0),
+            media(&a, &own, &room, 'c', 1200.0),
+            media(&a, &own, &room, 'd', 1200.0),
+            media(&a, &own, &room, 'e', 1200.0),
+        );
+        for (id, t) in [(&f1, "t1"), (&f2, "t2"), (&e1, "s1"), (&e2, "s1")] {
+            a.db.lock().execute("INSERT INTO media_titles VALUES(?,?,1)", [id.as_str(), t]).unwrap();
+        }
+        a.db.lock().execute("UPDATE media SET season=1,episode=unicode(hash)-98 WHERE id IN (?,?)", [&e1, &e2]).unwrap();
+        // March: two films back to back. April: two episodes, one of them twice. December 2023 and 2025 stay out.
+        let march = edges[2] + 20 * HOUR;
+        evening(&a, &[&own, &m], &room, &f1, march, 60, true);
+        evening(&a, &[&own, &m], &room, &f2, march + 70 * 60_000, 60, true);
+        for (e, d) in [(&e1, 1), (&e2, 2), (&e1, 3)] {
+            watched(&a, &own, &room, e, edges[3] + d * 24 * HOUR, 0.0, 20.0, true);
+        }
+        watched(&a, &own, &room, &none, edges[5], 0.0, 10.0, false);
+        watched(&a, &own, &room, &f1, y - 5 * HOUR, 0.0, 60.0, true);
+        watched(&a, &own, &room, &f1, edges[12] + HOUR, 0.0, 60.0, true);
+        // The rating window logged the first film the same evening: not a second viewing.
+        crate::library::save(&a, &own, "t1", &json!({"rating": 9, "watched": true, "day": "2024-03-01"})).unwrap();
+        crate::library::save(&a, &m, "t1", &json!({"rating": 4})).unwrap();
+        // An old running total that crosses the new year can't be placed, and says so.
+        a.db.lock()
+            .execute_batch(&format!(
+                "INSERT INTO plays VALUES('old','{room}','R','x',NULL,'Old','movie',NULL,NULL,0,1,1,{},{}); INSERT INTO seats VALUES('old','{own}',500,0,0,0,{0},{1},0);",
+                y - 9 * HOUR,
+                y + 9 * HOUR
+            ))
+            .unwrap();
+        let w = call(&a, &own, "lib.wrapped", json!({"year": 2024, "edges": edges})).unwrap();
+        let secs = w["seconds"].as_f64().unwrap();
+        assert!((secs - (7200.0 + 3600.0 + 600.0)).abs() < 5.0, "{w}");
+        assert_eq!((&w["films"], &w["tv"], &w["anime"], &w["unmatched"]), (&json!(2), &json!(0), &json!(2), &json!(1)), "{w}");
+        assert_eq!(w["rewatches"], 2, "the film was seen the year before, one episode twice: {w}");
+        assert_eq!((&w["busiest"], &w["undated"]), (&json!(2), &json!(500.0)), "{w}");
+        assert!((w["longest"]["seconds"].as_f64().unwrap() - 7200.0).abs() < 5.0 && w["longest"]["plays"] == 2, "{w}");
+        assert_eq!((&w["directors"][0], &w["cast"][0]["count"]), (&json!({"name": "Ann", "count": 2}), &json!(2)));
+        assert_eq!(w["best"][0]["rating"], 9);
+        let t = &w["together"];
+        assert!((t["seconds"].as_f64().unwrap() - 7200.0).abs() < 150.0, "{t}");
+        assert_eq!(
+            (&t["sessions"], &t["friends"][0]["user"]["id"], &t["split"]["gap"]),
+            (&json!(2), &json!(m), &json!(5)),
+            "{t}"
+        );
+        assert_eq!(call(&a, &m, "lib.wrapped", json!({"year": 2024, "edges": edges})).unwrap()["films"], 2);
     }
     #[test]
     fn roles_are_enforced() {

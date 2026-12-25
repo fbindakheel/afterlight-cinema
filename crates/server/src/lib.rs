@@ -5,6 +5,8 @@ pub mod catalog;
 pub mod db;
 pub mod library;
 pub mod rpc;
+pub mod together;
+pub mod wrapped;
 mod ws;
 
 use afterlight_protocol::*;

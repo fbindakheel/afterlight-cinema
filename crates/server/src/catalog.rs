@@ -746,6 +746,7 @@ async fn link_of(app: &App, me: &str, media: &str) -> R<(Option<Card>, Vec<Card>
     };
     let c = app.db.lock();
     c.execute("INSERT OR REPLACE INTO media_titles VALUES(?,?,?)", params![media, id, now_ms()])?;
+    c.execute("UPDATE plays SET title=? WHERE media=?", params![id, media])?;
     Ok(match id {
         Some(t) => (Some(stored(&c, &t)?.0.card), vec![]),
         None => (None, cards),
@@ -926,6 +927,7 @@ pub(crate) async fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value
             let room = {
                 let c = app.db.lock();
                 c.execute("INSERT OR REPLACE INTO media_titles VALUES(?,?,?)", params![a.media, id, now_ms()])?;
+                c.execute("UPDATE plays SET title=? WHERE media=?", params![id, a.media])?;
                 media_room(&c, &a.media)?
             };
             app.changed(&room, "art");
@@ -955,7 +957,7 @@ pub(crate) fn cleanup(app: &App) {
     let _ = c.execute("DELETE FROM catalog_cache WHERE at<?", [now - 30 * DAY]);
     let _ =
         c.execute("DELETE FROM catalog_cache WHERE url NOT IN (SELECT url FROM catalog_cache ORDER BY at DESC LIMIT 2000)", []);
-    let _ = c.execute("DELETE FROM titles WHERE fetched<? AND source<>'local' AND id NOT IN (SELECT title FROM library) AND id NOT IN (SELECT title FROM media_titles WHERE title IS NOT NULL)", [now - 180 * DAY]);
+    let _ = c.execute("DELETE FROM titles WHERE fetched<? AND source<>'local' AND id NOT IN (SELECT title FROM library) AND id NOT IN (SELECT title FROM media_titles WHERE title IS NOT NULL) AND id NOT IN (SELECT title FROM plays WHERE title IS NOT NULL)", [now - 180 * DAY]);
 }
 
 #[cfg(test)]

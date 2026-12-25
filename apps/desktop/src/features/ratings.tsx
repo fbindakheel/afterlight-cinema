@@ -7,6 +7,8 @@ import { Backdrop, More, MyScore, Poster, PosterCard, PosterSkeleton, SourceScor
 import { useDebounced } from "../components/rating";
 import { Avatar, Button, Empty, IconButton, Input, Pick, Section, Tabs, cx } from "../components/ui";
 import { Statistics } from "./stats";
+import { Together } from "./together";
+import { Wrapped } from "./wrapped";
 
 const kinds: { id: Kind; label: string }[] = [{ id: "", label: "All" }, { id: "movie", label: "Movies" }, { id: "tv", label: "TV Shows" }, { id: "anime", label: "Anime" }];
 /** Which rows appear under each category. A row that has nothing to show removes itself. */
@@ -93,7 +95,7 @@ function Header() {
 }
 export function Ratings() {
   const s = useBrowse(), q = useDebounced(s.q.trim());
-  return <div className="page"><Header /><div className="sticky top-0 z-30 flex flex-wrap items-center gap-x-10 gap-y-1 border-b border-line bg-ground px-10"><Tabs value={s.tab} onChange={(tab) => useBrowse.setState({ tab })} tabs={[{ id: "discover", label: "Discover" }, { id: "mine", label: "My Ratings" }, { id: "friends", label: "Friends" }, { id: "stats", label: "Statistics" }]} />
-    {s.tab !== "stats" && <div role="group" aria-label="Category" className="ml-auto flex gap-1 py-1.5">{kinds.map((k) => <button key={k.id} aria-pressed={s.kind === k.id} onClick={() => useBrowse.setState({ kind: k.id })} className={cx("h-7 rounded-md px-3 text-sm transition-colors duration-100", s.kind === k.id ? "bg-white/14 text-ink" : "text-soft hover:bg-white/8 hover:text-ink")}>{k.label}</button>)}</div>}</div>
-    <div className="px-10 pt-7 pb-14">{s.tab === "discover" ? <Discover kind={s.kind} q={q} /> : s.tab === "mine" ? <Collection user={null} kind={s.kind} filters={s.filters} set={(f) => useBrowse.setState({ filters: { ...useBrowse.getState().filters, ...f } })} view={s.view} /> : s.tab === "friends" ? <Friends kind={s.kind} /> : <Statistics />}</div></div>;
+  return <div className="page"><Header /><div className="sticky top-0 z-30 flex flex-wrap items-center gap-x-10 gap-y-1 border-b border-line bg-ground px-10"><Tabs value={s.tab} onChange={(tab) => useBrowse.setState({ tab })} tabs={[{ id: "discover", label: "Discover" }, { id: "mine", label: "My Ratings" }, { id: "friends", label: "Friends" }, { id: "together", label: "Watched together" }, { id: "stats", label: "Statistics" }, { id: "year", label: "Wrapped" }]} />
+    {s.tab !== "stats" && s.tab !== "year" && <div role="group" aria-label="Category" className="ml-auto flex gap-1 py-1.5">{kinds.map((k) => <button key={k.id} aria-pressed={s.kind === k.id} onClick={() => useBrowse.setState({ kind: k.id })} className={cx("h-7 rounded-md px-3 text-sm transition-colors duration-100", s.kind === k.id ? "bg-white/14 text-ink" : "text-soft hover:bg-white/8 hover:text-ink")}>{k.label}</button>)}</div>}</div>
+    <div className="px-10 pt-7 pb-14">{s.tab === "discover" ? <Discover kind={s.kind} q={q} /> : s.tab === "mine" ? <Collection user={null} kind={s.kind} filters={s.filters} set={(f) => useBrowse.setState({ filters: { ...useBrowse.getState().filters, ...f } })} view={s.view} /> : s.tab === "friends" ? <Friends kind={s.kind} /> : s.tab === "together" ? <Together kind={s.kind} /> : s.tab === "year" ? <Wrapped /> : <Statistics />}</div></div>;
 }

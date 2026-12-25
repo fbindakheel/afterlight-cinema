@@ -34,8 +34,12 @@ jobs:
       - run: cargo test --locked
       - name: Page switching in a real browser
         run: cargo build --locked -p afterlight-devbridge && node tests/ui/navigation.mjs shots
+      - name: An open app at rest stays quiet
+        run: node tests/ui/idle.mjs
+      - name: Evenings together and the year in review
+        run: pip install --quiet pillow && python3 tests/make_media.py /tmp/media && node tests/ui/together.mjs /tmp/media shots
       - name: Four people, four ways to watch, in a real browser
-        run: pip install --quiet pillow && python3 tests/make_media.py /tmp/media && node tests/ui/watch.mjs /tmp/media shots
+        run: node tests/ui/watch.mjs /tmp/media shots
       - name: Smaller pictures for a slow connection
         run: node tests/ui/quality.mjs shots
       - name: Updates found, refused when altered, and postponed

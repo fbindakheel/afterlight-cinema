@@ -93,6 +93,29 @@ UPDATE media SET credits_hand=1 WHERE credits IS NOT NULL;
 -- 0.5: how much of the film a track covers while it is being made.
 ALTER TABLE subs ADD COLUMN part REAL;
 "#,
+    r#"
+-- 0.5: each sitting, who was there and for how long. It keeps the names it needs, so it outlives the file and the room.
+CREATE TABLE plays(id TEXT PRIMARY KEY, room TEXT NOT NULL, room_name TEXT NOT NULL, media TEXT NOT NULL, title TEXT REFERENCES titles(id),
+  name TEXT NOT NULL, kind TEXT NOT NULL, season INTEGER, episode INTEGER, duration REAL NOT NULL, solo INTEGER NOT NULL,
+  rough INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL, last INTEGER NOT NULL);
+CREATE INDEX plays_media ON plays(room,media,last);
+CREATE TABLE seats(play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  seconds REAL NOT NULL, together REAL NOT NULL, position REAL NOT NULL, completed INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(play,user));
+CREATE INDEX seats_user ON seats(user,last);
+CREATE TABLE beside(play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  other TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, seconds REAL NOT NULL, PRIMARY KEY(play,user,other));
+CREATE TABLE unlisted(user TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
+-- Earlier versions kept one running total per film. Those become one record each, marked as rough.
+INSERT INTO plays SELECT 'old-'||h.room||'-'||h.media,h.room,r.name,h.media,t.title,m.title,CASE WHEN m.episode IS NULL THEN 'movie' ELSE 'tv' END,
+  m.season,m.episode,coalesce(json_extract(m.info,'$.duration'),0),0,1,min(h.first),max(h.last)
+  FROM history h JOIN rooms r ON r.id=h.room JOIN media m ON m.id=h.media LEFT JOIN media_titles t ON t.media=h.media WHERE h.together>=1 GROUP BY h.room,h.media;
+INSERT INTO seats SELECT 'old-'||room||'-'||media,user,min(together,seconds),min(together,seconds),position,completed,first,last,0 FROM history WHERE together>=1;
+INSERT INTO plays SELECT 'own-'||h.user||'-'||h.media,h.room,r.name,h.media,t.title,m.title,CASE WHEN m.episode IS NULL THEN 'movie' ELSE 'tv' END,
+  m.season,m.episode,coalesce(json_extract(m.info,'$.duration'),0),1,1,h.first,h.last
+  FROM history h JOIN rooms r ON r.id=h.room JOIN media m ON m.id=h.media LEFT JOIN media_titles t ON t.media=h.media WHERE h.seconds-h.together>=1;
+INSERT INTO seats SELECT 'own-'||user||'-'||media,user,seconds-together,0,position,completed AND together<1,first,last,0 FROM history WHERE seconds-together>=1;
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {
@@ -145,6 +168,8 @@ mod tests {
             ("history", 1),
             ("watchlist", 1),
             ("library", 0),
+            ("plays", 1),
+            ("seats", 1),
         ] {
             let have: i64 = c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0)).unwrap();
             assert_eq!(have, n, "{t}");

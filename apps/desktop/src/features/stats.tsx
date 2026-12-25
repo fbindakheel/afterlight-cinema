@@ -5,25 +5,25 @@ import { useRating, useStats, words } from "../lib/ratings";
 import { PosterCard, Strip } from "../components/art";
 import { Button, Empty, Pick, Section, cx } from "../components/ui";
 
-interface Point { name: string; long?: string; n: number }
+export interface Point { name: string; long?: string; n: number }
 /** One measure, one hue. The tallest column is labelled; the rest answer to hover, focus and the table below. */
-function Columns({ data, unit, height = 170 }: { data: Point[]; unit: [string, string]; height?: number }) {
-  const [on, setOn] = useState<number | null>(null), top = Math.max(1, ...data.map((d) => d.n)), best = data.findIndex((d) => d.n === top), say = (d: Point) => `${d.n} ${d.n === 1 ? unit[0] : unit[1]}`;
+export function Columns({ data, unit, height = 170 }: { data: Point[]; unit: [string, string] | ((n: number) => string); height?: number }) {
+  const [on, setOn] = useState<number | null>(null), top = Math.max(1, ...data.map((d) => d.n)), best = data.findIndex((d) => d.n === top), say = (d: Point) => typeof unit === "function" ? unit(d.n) : `${d.n} ${d.n === 1 ? unit[0] : unit[1]}`;
   return <figure className="m-0"><div className="relative flex border-b border-white/18" style={{ height }} onPointerLeave={() => setOn(null)}>{data.map((d, i) => <button type="button" key={d.name} aria-label={`${d.long ?? d.name}: ${say(d)}`} onPointerEnter={() => setOn(i)} onFocus={() => setOn(i)} onBlur={() => setOn(null)} className="relative flex min-w-0 flex-1 flex-col items-center justify-end outline-offset-[-2px]">
-    {(on === i || (on === null && i === best && d.n > 0)) && <span className="num pointer-events-none mb-1.5 text-xs whitespace-nowrap text-ink">{on === i ? say(d) : d.n}</span>}<span className={cx("w-[62%] max-w-6 rounded-t-[4px] transition-[height,opacity] duration-300 ease-out", on !== null && on !== i && "opacity-45")} style={{ height: d.n ? `max(3px, ${(d.n / top) * 82}%)` : 0, background: "var(--series-1)" }} /></button>)}</div>
+    {(on === i || (on === null && i === best && d.n > 0)) && <span className="num pointer-events-none mb-1.5 text-xs whitespace-nowrap text-ink">{on === i || typeof unit === "function" ? say(d) : d.n}</span>}<span className={cx("w-[62%] max-w-6 rounded-t-[4px] transition-[height,opacity] duration-300 ease-out", on !== null && on !== i && "opacity-45")} style={{ height: d.n ? `max(3px, ${(d.n / top) * 82}%)` : 0, background: "var(--series-1)" }} /></button>)}</div>
     <div className="flex pt-2">{data.map((d, i) => <span key={d.name} className={cx("num min-w-0 flex-1 truncate text-center text-xs", on === i ? "text-ink" : "text-faint")}>{d.name}</span>)}</div>
     <figcaption className="h-5 pt-1 text-center text-xs text-soft">{on !== null && data[on]!.long}</figcaption></figure>;
 }
-function Rows({ data, total }: { data: Point[]; total: number }) {
+export function Rows({ data, total, say }: { data: Point[]; total: number; say?: (d: Point) => string }) {
   const top = Math.max(1, ...data.map((d) => d.n));
-  return <ul className="space-y-2.5">{data.map((d) => <li key={d.name} title={`${Math.round((d.n / total) * 100)}% of what you've watched`} className="group grid grid-cols-[116px_1fr_36px] items-center gap-3 text-sm"><span className="truncate text-soft group-hover:text-ink">{d.name}</span><span className="h-3.5"><span className="block h-full rounded-r-[4px]" style={{ width: `${(d.n / top) * 100}%`, background: "var(--series-1)" }} /></span><span className="num text-right">{d.n}</span></li>)}</ul>;
+  return <ul className="space-y-2.5">{data.map((d) => <li key={d.name} title={say ? say(d) : `${Math.round((d.n / total) * 100)}% of what you've watched`} className="group grid grid-cols-[116px_1fr_36px] items-center gap-3 text-sm"><span className="truncate text-soft group-hover:text-ink">{d.name}</span><span className="h-3.5"><span className="block h-full rounded-r-[4px]" style={{ width: `${(d.n / top) * 100}%`, background: "var(--series-1)" }} /></span><span className="num text-right">{d.n}</span></li>)}</ul>;
 }
 /** Three kinds share one bar; each is named and counted beside its color, so color is never the only clue. */
 function Split({ parts }: { parts: { name: string; n: number; c: string }[] }) {
   const all = parts.reduce((a, p) => a + p.n, 0) || 1;
   return <><div className="flex h-6 gap-0.5" role="img" aria-label={parts.map((p) => `${p.name} ${p.n}`).join(", ")}>{parts.filter((p) => p.n).map((p) => <span key={p.name} title={`${p.name}: ${p.n}`} className="first:rounded-l-[4px] last:rounded-r-[4px]" style={{ flex: `${p.n} 0 6px`, background: p.c }} />)}</div><ul className="mt-5 space-y-3">{parts.map((p) => <li key={p.name} className="flex items-center gap-3 text-sm"><span className="size-3 rounded-[3px]" style={{ background: p.c }} /><span className="flex-1 text-soft">{p.name}</span><span className="num">{p.n}</span><span className="num w-10 text-right text-faint">{Math.round((p.n / all) * 100)}%</span></li>)}</ul></>;
 }
-const Panel = ({ title, note, action, children, className }: { title: string; note?: string; action?: ReactNode; children: ReactNode; className?: string }) => <section className={cx("min-w-0 border-t border-line pt-5", className)}><div className="mb-6 flex min-h-9 items-start gap-4"><div className="flex-1"><h2 className="text-base font-medium">{title}</h2>{note && <p className="mt-0.5 text-xs text-faint">{note}</p>}</div>{action}</div>{children}</section>;
+export const Panel = ({ title, note, action, children, className }: { title: string; note?: string; action?: ReactNode; children: ReactNode; className?: string }) => <section className={cx("min-w-0 border-t border-line pt-5", className)}><div className="mb-6 flex min-h-9 items-start gap-4"><div className="flex-1"><h2 className="text-base font-medium">{title}</h2>{note && <p className="mt-0.5 text-xs text-faint">{note}</p>}</div>{action}</div>{children}</section>;
 
 export function Statistics() {
   const [year, setYear] = useState<number | null>(null), { data: s, isPending, error } = useStats(year);

@@ -412,6 +412,8 @@ impl Engine {
         }
         let a: A = arg(v)?;
         match method {
+            // Only looking. Announcing it would make every open page look again, without end.
+            "update.state" => return Ok(self.update_view()),
             "update.check" => return self.update_check().await,
             "update.fetch" => return self.update_fetch().await,
             "update.install" => return self.update_install(a.anyway).await,
@@ -433,7 +435,7 @@ impl Engine {
                 self.store.save_settings(&s)?;
             }
             "update.seen" => self.updates.s.lock().news = None,
-            _ => {}
+            _ => bail!("Unknown method {method}."),
         }
         self.say_update();
         Ok(self.update_view())

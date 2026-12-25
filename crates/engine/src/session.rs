@@ -281,7 +281,7 @@ impl Engine {
             let mut left = x.pending;
             while left >= 1.0 {
                 let n = left.min(120.0);
-                let v = json!({"media": m.id, "seconds": n, "position": x.position, "completed": x.completed});
+                let v = json!({"media": m.id, "seconds": n, "position": x.position, "completed": x.completed, "solo": true, "at": x.last});
                 if l.call("history.add", v).await.is_err() {
                     break;
                 }

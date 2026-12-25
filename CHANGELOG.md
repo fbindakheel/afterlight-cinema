@@ -34,6 +34,16 @@
 - The installer registers the links. The portable version does it itself when no other copy has them, and *Settings*, *About* can turn that off.
 - Pasting a link or a room code works as before.
 
+**Watched together**
+- *Ratings*, *Watched together* keeps every evening you shared with friends: what, when, how long, who was there, and what each of you gave it, with reviews. Filter by friend, year, genre and kind, open an evening again, and see your group's favorites, where you disagreed, and whose taste is closest to yours.
+- Dropping out and coming back is one evening. Watching it again is a new one. Nothing is rated for you.
+- Only the people who were there can see an evening, and each rating keeps its own setting. *Take me out of this record* removes you from one, and *Settings*, *Ratings* keeps you out of all of them.
+- What you watched before this version is carried over as one record per film, marked as approximate.
+
+**Afterlight Wrapped**
+- Your year so far, or any earlier one: hours really spent watching, films and episodes finished, genres, actors and directors, your most active month, your longest session, what you watched again, and who you watched with.
+- Save it as pictures or export the numbers. Both are made on your PC and go nowhere by themselves. The page also says what it can't know.
+
 **Subtitles found online**
 - *Subtitles*, *Find online* searches OpenSubtitles and SubDL in up to six languages and puts what fits your copy first. You see the lines before anything is added, and nothing already there is replaced unless you choose it.
 - Optional. Each needs a free key of your own, under *Settings*, *Subtitles*. Without one, nothing is ever sent.

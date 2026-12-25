@@ -1206,6 +1206,34 @@ impl Engine {
                 subgen::atomic_write(&p, body.as_bytes())?;
                 Ok(json!({"path": p}))
             }
+            // A picture or table of someone's own year, saved beside their downloads because they pressed the button.
+            "recap.save" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    kind: String,
+                    data: String,
+                }
+                let a: A = arg(v)?;
+                let b = B64.decode(a.data).context("That file couldn't be read.")?;
+                let right = match a.kind.as_str() {
+                    "png" => b.starts_with(b"\x89PNG"),
+                    "csv" | "json" => std::str::from_utf8(&b).is_ok(),
+                    _ => false,
+                };
+                if !right || b.len() > 20_000_000 {
+                    bail!("That file couldn't be read.");
+                }
+                let d = self.download_dir();
+                std::fs::create_dir_all(&d)?;
+                let name = transfer::safe_name(&a.name);
+                let p = (1..1000)
+                    .map(|n| d.join(if n == 1 { format!("{name}.{}", a.kind) } else { format!("{name} ({n}).{}", a.kind) }))
+                    .find(|p| !p.exists())
+                    .context("There are too many of these in that folder already.")?;
+                subgen::atomic_write(&p, &b)?;
+                Ok(json!({"path": p}))
+            }
             "ai.status" => Ok(self.ai_status().await),
             "ai.diagnose" => Ok(self.ai_diagnose().await),
             "ai.test" => self.ai_test().await,

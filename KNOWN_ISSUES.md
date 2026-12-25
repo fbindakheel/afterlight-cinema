@@ -16,12 +16,13 @@
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
 
 ## Planned, not there yet
-- Group ratings history and a designed yearly recap.
 - MSI installer. Not validated, so not offered.
 - Push-to-talk works only while Afterlight is the active window.
 - The interface is in English. Arabic content is laid out correctly throughout.
 
 ## Limits to know about
+- Films watched away from the host reach it later as one stretch, dated by when they were last played.
+- Who watched with whom is known from version 0.5 on. Older records show who saw a film in a room, but add nothing to *Who you watched with most*.
 - Dolby Vision films are offered only at original quality, and smaller versions carry the first four soundtracks in stereo. Both the sharer and the friend need 0.5.
 - A new quality shows once what is already buffered has played, up to about half a minute.
 - Subtitles that are being made follow the player of the person making them. A friend who watches alone somewhere else in the film doesn't change the order. How soon the first lines come depends on the models and the graphics card; it was measured with stand-ins for both, not with Gemma on a real card. Jobs that were paused by hand go on by themselves after a restart.

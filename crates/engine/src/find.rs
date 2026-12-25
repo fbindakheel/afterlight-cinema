@@ -184,7 +184,8 @@ fn unpack(b: &[u8], want: Option<u32>) -> Result<(String, Vec<u8>)> {
     let mut best: Option<(i32, usize, String)> = None;
     for i in 0..z.len().min(400) {
         let Ok(f) = z.by_index_raw(i) else { continue };
-        let name = f.name().rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+        let Ok(name) = f.name() else { continue };
+        let name = name.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
         let Some(ext) = name.rsplit('.').next().filter(|e| ["srt", "ass", "ssa", "vtt"].contains(e)) else { continue };
         if f.size() as usize > MOST {
             continue;

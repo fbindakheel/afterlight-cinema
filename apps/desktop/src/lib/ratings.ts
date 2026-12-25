@@ -71,3 +71,25 @@ export const toggleWatched = (c: Card) => {
 };
 export const openTitle = (c: Pick<Card, "key">) => useApp.getState().go({ p: "title", key: c.key });
 export const suggestTo = (c: Card, room: string, minutes: number | null) => act(() => api("watch.add", { room, title: c.title, kind: c.kind, genre: c.genres[0] ?? "", year: c.year, minutes, note: "" }), "Suggested to the room.");
+
+/** One evening, or one sitting of it. People are ids; the names come beside the list. */
+export interface Sitting { id: string; room: string; name: string; kind: string; season: number | null; episode: number | null; duration: number; started: number; last: number; rough: boolean; card: Card | null; seconds: number | null; average: number | null; people: { user: string; seconds: number; completed: boolean; rating: number | null; review?: string; times?: number }[] }
+export interface Shared { card: Card | null; name: string; times: number; average: number | null; rated: number; gap: number; ratings: { user: string; rating: number }[] }
+export interface GroupFilter { q: string; genre: string; user: string; year: string; kind: Kind }
+const when = (f: GroupFilter) => ({ q: f.q, genre: f.genre, user: f.user, kind: f.kind, ...(f.year ? { from: new Date(Number(f.year), 0, 1).getTime(), to: new Date(Number(f.year) + 1, 0, 1).getTime() } : {}) });
+export const useSittings = (f: GroupFilter) => useInfiniteQuery({
+  queryKey: ["lib", "group", "list", f], initialPageParam: 0, placeholderData: keepPreviousData, queryFn: ({ pageParam }) => api<{ items: Sitting[]; total: number; all: number; genres: string[]; first: number | null; people: User[] }>("group.list", { ...when(f), offset: pageParam }),
+  getNextPageParam: (last, all) => { const n = all.reduce((a, p) => a + p.items.length, 0); return n < last.total && last.items.length ? n : undefined; },
+});
+export interface GroupStats { sessions: number; seconds: number; titles: number; spread: number[]; best: Shared[]; split: Shared[]; between: { a: string; b: string; both: number; gap: number; far: { name: string; gap: number } | null }[]; people: User[] }
+export const useGroupStats = (f: GroupFilter) => useQuery({ queryKey: ["lib", "group", "stats", f], queryFn: () => api<GroupStats>("group.stats", when(f)), placeholderData: keepPreviousData });
+export const useSitting = (id: string | null) => useQuery({ queryKey: ["lib", "group", "one", id], enabled: !!id, queryFn: () => api<{ play: Sitting; people: User[]; others: Sitting[] }>("group.get", { id }) });
+
+type Shown = { card: Card | null; name: string };
+export interface Year {
+  year: number; me: User; seconds: number; lengths: number; films: number; tv: number; anime: number; titles: number; unmatched: number; logged: number; rewatches: number; rewatched: (Shown & { times: number }) | null; months: number[]; busiest: number | null; longest: { at: number; seconds: number; plays: number } | null;
+  genres: { name: string; count: number }[]; cast: { name: string; count: number }[]; directors: { name: string; count: number }[]; credited: number; spread: number[]; best: (Shown & { rating: number })[];
+  together: { seconds: number; sessions: number; friends: { user: User; seconds: number; sessions: number }[]; best: Shared[]; split: Shared | null; people: User[] }; undated: number; rough: number; since: number | null; earliest: number | null; logged_years: string[];
+}
+/** Months begin when they do where you live, not where the host is. */
+export const useYear = (year: number) => useQuery({ queryKey: ["lib", "year", year], placeholderData: keepPreviousData, queryFn: () => api<Year>("lib.wrapped", { year, edges: Array.from({ length: 13 }, (_, i) => new Date(year, i, 1).getTime()) }) });
