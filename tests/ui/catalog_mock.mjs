@@ -13,7 +13,8 @@ const names = ["Mira Halden", "Tomas Reyl", "Noor Saleh", "Ida Brandt", "Kenji A
 all.unshift({ ...film[0], id: 900, title: "The Salt Road", original_title: "The Salt Road", release_date: "2021-09-03", poster_path: "/p500.jpg", backdrop_path: "/b500.jpg", vote_average: 7.8 });
 film.unshift(all[0]);
 export let failing = false; export const fail = (on) => { failing = on; };
-export function start(port = 0) {
+const series = Array.from({ length: 20 }, (_, i) => ({ id: `${i + 1}`, type: "anime", attributes: { titles: { en: `${A[(i * 3) % 16]} ${B[(i * 7) % 16]}` }, startDate: `${2026 - i}-04-02`, subtype: "TV", averageRating: `${88 - i}.10`, episodeCount: 12, synopsis: "A lighthouse, a storm, and somebody who has to stay awake.", posterImage: { medium: `https://media.kitsu.app/w342/p${i}.jpg` } } }));
+export function start(port = 0, { anime = false } = {}) {
   const s = createServer((q, r) => {
     const u = new URL(q.url, "http://x"), p = u.pathname, f = u.searchParams, send = (v, c = 200) => { r.writeHead(c, { "content-type": "application/json" }); r.end(JSON.stringify(v)); };
     if (failing) return send({}, 500);
@@ -23,7 +24,7 @@ export function start(port = 0) {
     if (p.startsWith("/t/search")) { const t = f.get("query").toLowerCase(), l = p.endsWith("movie") ? film : p.endsWith("tv") ? show : all; return list(l.filter((x) => (x.name ?? x.title).toLowerCase().includes(t))); }
     if (p.startsWith("/t/trending")) return list((p.includes("/movie/") ? film : p.includes("/tv/") ? show : all).slice(3));
     if (p.startsWith("/t/discover") || /top_rated|popular/.test(p)) { let l = p.includes("/tv") ? show : film; const w = f.get("with_original_language"), g = f.get("with_genres"); if (w) l = l.filter((x) => x.original_language === w); if (g) l = l.filter((x) => x.genre_ids.includes(Number(g))); if (/vote_average/.test(f.get("sort_by") ?? "") || p.includes("top_rated")) l = [...l].sort((a, b) => b.vote_average - a.vote_average); return list(l); }
-    const m = p.match(/^\/t\/(movie|tv)\/(\d+)$/), x = m && all.find((y) => y.id === Number(m[2])); if (!x) return p.startsWith("/k") ? send({ data: [], included: [], links: {} }) : send({}, 404);
+    const m = p.match(/^\/t\/(movie|tv)\/(\d+)$/), x = m && all.find((y) => y.id === Number(m[2])); if (!x) return p.startsWith("/k") ? send({ data: anime ? series : [], included: [], links: {} }) : send({}, 404);
     const same = (x.media_type === "tv" ? show : film).filter((y) => y.id !== x.id && isA(y) === isA(x)), k = x.id % 30;
     send({ ...x, runtime: x.media_type === "movie" ? 84 + (x.id % 60) : undefined, episode_run_time: [24 + (x.id % 30)], ...(x.media_type === "tv" ? { number_of_seasons: 1 + (x.id % 4), number_of_episodes: 12 * (1 + (x.id % 4)) } : {}), status: x.media_type === "tv" ? "Returning Series" : "Released", external_ids: { imdb_id: `tt${x.id}` }, created_by: [{ name: names[x.id % 9] }],
       credits: { cast: names.map((name, i) => ({ name, character: ["Asta", "The Pilot", "Rami", "Warden", "Child", "Voice", "Clerk", "Guard", "Doctor"][i] })), crew: [{ name: names[(x.id + 4) % 9], job: "Director" }] }, recommendations: { results: same.slice(k, k + 20) }, similar: { results: same.slice(k + 20, k + 34) } });
