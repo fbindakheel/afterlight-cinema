@@ -56,13 +56,13 @@
       <Directory Id="EitherDesktop" Name="Desktop">
         <Component Id="DesktopShortcut" Guid="*" Win64="yes">
           <Condition>(DESKTOPSHORTCUT = 1 AND NOT WIX_UPGRADE_DETECTED) OR DESKTOPSHORTCUTEXISTS</Condition>
-          <Shortcut Id="DesktopLink" Name="{{product_name}}" Target="[!Path]" Icon="ProductIcon" WorkingDirectory="INSTALLDIR"><ShortcutProperty Key="System.AppUserModel.ID" Value="{{bundle_id}}" /></Shortcut>
+          <Shortcut Id="DesktopLink" Name="{{product_name}}" Target="[#Path]" Icon="ProductIcon" WorkingDirectory="INSTALLDIR"><ShortcutProperty Key="System.AppUserModel.ID" Value="{{bundle_id}}" /></Shortcut>
           <RegistryValue Root="HKMU" Key="Software\Afterlight Cinema" Name="Desktop Shortcut" Type="integer" Value="1" KeyPath="yes" />
         </Component>
       </Directory>
       <Directory Id="EitherStartMenu" Name="Programs">
         <Component Id="StartMenuShortcut" Guid="*" Win64="yes">
-          <Shortcut Id="StartMenuLink" Name="{{product_name}}" Target="[!Path]" Icon="ProductIcon" WorkingDirectory="INSTALLDIR"><ShortcutProperty Key="System.AppUserModel.ID" Value="{{bundle_id}}" /></Shortcut>
+          <Shortcut Id="StartMenuLink" Name="{{product_name}}" Target="[#Path]" Icon="ProductIcon" WorkingDirectory="INSTALLDIR"><ShortcutProperty Key="System.AppUserModel.ID" Value="{{bundle_id}}" /></Shortcut>
           <RegistryValue Root="HKMU" Key="Software\Afterlight Cinema" Name="Start Menu Shortcut" Type="integer" Value="1" KeyPath="yes" />
         </Component>
       </Directory>
@@ -81,8 +81,8 @@
         <RegistryKey Root="HKMU" Key="Software\Classes\\{{protocol}}">
           <RegistryValue Type="string" Name="URL Protocol" Value="" />
           <RegistryValue Type="string" Value="URL:Afterlight Cinema invitation" />
-          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[!Path]&quot;,0" />
-          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[!Path]&quot; &quot;%1&quot;" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#Path]&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#Path]&quot; &quot;%1&quot;" />
         </RegistryKey>
         {{/each~}}
         <RemoveFolder Id="RemoveInstallDir" Directory="INSTALLDIR" On="uninstall" />

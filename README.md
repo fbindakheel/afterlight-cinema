@@ -31,16 +31,20 @@ Private watch parties for Windows: films in step, voice and chat, and Arabic and
 | **Private rooms** | Invitation only. Owner, moderator and member roles, a queue, a shared watchlist, chat, reactions and voice |
 | **Together, to the moment** | Play, pause and seek reach everyone. Small drifts are corrected without a jump, and late arrivals land in the right place |
 | **Four ways to watch** | Stream, download first, download while watching, or use your own copy. Mixed freely in one room |
-| **The original file** | Exactly what was shared, never re-encoded. Every piece is verified, and downloads resume |
+| **The original file** | Exactly what was shared, with every piece verified. Only for a friend whose line can't carry it does your PC make a smaller picture, while you watch |
 | **The best connection** | Tries every way to the host at once, measures it, suggests how to watch, and changes over when one fails |
-| **Subtitles that fit** | Uses the ones in the film, imports yours and matches their timing to the speech, or creates Arabic and English |
+| **Subtitles that fit** | Uses the ones in the film, imports yours and matches their timing to the speech, finds some online, or creates Arabic and English. New ones appear line by line while you watch |
 | **Ratings** | A diary of films, series and anime, with ratings from 1 to 10, reviews, friends' opinions and statistics |
+| **Your evenings** | What you watched together, when, with whom and what each of you gave it, and a recap of your year |
+| **Small comforts** | *Skip intro* found by sound, a small window that floats over other apps, invitations you can click |
+| **Eleven languages** | English, العربية, Español, Français, Deutsch, Türkçe, 日本語, 한국어, 简体中文, Português and Русский |
 | **Yours** | No company server, subscription, advertising or telemetry. One friend's PC holds the rooms |
 
 <table>
 <tr><td><img src="docs/screenshots/03-room.png" alt="A room with shared films and chat"></td><td><img src="docs/screenshots/51-lobby.png" alt="Waiting until everyone is ready"></td></tr>
 <tr><td><img src="docs/screenshots/30-ratings-discover.png" alt="Ratings"></td><td><img src="docs/screenshots/31-title.png" alt="A title page"></td></tr>
-<tr><td><img src="docs/screenshots/32-statistics.png" alt="Statistics"></td><td><img src="docs/screenshots/42-subtitle-timing.png" alt="Subtitle timing"></td></tr>
+<tr><td><img src="docs/screenshots/61-together.png" alt="Evenings watched together"></td><td><img src="docs/screenshots/62-wrapped.png" alt="Afterlight Wrapped, a recap of the year"></td></tr>
+<tr><td><img src="docs/screenshots/60-quality.png" alt="Choosing a picture quality in the player"></td><td><img src="docs/screenshots/42-subtitle-timing.png" alt="Subtitle timing"></td></tr>
 </table>
 
 <sub>Screenshots of the app with invented films, people and artwork. The pictures of the player come from a test setup without video output, so the film is black in them.</sub>
@@ -62,7 +66,9 @@ msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn DESKTOPSHORTCUT=0        without
 msiexec /i Afterlight-Cinema-0.5.0-beta.msi /qn ALLUSERS=1               for everyone, from an administrator's prompt
 ```
 
-**Updating:** run the newer installer over the old one. Rooms, history, ratings and settings stay. The host should update first.
+**Updating:** Afterlight tells you when there is a new version, and nothing is downloaded until you say so. *Settings*, *About*, *Updates* sets how often it looks. Until the owner has set up signed updates, it opens the download page instead; run the newer installer over the old one. Rooms, history, ratings and settings stay. The host should update first.
+
+**Going back to the version before:** close Afterlight and install the older version. If you host, also open `%LOCALAPPDATA%\app.afterlight.cinema\data\server`: move `server.db`, and any `server.db-wal` and `server.db-shm`, somewhere safe, then rename `server.before-update-….db` to `server.db`. Afterlight made that copy before the update changed the data. What was added since stays in the files you moved.
 
 **Removing:** *Settings*, *Apps* in Windows. Your rooms and settings are kept unless you tick the box to delete them.
 
@@ -99,7 +105,7 @@ When the host picks a film, everyone is asked once. The host's clock keeps all f
 
 | | Good when | What happens |
 |---|---|---|
-| **Stream now** | Your connection is well above what the film needs | Starts in seconds. Only a buffer is kept, and it is cleared by itself |
+| **Stream now** | Your connection is well above what the film needs, or a smaller picture is fine | Starts in seconds. Only a buffer is kept, and it is cleared by itself |
 | **Download and watch** | Your connection is slower than the film | You get the original file, checked byte for byte, then join. It plays later without the host too |
 | **Download while watching** | You want a copy but not the wait | Plays from what has arrived. Nothing is fetched twice |
 | **Use existing local file** | You already have the film | Your file is compared with the host's: piece by piece if it has the same size, otherwise by its sound from start to end. A different cut, speed or episode is refused, whatever its name. A copy that starts a little earlier or later is lined up |
@@ -107,6 +113,8 @@ When the host picks a film, everyone is asked once. The host's clock keeps all f
 Afterlight measures your connection to the film and compares it with what that film really needs. The suggestion is only a suggestion. **Change it any time** with the button in the player, without leaving the room.
 
 **Files that can play before they are complete:** MKV, WebM, MP4, M4V, MOV, TS, M2TS, AVI, FLV, MPG, WMV and OGV. For others, such as disc images, that choice is closed and says why.
+
+**Picture quality.** While you stream, the button beside the reactions offers *Automatic*, *Original* or a size, for you alone. Smaller pictures are made on the PC that shared the film, by its graphics card when it can. *Settings*, *Transfers and performance* on that PC limits how many, or turns them off. *Settings*, *Hosting* shows what everyone is getting.
 
 **The host decides.** *Room settings* turns each way on or off, asks before anyone keeps a copy, and limits how many download at once. Streams always go first. A finished download is a file on your friend's PC and **can't be taken back**.
 
@@ -120,6 +128,8 @@ Afterlight measures your connection to the film and compares it with what that f
 | A subtitle file | Drop it onto the film. SRT, ASS, SSA and VTT, in modern or older encodings |
 | Nothing, but others may have made some | *Subtitles*, *Find online*. Needs a free key from OpenSubtitles or SubDL, once |
 | Nothing at all | *Settings*, *Subtitles*: install a speech model and a translator |
+
+**While they are being made** you can already watch: the scene you are at comes first, and each finished line appears for everyone.
 
 **Matching.** Afterlight listens to the film on your PC and lines the subtitles up with the speech. It handles a constant delay, another frame rate, slow drift, a longer intro and a missing scene. When it isn't sure it says so and changes nothing. Your file is never altered, and every change can be undone.
 
@@ -149,7 +159,8 @@ The key stays in Windows Credential Manager on the host's PC and is never sent t
 - Your own copy is recognised by its sound, so a file with only other languages, or none, has to be identical.
 - Rooms are available only while the host's PC is on. Voice is comfortable for about eight people.
 - Subtitle matching was measured on films assembled from speech, not on commercial films.
-- No automatic updates. The interface is in English.
+- Smaller pictures were tested with the processor only, never yet on an NVIDIA, Intel or AMD card, and not with real HDR films.
+- The translations of the interface were made with AI. If a line reads oddly, tell us.
 
 The full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and measurements are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
@@ -165,6 +176,10 @@ The full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and measurements are in 
 | "Not sure it fits" on a subtitle file | It's probably for another version. Adjust it under *Timing*, or try another file |
 | Translation stops or is slow | *Settings*, *Subtitles*, *Translator status*, then *Test translation connection*. It says what is wrong. *Create what's missing* goes on from the lines already done |
 | Windows Firewall asks about something while you translate | Look at the program's name. Translation stays inside your PC and needs no permission. Leave the firewall on |
+| Friends still see a blurry picture | *Automatic* follows their connection up again within about half a minute. *Original* in the same menu forces it |
+| *Skip intro* is missing or wrong | It needs two episodes of the season, shared by one person. *Edit details* sets the times by hand, and yours always win |
+| An invitation link does nothing | Paste it under *Join a friend*. *Settings*, *About* shows whether links open Afterlight |
+| The installer or the MSI says another copy is there | Remove that one in Windows *Settings*, *Apps* first. Your rooms and settings stay |
 | Memory use | Most of it is Microsoft's WebView2, which draws the interface |
 
 **Still stuck, or have an idea?** [Open an issue](https://github.com/fbindakheel/afterlight-cinema/issues/new/choose). It needs a free GitHub account; otherwise tell the friend who invited you. Please leave out invitation links, passwords, addresses and film titles. For a security problem, follow [SECURITY.md](SECURITY.md) instead.

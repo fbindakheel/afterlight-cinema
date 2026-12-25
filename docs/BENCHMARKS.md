@@ -11,6 +11,30 @@ hash and publish 1 GB: 0.9 s
 download 1 GB over TLS on loopback, verified twice: 324 MB/s; guest memory afterwards 57 MB
 engine restart: ready 7 ms, hosting and signed in 112 ms
 ```
+**0.4.0-beta against 0.5.0-beta** on another machine (4 virtual cores, 25 December 2026), the same script one after the other:
+
+| | 0.4.0-beta | 0.5.0-beta |
+|---|---|---|
+| Start, first run | 6 ms | 5 ms |
+| Memory: idle, hosting two people | 11 MB, 36 MB | 11 MB, 37 MB |
+| Processor, idle and hosting | 0 %, 0.05 % of one core | the same |
+| A question to the host, median | 0.6 ms | 0.7 ms |
+| Download of 1 GB, checked twice | 502 MB/s | 501 MB/s |
+
+**Leaks:** 30 films in a row opened, played, sought and closed by two people. Host and guest ended at 112 and 88 MB, where they stood after the first film (113 and 79 MB), with no more open files or threads than at the start.
+
+## Rooms of 2, 4, 8 and 16 (0.5.0-beta, optimized build, 25 December 2026)
+One Linux machine, a separate network with a limited line for each person, a film of 10 Mbit/s.
+
+| People | Host line | Apart, median and p95 | Stops in 45 s | Host's engine playing |
+|---|---|---|---|---|
+| 2 | 100 Mbit/s | 0, 0 ms | 0 | 118 MB, 3 % of one core |
+| 4 | 100 Mbit/s | 0, 42 ms | 0 | 130 MB, 4 % |
+| 8 | 100 Mbit/s | 0, 42 ms | 0 | 138 MB, 5 % |
+| 16 | 150 Mbit/s | 0, 42 ms | 0 | 162 MB, 9 % |
+
+42 ms is one frame. Lost packets couldn't be simulated on this machine; delay and cut connections are covered by other tests.
+
 ## Synchronization (3 real libmpv players, one behind 60–83 ms one-way delay and relayed; debug build)
 Spread between players: median 0–41 ms, worst 45 ms over four runs. The film runs at 24 fps, so 42 ms is one frame. Reconnect and resync after a cut connection: 1.3–1.4 s. Simulated 3-hour session with a 0.05 % clock error: under 60 ms, no seeks.
 
