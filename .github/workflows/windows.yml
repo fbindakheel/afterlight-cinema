@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22, cache: "${{ !startsWith(github.ref, 'refs/tags/') && 'npm' || '' }}", cache-dependency-path: apps/desktop/package-lock.json }
       # What is released is built from nothing but its source: no leftovers of an earlier run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -96,7 +96,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: release, path: release, run-id: "${{ inputs.from_run || github.run_id }}", github-token: "${{ github.token }}" }
@@ -122,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: release, path: release, run-id: "${{ inputs.from_run || github.run_id }}", github-token: "${{ github.token }}" }
@@ -160,7 +160,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: release, path: release, run-id: "${{ inputs.from_run || github.run_id }}", github-token: "${{ github.token }}" }
@@ -207,7 +207,7 @@ jobs:
           echo "built $built by $event, tagged $tagged, checked $GITHUB_SHA"
           [ "$built" = "$tagged" ] && [ "$GITHUB_SHA" = "$tagged" ] && [ "$event" = "push $TAG .github/workflows/windows.yml" ]
       - run: cd release && sha256sum -c SHA256SUMS.txt
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - run: npm ci --ignore-scripts --prefix apps/desktop # Before the step that holds the key, and only what the lock file names.
       - run: sudo apt-get install -y --no-install-recommends minisign >/dev/null # The same: nothing is installed while the key is there.
