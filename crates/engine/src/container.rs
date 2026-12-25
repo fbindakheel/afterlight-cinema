@@ -95,24 +95,20 @@ pub fn may_read(dir: &Path, t: Trust) -> io::Result<()> {
         let _sd = Local(sd);
         const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
         // Without a list everyone may read it. Writing one would shut everyone else out.
-        if acl.is_null() {
-            return Ok(());
-        }
-        {
-            for i in 0..u32::from((*acl).AceCount) {
-                let mut a: *mut c_void = null_mut();
-                if GetAce(acl, i, &mut a) == 0 {
-                    continue;
-                }
-                let a = &*(a as *const ACCESS_ALLOWED_ACE);
-                let who = (&raw const a.SidStart) as PSID;
-                // ACCESS_ALLOWED_ACE_TYPE is 0.
-                if a.Header.AceType == 0
-                    && a.Mask & READ == READ
-                    && (EqualSid(who, sid) != 0 || EqualSid(who, all.as_ptr() as PSID) != 0)
-                {
-                    return Ok(());
-                }
+        let Some(list) = acl.as_ref() else { return Ok(()) };
+        for i in 0..u32::from(list.AceCount) {
+            let mut a: *mut c_void = null_mut();
+            if GetAce(acl, i, &mut a) == 0 {
+                continue;
+            }
+            let Some(a) = a.cast::<ACCESS_ALLOWED_ACE>().as_ref() else { continue };
+            let who = (&raw const a.SidStart) as PSID;
+            // ACCESS_ALLOWED_ACE_TYPE is 0.
+            if a.Header.AceType == 0
+                && a.Mask & READ == READ
+                && (EqualSid(who, sid) != 0 || EqualSid(who, all.as_ptr() as PSID) != 0)
+            {
+                return Ok(());
             }
         }
         let mut one: EXPLICIT_ACCESS_W = std::mem::zeroed();

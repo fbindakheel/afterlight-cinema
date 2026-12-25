@@ -6,7 +6,6 @@ import json
 import sys
 
 ACCEPTED: dict[tuple[str, str], str] = {
-    ("rust/disabled-certificate-check", "crates/server/tests/strangers.rs"): "a test that plays the attacker, against a server it started",
     ("rust/unsafe-deserialization", "crates/engine/src/lib.rs"): "serde fills in plain fields of a fixed type; JSON can't create anything else",
     ("rust/cleartext-logging", "crates/engine/src/find.rs"): "the message of a failed test, about made-up film names",
 }

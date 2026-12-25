@@ -19,7 +19,7 @@ async fn strangers_get_little() {
         afterlight_server::WIRE_HEADER.parse().unwrap(),
         reqwest::header::HeaderValue::from(afterlight_protocol::WIRE),
     )]);
-    let any = || reqwest::Client::builder().danger_accept_invalid_certs(true);
+    let any = || reqwest::Client::builder().use_preconfigured_tls(afterlight_engine::tls::config(&h.fingerprint));
     let web = any().default_headers(new).build().unwrap();
     let d = Door(web.clone(), format!("https://{}", h.addr));
     let owner =

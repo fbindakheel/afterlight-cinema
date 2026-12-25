@@ -38,7 +38,7 @@ async fn closed_until_opened_and_closed_for_good() {
         // Two-step sign-in is recommended to a host, and nothing depends on it.
         let advised = async || go(&a, "security.status", json!({})).await["advise_two"] == json!(true);
         assert!(advised().await);
-        let codes = two_steps(&a, "a good password").await;
+        let codes = two_steps(&a).await;
         assert!(!advised().await && answers(ip, port));
         api(&a, "two.off", json!({"password": "a good password", "code": codes[0]})).await;
         assert!(advised().await && answers(ip, port));
@@ -147,7 +147,7 @@ async fn versions_without_the_protections_are_left_out() {
     let m = shared(&a, &room).await;
     let ep = a.peer_endpoint().unwrap();
     let t = api(&a, "source.list", json!({"id": m.id, "keep": true})).await;
-    let web = reqwest::Client::builder().danger_accept_invalid_certs(true).build().unwrap();
+    let web = reqwest::Client::builder().use_preconfigured_tls(afterlight_engine::tls::config(&ep.fp)).build().unwrap();
     for (wire, want) in [("1", 426), ("2", 206)] {
         let q = web.get(format!("https://{}/f/{}", ep.addrs[0], m.hash)).header("range", "bytes=0-99");
         let q = q.header("x-afterlight-ticket", t["ticket"].as_str().unwrap()).header(afterlight_server::WIRE_HEADER, wire);

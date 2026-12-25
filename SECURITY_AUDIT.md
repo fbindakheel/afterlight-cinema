@@ -177,7 +177,7 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | Gitleaks 8.30.1, whole history | 0 secrets |
 | zizmor 1.33.1 | 0 findings |
 | Semgrep 1.190.0 | 6 findings at first, all changed or explained; 0 on the final code |
-| CodeQL, four languages | 0 serious findings beyond the three below on `f2ab31d`. This version is merged only once it passes: [runs](https://github.com/fbindakheel/afterlight-cinema/actions/workflows/security.yml) |
+| CodeQL, four languages | 0 serious findings beyond the two below on `f2ab31d`. On the finished code it found five more: two reads of Windows' permission lists that were checked already and are now written so that they can't go wrong, and three in tests, changed. This version is merged only once it passes: [runs](https://github.com/fbindakheel/afterlight-cinema/actions/workflows/security.yml) |
 
 OWASP ZAP and Trivy were not used: the server has no web pages to crawl, and there are no containers. `attack.py` does what ZAP would have done, with sign-ins.
 
@@ -202,7 +202,6 @@ The player ran without a screen. **Graphics cards, the whole app's memory with W
 ## Findings that are not weaknesses
 | Finding | Why |
 |---|---|
-| CodeQL: certificate check disabled, `strangers.rs` | a test that plays the attacker against its own server. The app compares the certificate with the one from the invitation |
 | CodeQL: unsafe deserialization, `lib.rs` | plain fields of fixed types; JSON can't create anything else |
 | CodeQL: logging of private data, `find.rs` | the message of a failed test, with invented titles |
 | Semgrep: script fetched and run, `translators.yml` | Ollama's own installer on a throwaway test machine, never part of a release |

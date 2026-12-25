@@ -302,8 +302,8 @@ pub async fn room_now(e: &Arc<Engine>, room: &str) -> Room {
 }
 
 /// Turns on two-step sign-in as a person would, with their phone's code. Returns the recovery codes.
-pub async fn two_steps(e: &Arc<Engine>, password: &str) -> Value {
-    let key = api(e, "two.begin", json!({"password": password})).await["key"].as_str().unwrap().replace(' ', "");
+pub async fn two_steps(e: &Arc<Engine>) -> Value {
+    let key = api(e, "two.begin", json!({"password": "a good password"})).await["key"].as_str().unwrap().replace(' ', "");
     let (mut secret, mut hold, mut bits) = (vec![], 0u32, 0);
     for c in key.bytes() {
         hold = hold << 5 | "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".bytes().position(|x| x == c).unwrap() as u32;
