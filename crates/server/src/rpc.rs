@@ -763,7 +763,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
         }
         "room.list" => {
             let c = app.db.lock();
-            let mut q = c.prepare("SELECT r.id,r.name,r.description,r.artwork,r.temporary,r.playback,m.read_at,(SELECT count(*) FROM messages x WHERE x.room=r.id AND x.created>m.read_at AND x.author<>?1),(SELECT count(*) FROM members y WHERE y.room=r.id)
+            let mut q = c.prepare("SELECT r.id,r.name,r.description,r.artwork,r.temporary,r.playback,m.read_at,(SELECT count(*) FROM messages x WHERE x.room=r.id AND x.created>m.read_at AND x.author<>?1),(SELECT count(*) FROM members y WHERE y.room=r.id),
+                (SELECT count(*) FROM knocks k WHERE k.room=r.id AND k.state='asked'),m.role,r.perms
                 FROM rooms r JOIN members m ON m.room=r.id AND m.user=?1 ORDER BY r.created DESC")?;
             let rows: Vec<(RoomSummary, Playback)> = q
                 .query_map([me], |r| {
@@ -780,6 +781,11 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                             now_playing: None,
                             now_playing_media: None,
                             playing: false,
+                            waiting: {
+                                // Only for those who can let them in.
+                                let p: Perms = serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default();
+                                if Role::parse(&r.get::<_, String>(10)?) >= p.manage { r.get(9)? } else { 0 }
+                            },
                         },
                         serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
                     ))

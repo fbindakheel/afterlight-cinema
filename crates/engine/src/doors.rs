@@ -65,6 +65,41 @@ async fn profiles() -> Option<HashMap<String, Profile>> {
     None
 }
 
+/// Whether Windows Firewall is on, per kind of network, as Windows has it written down. Reading needs no rights, and
+/// nothing here ever changes it. `None` where it can't be told.
+#[cfg(windows)]
+async fn firewall() -> Value {
+    async fn on(profile: &str) -> Option<bool> {
+        let reg = crate::media::system32("reg.exe")?;
+        // A company's rule counts before the PC's own setting.
+        for root in [
+            "SOFTWARE\\Policies\\Microsoft\\WindowsFirewall",
+            "SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy",
+        ] {
+            let key = format!("HKLM\\{root}\\{profile}");
+            let o = crate::media::command(&reg).args(["query", &key, "/v", "EnableFirewall"]).output().await.ok()?;
+            if let Some(on) = read_switch(&String::from_utf8_lossy(&o.stdout)) {
+                return Some(on);
+            }
+        }
+        None
+    }
+    json!({"private": on("StandardProfile").await, "public": on("PublicProfile").await, "domain": on("DomainProfile").await})
+}
+#[cfg(not(windows))]
+async fn firewall() -> Value {
+    let _ = read_switch;
+    json!({"private": null, "public": null, "domain": null})
+}
+fn read_switch(s: &str) -> Option<bool> {
+    let l = s.lines().find(|l| l.trim_start().starts_with("EnableFirewall"))?;
+    match l.split_whitespace().last()? {
+        "0x0" => Some(false),
+        "0x1" => Some(true),
+        _ => None,
+    }
+}
+
 fn subnet(ip: IpAddr, bits: u8) -> String {
     match ip {
         IpAddr::V4(a) => {
@@ -214,6 +249,37 @@ impl Engine {
         let missing = !s.networks.is_empty() && cfg!(windows) && !has("private");
         bad.is_empty() && !waits && !missing
     }
+    /// What the Security page shows about this PC. Only what is really so right now.
+    pub async fn security_view(self: &Arc<Self>) -> Value {
+        let (nets, s) = (self.networks().await, self.store.settings());
+        let mut listening = vec![];
+        let mut add = |l: Vec<SocketAddr>, what: &str| {
+            for a in l {
+                let on = match nets.iter().find(|n| n.ip == a.ip()) {
+                    _ if a.ip().is_loopback() => "here",
+                    Some(n) => n.kind,
+                    None => "private",
+                };
+                listening.push(json!({"addr": a.to_string(), "what": what, "on": on}));
+            }
+        };
+        let running = match &*self.host.lock().await {
+            Some(h) => {
+                add(h.doors(), "rooms");
+                true
+            }
+            None => false,
+        };
+        let (mut files, mut refused) = (vec![], json!({}));
+        if let Some(p) = &*self.peer.lock() {
+            (files, refused) = (p.doors.list(), p.doors.gate.view());
+        }
+        add(files, "files");
+        let player = self.loopback_port.load(std::sync::atomic::Ordering::SeqCst);
+        add(vec![([127, 0, 0, 1], player).into()], "player");
+        json!({"running": running, "halted": s.halted, "networks": nets, "listening": listening, "refused": refused, "internet": s.public_hosting,
+            "tailscale_hosting": s.tailscale_hosting, "tailscale": self.tailscale().await.state, "firewall": firewall().await, "port": s.host_port, "peer_port": s.peer_port})
+    }
     /// Called where files start or stop being shared.
     pub fn doors_soon(&self) {
         self.doors_knob.notify_one();
@@ -264,6 +330,11 @@ mod tests {
     }
     fn open(v: &[Network]) -> Vec<String> {
         v.iter().filter(|n| n.open).map(|n| n.ip.to_string()).collect()
+    }
+    #[test]
+    fn reads_the_firewall_switch() {
+        let v = |x: &str| read_switch(&format!("\r\nHKEY_LOCAL_MACHINE\\X\r\n    EnableFirewall    REG_DWORD    {x}\r\n\r\n"));
+        assert_eq!((v("0x1"), v("0x0"), v("?"), read_switch("")), (Some(true), Some(false), None, None));
     }
     #[test]
     fn nothing_is_open_until_somebody_says_so() {

@@ -11,11 +11,12 @@ import type { RoomSummary } from "../lib/types";
 import { listOf, tn, tr } from "../lib/i18n";
 
 export function CreateRoom({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [name, setName] = useState(""), [description, setD] = useState(""), [temporary, setT] = useState(false), [password, setP] = useState("");
-  return <Dialog open={open} onClose={onClose} title={tr("Create a room")}><form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); const r = await act(() => api<{ id: string }>("room.create", { name, description, temporary, password: password || null })); if (r) { await qc.invalidateQueries({ queryKey: ["rooms"] }); onClose(); setName(""); useApp.getState().go({ p: "room", id: r.id }); } }}>
+  const [name, setName] = useState(""), [description, setD] = useState(""), [temporary, setT] = useState(false), [password, setP] = useState(""), [ask, setAsk] = useState(true);
+  return <Dialog open={open} onClose={onClose} title={tr("Create a room")}><form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); const r = await act(() => api<{ id: string }>("room.create", { name, description, temporary, ask, password: password || null })); if (r) { await qc.invalidateQueries({ queryKey: ["rooms"] }); onClose(); setName(""); useApp.getState().go({ p: "room", id: r.id }); } }}>
     <Field label={tr("Room name")}><Input autoFocus required maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder={tr("Thursday anime")} /></Field><Field label={tr("Description (optional)")}><Input maxLength={300} value={description} onChange={(e) => setD(e.target.value)} /></Field>
     <Field label={tr("Password (optional)")} hint={tr("People need this as well as an invitation.")}><Input type="password" dir="ltr" value={password} onChange={(e) => setP(e.target.value)} /></Field>
     <div className="flex items-center gap-4 py-1"><div className="flex-1 text-sm">{tr("Temporary room")}<div className="text-xs text-faint">{tr("Deleted 12 hours after it was created, once it's empty.")}</div></div><Switch label={tr("Temporary room")} on={temporary} set={setT} /></div>
+    <div className="flex items-center gap-4 py-1"><div className="flex-1 text-sm">{tr("Let new people in one by one")}<div className="text-xs text-faint">{tr("An invitation alone isn't enough: you or a moderator say yes.")}</div></div><Switch label={tr("Let new people in one by one")} on={ask} set={setAsk} /></div>
     <Button type="submit" tone="solid" size="lg" className="w-full" disabled={!name.trim()}>{tr("Create room")}</Button></form></Dialog>;
 }
 export function RoomTile({ r }: { r: RoomSummary }) {
@@ -23,7 +24,7 @@ export function RoomTile({ r }: { r: RoomSummary }) {
   return <button onClick={() => go({ p: "room", id: r.id })} className="group flex flex-col text-start">
     <div className={r.playing ? "lit rounded-lg [--lit:var(--color-live)]" : ""}>{r.artwork ? <img src={r.artwork} alt="" className="aspect-video w-full rounded-lg object-cover transition-[filter] duration-150 group-hover:brightness-110" /> : <Art media={r.now_playing_media} title={r.name} className="aspect-video w-full rounded-lg transition-[filter] duration-150 group-hover:brightness-110" />}</div>
     <div className="mt-2.5 flex items-start gap-2"><div className="min-w-0 flex-1"><div dir="auto" className="truncate font-medium">{r.name}</div><div dir="auto" className="truncate text-sm text-soft">{r.playing ? tr("Watching {title}", { title: r.now_playing ?? "" }) : r.online.length ? tr("{n} here now", { n: r.online.length }) : tn(r.member_count, "{n} member", "{n} members")}</div></div>
-      {r.unread > 0 && <span className="num mt-0.5 rounded-full bg-glow px-1.5 text-xs font-semibold text-glow-ink">{r.unread}</span>}<div className="flex -space-x-2 pt-0.5">{r.online.slice(0, 4).map((u) => <Avatar key={u.id} user={u} size={24} />)}</div></div></button>;
+      {(r.waiting ?? 0) > 0 && <span className="num mt-0.5 rounded-full bg-live px-1.5 text-xs font-semibold text-black">{tr("{n} waiting", { n: r.waiting })}</span>}{r.unread > 0 && <span className="num mt-0.5 rounded-full bg-glow px-1.5 text-xs font-semibold text-glow-ink">{r.unread}</span>}<div className="flex -space-x-2 pt-0.5">{r.online.slice(0, 4).map((u) => <Avatar key={u.id} user={u} size={24} />)}</div></div></button>;
 }
 export const grid = "grid grid-cols-[repeat(auto-fill,minmax(clamp(220px,13vw,330px),1fr))] gap-x-5 gap-y-7";
 export function Rooms() {

@@ -86,7 +86,7 @@ const everyone = "member" as const;
 /** The same player for a film from the library: a room of one, kept entirely on this PC. */
 export function SoloPlayer() {
   const x = useApp((s) => s.solo), s = useApp((v) => v.player); if (!x) return null;
-  const room: Room = { id: "solo", name: tr("On this PC"), description: "", artwork: null, member_limit: 1, autoplay: false, smart_pause: false, pause_on_leave: false, temporary: false, has_password: false, my_role: "owner", queue: [], server_time: 0, members: [],
+  const room: Room = { id: "solo", name: tr("On this PC"), description: "", artwork: null, member_limit: 1, autoplay: false, smart_pause: false, pause_on_leave: false, temporary: false, has_password: false, ask: false, my_role: "owner", queue: [], server_time: 0, members: [],
     perms: { upload: "owner", download: everyone, play: everyone, pause: everyone, seek: everyone, queue: everyone, delete_media: "owner", invite: "owner", manage: "owner", voice: "owner" },
     rules: { stream: true, download: true, progressive: true, local: true, approve: false, max_downloads: 0, share_copies: false, wait_ready: false },
     playback: { media: x.media.id, position: s.position ?? 0, paused: !!s.paused, speed: s.speed ?? 1, at: 0, rev: 0, host: null, holding: [], lobby: false, starters: [], by_hand: false } };

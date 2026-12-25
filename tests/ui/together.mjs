@@ -13,7 +13,7 @@ const find = (d, n) => { for (const f of readdirSync(d)) { const p = join(d, f);
 try {
   await boot("layla", 7331); await boot("omar", 7332); await boot("sara", 7333);
   for (const [p, n] of [[7331, 0], [7332, 1], [7333, 2]]) await rpc(p, "settings.set", { host_port: 48330 + n, peer_port: 48340 + n, auto_subtitles: false, download_dir: join(dir, `saved-${n}`) });
-  await rpc(7331, "conn.host", { username: "layla", display_name: "Layla", password: "moonlight-88" }); await rpc(7331, "tmdb.set", { token: "test-token" }); const room = (await api(7331, "room.create", { name: "Thursday Screening" })).id;
+  await rpc(7331, "conn.host", { username: "layla", display_name: "Layla", password: "moonlight-88" }); await rpc(7331, "tmdb.set", { token: "test-token" }); const room = (await api(7331, "room.create", { ask: false, name: "Thursday Screening" })).id;
   for (const [p, u, d] of [[7332, "omar", "Omar"], [7333, "sara", "سارة"]]) await rpc(p, "conn.join", { link: (await rpc(7331, "invite.link", { room })).link, username: u, display_name: d, password: "starlight-99" });
   for (const p of [7331, 7332, 7333]) await rpc(p, "settings.set", { ui: { setup: true } });
   step("an evening really recorded"); await rpc(7331, "share.add", { room, paths: [join(media, "The.Salt.Road.2021.1080p.mkv")] }); let m; for (let i = 0; !m && i < 80; i++) { await say(400); m = (await api(7331, "media.list", { room }))[0]; }

@@ -3,6 +3,7 @@ import { QueryClient, useQuery } from "@tanstack/react-query";
 import { api, onEvent, pipClose, rpc, type PlayerTick, type SubJob, type WatchState } from "./bridge";
 export type { WatchState } from "./bridge";
 import type { Shelved, Conn, HistoryItem, Media, Message, Party, Room, RoomSummary, Share, Track, Transfer, User, WatchItem } from "./types";
+import { can } from "./format";
 import { num, said, tr } from "./i18n";
 
 export type Page = { p: "home" } | { p: "rooms" } | { p: "room"; id: string } | { p: "downloads" } | { p: "history" } | { p: "watchlist" } | { p: "friends" } | { p: "ratings" } | { p: "title"; key: string } | { p: "settings"; tab?: string };
@@ -66,8 +67,10 @@ export const useMe = () => { const { data } = useConn(); return data?.current?.u
 const useApi = <T,>(key: unknown[], method: string, params: unknown = {}, enabled = true) => { useApp((s) => s.up); return useQuery({ queryKey: key, queryFn: () => api<T>(method, params), enabled: enabled && on() }); };
 export const useRooms = () => useApi<RoomSummary[]>(["rooms"], "room.list");
 /** A host that hasn't been updated yet leaves out what it doesn't know. Those rooms work as they always did. */
-const anyHost = (r: Room): Room => ({ ...r, rules: { stream: true, download: true, progressive: true, local: true, approve: false, max_downloads: 0, share_copies: true, wait_ready: false, ...(r.rules as Partial<Room["rules"]> | undefined) }, members: r.members.map((m) => ({ ...m, watch: m.watch ?? { how: null, stage: "", speed: 0, eta: null }, lost: m.lost ?? null, net: m.net ?? null })) });
+const anyHost = (r: Room): Room => ({ ...r, ask: r.ask ?? false, rules: { stream: true, download: true, progressive: true, local: true, approve: false, max_downloads: 0, share_copies: true, wait_ready: false, ...(r.rules as Partial<Room["rules"]> | undefined) }, members: r.members.map((m) => ({ ...m, watch: m.watch ?? { how: null, stage: "", speed: 0, eta: null }, lost: m.lost ?? null, net: m.net ?? null })) });
 export const useRoom = (id: string) => { const up = useApp((s) => s.up); return useQuery({ queryKey: ["room", id], queryFn: async () => anyHost(await api<Room>("room.get", { room: id })), enabled: !!id && up }); };
+/** People with an invitation, waiting for a yes. */
+export const useKnocks = (room: Room) => useApi<{ user: User; at: number }[]>(["knocks", room.id], "room.knocks", { room: room.id }, room.ask && can(room.my_role, room.perms.manage));
 export const useMedia = (room: string) => useApi<Media[]>(["media", room], "media.list", { room }, !!room);
 export const useOne = (id: string | null | undefined) => useApi<Media>(["one", id], "media.get", { id }, !!id);
 export const useRecent = () => useApi<Media[]>(["recent"], "media.recent");
@@ -99,7 +102,7 @@ export function startEvents() {
       case "changed": {
         if (e.part === "all") { void qc.invalidateQueries(); break; }
         if (e.part === "deleted") { const p = useApp.getState().page; if (p.p === "room" && p.id === e.room) set({ page: { p: "rooms" }, watching: false }); inv("rooms"); break; }
-        if (e.part === "members" || e.part === "room") { inv("room", e.room); inv("rooms"); inv("friends"); }
+        if (e.part === "members" || e.part === "room") { inv("room", e.room); inv("knocks", e.room); inv("rooms"); inv("friends"); }
         if (e.part === "downloads") { inv("asks", e.room); inv("ways"); }
         if (e.part === "media") { inv("media", e.room); inv("one"); inv("recent"); }
         if (e.part === "watchlist") inv("watchlist", e.room);
@@ -125,6 +128,8 @@ export function startEvents() {
       case "library": inv("shelf"); inv("local"); break;
       case "grant": inv("ways"); if (e.state === "granted") toast(tr("The host allowed your download.")); else if (e.state === "denied") toast(tr("The host didn't allow this download."), true); break;
       case "ask": inv("asks"); break;
+      case "knock": inv("knocks", e.room); inv("rooms"); toast(tr("{name} wants to join {room}.", { name: e.user.display_name, room: e.name })); break;
+      case "admitted": inv("rooms"); if (e.yes) { toast(tr("You've been let in.")); set({ page: { p: "room", id: e.room }, watching: false }); } else toast(tr("The people in that room said no this time."), true); break;
       case "toast": toast(e.text, true); break;
       case "voice": patch<Room>(["room", e.room], (r) => ({ ...r, members: r.members.map((m) => (m.user.id === e.user ? { ...m, in_voice: e.on, muted: e.muted, deafened: e.deafened } : m)) })); break;
       case "message": {

@@ -184,6 +184,8 @@ wire! {
         pub id: String, pub name: String, pub description: String, pub artwork: Option<String>,
         pub temporary: bool, pub member_count: u32, pub online: Vec<User>, pub unread: u32,
         pub now_playing: Option<String>, pub now_playing_media: Option<String>, pub playing: bool,
+        /// How many people wait to be let in, for those who can let them.
+        #[serde(default)] pub waiting: u32,
     }
     pub struct Room {
         pub id: String, pub name: String, pub description: String, pub artwork: Option<String>,

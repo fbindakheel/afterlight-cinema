@@ -327,7 +327,7 @@ impl Engine {
         let http = tls::client_as(&fp, own.then_some(&self.here));
         // The person sees it in the list of their sessions. It says no more than this.
         let system = if cfg!(windows) { "Windows" } else { "Linux" };
-        body["device"] = json!(format!("Afterlight {} · {system}", env!("CARGO_PKG_VERSION")));
+        body["device"] = json!(format!("Afterlight {} on {system}", env!("CARGO_PKG_VERSION")));
         let addr = net::locate(self, &http, &addrs).await?;
         let s = net::post(&http, &addr, None, method, &body).await?;
         let token = s["token"].as_str().unwrap_or_default().to_string();
@@ -951,6 +951,7 @@ impl Engine {
                 self.emit(json!({"t":"settings"}));
                 ok()
             }
+            "security.status" => Ok(self.security_view().await),
             "security.stop" => {
                 self.emergency_stop().await?;
                 ok()
