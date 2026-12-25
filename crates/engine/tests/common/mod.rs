@@ -12,7 +12,7 @@ pub use std::{
 pub use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub fn res() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services").canonicalize().unwrap()
 }
 pub async fn person(root: &Path, name: &str) -> Arc<Engine> {
     let d = root.join(name);
@@ -53,6 +53,13 @@ pub async fn until<F: Future<Output = Option<T>>, T>(what: &str, secs: u64, mut 
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
 }
+/// The FFmpeg that comes with the Windows app can't write H.264 by itself, and no test here is about the format.
+fn h264_or_like_it() -> &'static [&'static str] {
+    if cfg!(windows) {
+        return &["-c:v", "mpeg2video"];
+    }
+    &["-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "nal-hrd=cbr"]
+}
 /// 60 s test pattern with two audio languages and an English subtitle track. Fully synthetic.
 pub fn video(dir: &Path) -> PathBuf {
     let (srt, out) = (dir.join("in.srt"), dir.join("Night.Harbor.S01E02.1080p.mkv"));
@@ -87,19 +94,9 @@ pub fn video(dir: &Path) -> PathBuf {
             "-i",
         ])
         .arg(&srt)
+        .args(["-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s"])
+        .args(h264_or_like_it())
         .args([
-            "-map",
-            "0:v",
-            "-map",
-            "1:a",
-            "-map",
-            "2:a",
-            "-map",
-            "3:s",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
             "-b:v",
             "3M",
             "-minrate",
@@ -108,8 +105,6 @@ pub fn video(dir: &Path) -> PathBuf {
             "3M",
             "-bufsize",
             "3M",
-            "-x264-params",
-            "nal-hrd=cbr",
             "-c:a",
             "aac",
             "-c:s",
@@ -271,12 +266,6 @@ pub fn film(dir: &Path, name: &str, seed: u64, secs: usize, mbit: u32) -> PathBu
     let (wav, out) = (dir.join(format!("{name}.wav")), dir.join(name));
     tune(seed, secs, &wav);
     let (rate, src) = (format!("{mbit}M"), format!("testsrc2=s=640x360:r=24:d={secs}"));
-    // The FFmpeg that comes with the Windows app can't write H.264 by itself, and this test isn't about the format.
-    let how: &[&str] = if cfg!(windows) {
-        &["-c:v", "mpeg2video"]
-    } else {
-        &["-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "nal-hrd=cbr"]
-    };
     let from = ["-f", "lavfi", "-i", &src, "-i", wav.to_str().unwrap()];
     let rest = [
         "-g",
@@ -293,7 +282,7 @@ pub fn film(dir: &Path, name: &str, seed: u64, secs: usize, mbit: u32) -> PathBu
         "aac",
         out.to_str().unwrap(),
     ];
-    ffmpeg(&[&from[..], how, &rest[..]].concat());
+    ffmpeg(&[&from[..], h264_or_like_it(), &rest[..]].concat());
     out
 }
 pub async fn state(e: &Arc<Engine>) -> Value {
