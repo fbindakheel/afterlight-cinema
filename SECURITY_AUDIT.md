@@ -1,5 +1,5 @@
 # Security audit, 25 December 2026
-Covers the change from 0.5.0-beta to the branch `claude/project-thread-ard1hv`. The same AI agent that wrote the fixes tested them and reviewed them in a separate pass. **No outside person has audited Afterlight.** There is no score here, because no number would say more than the lists do.
+Covers the change from 0.5.0-beta to 0.6.0-beta. An AI agent wrote and tested the fixes; a second one, which had not seen the work, then attacked the result by reading it, and what it found is fixed and listed below. **No outside person has audited Afterlight.** There is no score here, because no number would say more than the lists do.
 
 **In short.** Before, hosting listened on every network the PC was on, a leaked link was enough to walk into a room, and a hostile host could write files on a guest's PC. Now everything is closed until it is opened by name, somebody has to let new people in, and what one friend's broken or stolen PC can do is limited and can be taken back. No critical or high finding is known to be open. The biggest remaining risk is a flaw in the software that decodes films: see [Worst cases](#worst-cases).
 
@@ -11,8 +11,9 @@ Covers the change from 0.5.0-beta to the branch `claude/project-thread-ard1hv`. 
 | Host server (axum, TLS) | inside the engine, only while hosting | a session per request; "the host's own PC" is proved by a secret made at every start |
 | File server (axum, TLS) | inside the engine, only while something is shared | a ticket signed by the host |
 | libmpv | **inside the engine's process** | see Limitations |
-| FFmpeg, FFprobe | a process each, held by a Windows job | nothing; they get a file and a list of formats |
-| Subtitle worker (Python), Ollama | processes of their own | text in, text out |
+| FFmpeg, FFprobe | a process each, in a Windows AppContainer and a job | nothing; they get one open file and a list of formats |
+| Subtitle worker (Python) | a process in an AppContainer of its own | text in, text out; reads only Afterlight's own folders |
+| Ollama | a program of its own, not ours | text in, text out |
 
 A boundary lies between: the internet and your networks; the network and the servers; one member and another; one room and another; **a guest and the host, in both directions**; a film and the programs that read it; GitHub and an installed copy.
 
@@ -37,10 +38,11 @@ A boundary lies between: the internet and your networks; the network and the ser
 | Stranger on the internet | any way in | no port is open; if you open one: throttled sign-in, invitation, somebody at the door |
 | Device on your network or in a café | the sign-in | closed until you open that network by name; Windows' own identity for it, not only its numbers |
 | Another device in Tailscale | the same | its address opens the door to the sign-in and nothing more |
+| Someone with an old or a changed app | to skip the new rules | versions before 0.6 are refused; a changed app meets the same checks on the server |
 | Friend who means harm, or whose PC was taken over | files, other rooms, a crash | permissions on the server, opaque ids, tickets, limits per person, removal that works at once |
 | Thief with a password | the account | two-step sign-in if turned on; host controls never work away from the host's PC |
-| Thief with a session | the account | password asked again for anything lasting; visible and ended in *Security* |
-| Whoever made a film or subtitle file | code on your PC | format list, separate limited processes for FFmpeg; not for libmpv |
+| Thief with a session | the account | password asked again for anything lasting; it ends after a day for the host's account and 30 days for others, or as soon as both copies are used; visible and ended in *Security* |
+| Whoever made a film or subtitle file | code on your PC | format list, a closed box for FFmpeg; not for libmpv |
 | Hostile host | the guest's PC | nothing a host sends becomes a path, a program or an address to fetch |
 | Library, build or update tampered with | everyone | hashes, scans, attestations, signatures; partly open, see Limitations |
 
@@ -74,6 +76,23 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | 23 | Low | A session ended in the same instant its connection opened stayed connected up to 30 s. **Found in review** | Checked again once registered | by reading |
 | 24 | Low | A room with 50 people waiting used up the invitation of the 51st. **Found in review** | Checked first | by reading |
 
+**Found by the separate reviewer in the new code**, never in a release. It found nothing critical or high. All are fixed.
+
+| # | Severity | What was wrong | Fix | Test |
+|---|---|---|---|---|
+| 25 | Medium | Whoever exchanged a stolen sign-in twice wasn't noticed any more | Every exchanged one is remembered | `account.rs` |
+| 26 | Medium | Closing or narrowing a network left live connections open | They are cut at once | `gate.rs`, `attack.py` |
+| 27 | Medium | A live connection could outlast its session by sending anything but text | Everything that arrives is checked, and the end of a copied session closes it | `attack.py` |
+| 28 | Medium | Messages didn't count towards the space one person has (15) | They do, and there is a limit on how fast | `rpc.rs` |
+| 29 | Low | A stored sign-in was shown to a host before its version was known | Asked first | `doors.rs` |
+| 30 | Low | Tickets without names, from old hosts, still counted (2) | Refused | `doors.rs` |
+| 31 | Low | An open film could be handed to another program starting in the same instant, on Windows | One start at a time, from the first handle to the last | by reading |
+| 32 | Low | Everything in the closed box shared one identity | Three: looking, making, subtitles | `boxed.rs` |
+| 33 | Low | With a full disk the emergency stop gave up before closing anything | It closes first | by reading |
+| 34 | Low | 20,000 invented names switched off the counting of wrong passwords | The least important ones make room | `account.rs` |
+| 35 | Low | A release made from an earlier build could have been checked on another commit | Build, checks and tag have to be the same one | by reading |
+| 36 | Low | A package was installed while the signing key was in reach | Installed before | by reading |
+
 ## Before and after
 | | 0.5.0-beta | Now |
 |---|---|---|
@@ -84,7 +103,9 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | Stolen host password | host controls from anywhere | a normal member; none of the host controls |
 | Seeing who is signed in, ending it | no | *Settings*, *Security* |
 | Stopping everything | close the app | *Emergency Stop*, 4 ms in the test |
-| FFmpeg | your rights, no limits | film formats only, no network addresses, memory, time and process limits, low integrity for readers |
+| FFmpeg | your rights, no limits | a closed box: no network, none of your files but the open film, no other programs; film formats only, limits on memory and time |
+| A stolen sign-in | 60 days | 30 at most, one for the host's account away from home, and it gives itself away |
+| An app or host without these protections | | refused |
 | Checks before a release | tests | tests, five scanners, attack test, Windows limits |
 
 ## Controls
@@ -94,7 +115,7 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 |---|---|---|
 | Private by default, interfaces opened by name, IPv4 and IPv6 | IV | every port scanned from three networks |
 | Tailscale address alone proves nothing | IV | Tailscale must confirm its own address, then sign-in is needed |
-| Works with real Tailscale | IN | simulated with its address range and status output |
+| Works with real Tailscale | IN | simulated with its address range and status output; on a Windows PC running the real one, Afterlight recognized it. Two homes: [test with a friend](docs/TWO_PC_TEST.md) |
 | No UPnP or NAT-PMP | IV | code and library removed |
 | Fails closed | IV | no answer from Windows or Tailscale means closed |
 | Refused before costly work | IV | before TLS |
@@ -104,9 +125,12 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | Removing that rule on uninstall | NO | same reason; [remove it by hand](#settings-that-are-up-to-you) |
 | Argon2id, salts, same answer and time for unknown names | IV | |
 | Growing waits, limits per address and account | IV | |
-| Sessions: random, stored hashed, expire, listed, ended | IV | 60 days, 30 unused |
+| Sessions: random, stored hashed, expire, listed, ended | IV | 30 days, 14 unused, 1 for the host's account away from the host's PC |
+| Sessions: exchanged twice a day, a copy ends both | IV | a copy that is used before the app exchanges its own works until then |
+| Older versions can't connect, in either direction | IV | the version is what the other side says. It keeps old apps out, not a changed one |
+| Closing a network ends what came through it | IV | |
 | Two-step sign-in with recovery codes | IV | checked against RFC 6238's examples; no real phone app tried |
-| Two-step sign-in required for host accounts used remotely | NA | the owner decided it is optional for everyone. The host controls can't be used remotely at all |
+| Two-step sign-in required for hosts | NO | the owner decided that it is optional for everyone. It is recommended while setting up hosting and on the Security page. The host controls can't be used remotely at all |
 | Account recovery | P | recovery codes, and the host can end sessions; there is no password reset |
 | Secrets in Windows Credential Manager | P | sign-ins, API keys and the key that locks two-step secrets are. TLS and ticket keys are files only your account can read |
 | Host approval, bans, invitations that end, single use, limits | IV | |
@@ -114,9 +138,9 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | Only shared files, by opaque id | IV | |
 | Links and junctions, device paths, streams, network shares | P | links inside shared folders are skipped. A folder you choose on a network share is allowed on purpose |
 | A file swapped after sharing | IV | fingerprint checked, sharing stops |
-| FFmpeg, FFprobe limited | IV | on Windows: starts nothing, readers write nothing |
-| libmpv isolated | NO | it draws into the app's window, inside its process |
-| FFmpeg kept from your files or the network by Windows | NO | would need AppContainer; only its own switches forbid addresses |
+| FFmpeg, FFprobe in an AppContainer | IV | on Windows 11: no network, no files by path, no other programs, no way around it. NVENC works inside, at the same speed. Intel and AMD cards not tried |
+| Subtitle worker in an AppContainer | IV | on Windows 11: CUDA works inside, at the same speed. It may start programs inside its box and has no limit on memory, since that depends on the model. Downloading a model runs outside, and reads no film |
+| libmpv isolated | NO | looked into, not built: it draws into the app's window. [Decision 49](docs/DECISIONS.md) |
 | Interface isolated | IV | WebView2's sandbox, strict content policy, frozen prototypes |
 | Tickets: signed, short, revoked at once | IV | |
 | Ranges, request sizes, connections and streams limited | IV | |
@@ -129,7 +153,7 @@ Severity follows the harm to a group of friends: *high* gives files or a way in,
 | Many addresses at once on an internet-open host | P | limits per address and in total; it can be kept busy |
 | Security page, Emergency Stop | IV | |
 | Dependencies locked, scanned, listed in each release | IV | |
-| Bundled FFmpeg and libmpv pinned | P | the newest build, checked against its maker's own checksum; old builds are deleted upstream. Versions are recorded, sources attached |
+| Bundled FFmpeg and libmpv pinned | IV | one exact build of each, held to a checksum in the source. When upstream deletes it, building stops until a new one is written down |
 | Actions pinned, least rights, no secrets for forks | IV | |
 | Checksums | IV | |
 | Attestation | IN | runs only on a real release |
@@ -187,23 +211,24 @@ Accepted ones are written in the files the scanners read, each with its reason. 
 
 ## Limitations
 - **libmpv decodes films inside the app.** A flaw in a decoder gives an attacker your rights, not an administrator's.
-- FFmpeg's limits don't stop a taken-over FFmpeg from reading your files or using the network. Readers can't change files.
-- The subtitle engine is started by the app with your rights and brings many Python libraries.
+- The closed box exists on Windows only. A flaw in Windows' own box, or in a graphics driver it talks to, would still get out.
+- Two films being read at the same moment share a box, so a taken-over reader might reach the other one's.
 - A host reads everything in the rooms they host. Not end-to-end encrypted.
 - A finished download can't be taken back, and a changed app can keep what it streams.
-- A stolen session works until it is ended or unused for 30 days, except for host controls and account changes.
+- A stolen session works until it is noticed, ended or over, at most 30 days, except for host controls and account changes.
+- **A host with only a password** is as safe as that password. Two-step sign-in is recommended, not required.
 - A member can name addresses for their PC that others' apps then try once, with a TLS greeting only.
 - Ollama's model tags can change upstream.
-- Friends on older versions work, but their apps lack these protections. Old hosts' tickets without names are still accepted.
+- Everyone in a group has to update together: 0.6 and older versions don't connect.
 - `tailscale serve` or a port forward you set up yourself makes requests look as if they came from this PC. They still need a sign-in, and host controls stay closed.
 - The history keeps 5,000 entries, so a long flood can push old ones out.
 - If the key in Credential Manager is lost, two-step codes stop working on that host; recovery codes still do.
 - **The branch was public for some hours on 25 December 2026.** Anyone who read it then can know what 0.5.0-beta gets wrong before a fixed version is out.
 - While the repository is private, CodeQL and GitHub's build records aren't free, so CodeQL pauses. All other checks go on. CodeQL last passed in all four languages on `f2ab31d`; after it only tests, workflows and documents changed.
-- Not tried: real Tailscale, two real homes, a real authenticator app, graphics cards, HDR, translations read by native speakers.
+- Not tried: two real homes over Tailscale, a real authenticator app, Intel and AMD cards, Windows 10, HDR, translations read by native speakers.
 
 ## Settings that are up to you
-1. **Host and friends: update.** After the update other PCs can't reach yours until you choose who may, unless you use Tailscale.
+1. **Host and friends: update, all of you.** After the update other PCs can't reach yours until you choose who may, unless you use Tailscale.
 2. *Settings*, *Security*: turn on **two-step sign-in**, and keep the recovery codes away from this PC.
 3. Leave Windows Firewall on for all networks. When it asks, allow Afterlight on **private networks only**.
 4. After uninstalling: *Windows Security*, *Firewall & network protection*, *Allow an app through firewall*, and remove Afterlight Cinema.
@@ -226,7 +251,7 @@ Accepted ones are written in the files the scanners read, each with its reason. 
 
 ## Worst cases
 What could still happen, most serious first.
-1. **A film made to attack the decoder**, from a friend or their taken-over PC, using a flaw nobody has fixed. It could read, change or send your personal files with your rights. Windows would still ask before it became an administrator.
+1. **A film made to attack the decoder**, from a friend or their taken-over PC, using a flaw in libmpv that nobody has fixed. FFmpeg, which sees the film first, would keep it in its box; the player wouldn't. It could read, change or send your personal files with your rights. Windows would still ask before it became an administrator.
 2. **A tampered library or build** reaches FFmpeg, libmpv or a package before its maker notices. Everyone who installs that version is affected. Checksums from the same place wouldn't show it.
 3. **A friend's PC is taken over.** The attacker sees and downloads what that friend may, reads the chat, and pretends to be them, until you remove them. They don't reach other rooms, unshared files or host controls.
 4. **The host's PC is taken over.** Everything in its rooms can be read, and everyone who streams gets what it sends. Guests' files stay out of reach, apart from the first case.
