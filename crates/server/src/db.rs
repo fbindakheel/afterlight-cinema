@@ -128,10 +128,27 @@ pub fn open(path: Option<&Path>) -> Result<Connection> {
     Ok(c)
 }
 
+/// Before an update changes the data, a copy stays beside it, so the version before can be put back with its own data.
+/// Without room for one, the update still goes ahead: every step is undone if it fails.
+fn keep_a_copy(c: &Connection, have: usize) {
+    let Some(p) = c.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from) else { return };
+    let to = p.with_extension(format!("before-update-{have}.db"));
+    let part = to.with_extension("part");
+    let _ = std::fs::remove_file(&part);
+    let done = c.execute("VACUUM INTO ?", [part.to_string_lossy()]).is_ok() && std::fs::rename(&part, &to).is_ok();
+    if !done {
+        let _ = std::fs::remove_file(&part);
+        tracing::warn!("no copy of the data was made before updating it");
+    }
+}
+
 pub fn migrate(c: &mut Connection, steps: &[&str]) -> Result<()> {
     let have: usize = c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
     if have > steps.len() {
         bail!("This data was created by a newer version of Afterlight Cinema.");
+    }
+    if have > 0 && have < steps.len() {
+        keep_a_copy(c, have);
     }
     for (i, sql) in steps.iter().enumerate().skip(have) {
         let tx = c.transaction()?;
@@ -174,6 +191,26 @@ mod tests {
             let have: i64 = c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0)).unwrap();
             assert_eq!(have, n, "{t}");
         }
+    }
+    #[test]
+    fn the_version_before_can_have_its_data_back() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, kept) = (d.path().join("server.db"), d.path().join("server.before-update-1.db"));
+        let old = |p: &Path| {
+            let mut c = Connection::open(p).unwrap();
+            migrate(&mut c, &MIGRATIONS[..1]).map(|_| c)
+        };
+        let c = old(&p).unwrap();
+        assert!(!kept.exists(), "new data needs no copy");
+        c.execute("INSERT INTO users VALUES('u','n','N',NULL,'','x',1)", []).unwrap();
+        drop(c);
+        drop(open(Some(&p)).unwrap());
+        assert!(old(&p).is_err(), "the old version refuses the new data");
+        let n: i64 = old(&kept).unwrap().query_row("SELECT count(*) FROM users", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        std::fs::remove_file(&kept).unwrap();
+        drop(open(Some(&p)).unwrap());
+        assert!(!kept.exists(), "nothing changed, so nothing is copied");
     }
     #[test]
     fn failed_migration_rolls_back() {

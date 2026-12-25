@@ -1,6 +1,6 @@
 """Measures the engine process (everything except WebView2) in an optimized build."""
 import json, os, subprocess, sys, time, urllib.request, shutil, statistics as st
-b = "target/release/afterlight-devbridge"; shutil.rmtree("/tmp/bench", ignore_errors=True)
+b = os.environ.get("BRIDGE", "target/release/afterlight-devbridge"); shutil.rmtree("/tmp/bench", ignore_errors=True)
 def rpc(p, m, **a):
     r = urllib.request.Request(f"http://127.0.0.1:{p}/rpc/{m}", json.dumps(a).encode(), {"content-type": "application/json"}); return json.load(urllib.request.urlopen(r, timeout=120))
 def api(p, m, **a): return rpc(p, "api", method=m, params=a)

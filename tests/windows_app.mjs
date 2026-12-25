@@ -70,6 +70,9 @@ try {
   await page.getByRole("button", { name: "Create room" }).first().click(); await page.getByLabel("Room name").fill("Thursday Screening"); await page.getByRole("dialog").getByRole("button", { name: "Create room" }).click();
   await page.getByText("Drop a movie or a whole season here").waitFor(); step("hosts and creates a room");
   await wait(15000); const a = tree(); await wait(20000); const b = tree(); report.idle = { processes: b.count, private_mb: b.privateMB, working_mb: b.workingMB, own_process_mb: b.own, cpu_percent_of_one_core: +(((b.cpu - a.cpu) / 20) * 100).toFixed(2) }; step(`idle ${JSON.stringify(report.idle)}`);
+  // The handle is asked for once: a minimized window is no longer the process's main one.
+  const h = ps(`(Get-Process -Id ${app.pid}).MainWindowHandle`), show = (how) => ps(`Add-Type -Name W -Namespace A -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);'; [A.W]::ShowWindow([IntPtr]${h}, ${how}) | Out-Null`);
+  show(6); await wait(15000); const lo = tree(); report.minimized = { private_mb: lo.privateMB, working_mb: lo.workingMB }; show(9); await wait(3000); await page.getByText("Drop a movie or a whole season here").waitFor(); step(`minimized ${JSON.stringify(report.minimized)}, and back`);
   const room = (await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("rpc", { method: "api", params: { method: "room.list", params: {} } })))[0].id;
   await page.evaluate(([room, f]) => window.__TAURI_INTERNALS__.invoke("rpc", { method: "share.add", params: { room, paths: [f] } }), [room, join(root, "tests/fixtures/The.Salt.Road.2021.mkv")]);
   await page.getByText("AR + EN").waitFor(); step("shares a film and finds both subtitle tracks"); look("room");

@@ -1022,6 +1022,7 @@ mod tests {
             return;
         }
         let a: App = Arc::new(Inner {
+            door: tokio::sync::Semaphore::new(3),
             addrs: Default::default(),
             db: Mutex::new(db::open(None).unwrap()),
             live: Default::default(),
@@ -1060,6 +1061,7 @@ mod tests {
     async fn ratings_from_search_to_statistics() {
         sources().await;
         let a: App = Arc::new(Inner {
+            door: tokio::sync::Semaphore::new(3),
             addrs: Default::default(),
             db: Mutex::new(db::open(None).unwrap()),
             live: Default::default(),

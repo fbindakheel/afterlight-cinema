@@ -150,6 +150,8 @@ fn main() {
             engine.clicked(std::env::args().skip(1));
             engine.updates_begin(kind, Box::new(run_installer));
             app.manage(engine.clone());
+            #[cfg(windows)]
+            app.manage(Small::default());
             let (handle, shown) = (app.handle().clone(), window.clone());
             tauri::async_runtime::spawn(async move {
                 let mut rx = engine.subscribe();
@@ -189,6 +191,16 @@ fn main() {
             {
                 let _ = p.destroy();
             }
+            // Out of sight, the browser gives back what it only keeps to be quick. Voice and events go on.
+            #[cfg(windows)]
+            if let (WindowEvent::Resized(_), Some(last)) = (e, w.try_state::<Small>()) {
+                let small = w.is_minimized().unwrap_or(false);
+                if last.0.swap(small, std::sync::atomic::Ordering::Relaxed) != small
+                    && let Some(v) = w.app_handle().get_webview_window("main")
+                {
+                    let _ = v.with_webview(move |v| spare_memory(&v.controller(), small));
+                }
+            }
             // Saves transfer maps and tells the host we left, instead of just vanishing.
             if let (WindowEvent::Destroyed, Some(e)) = (e, w.try_state::<Eng>()) {
                 let e = e.inner().clone();
@@ -202,6 +214,19 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("Afterlight Cinema couldn't start");
+}
+/// Whether the window is minimized, as far as the browser was told.
+#[cfg(windows)]
+#[derive(Default)]
+struct Small(std::sync::atomic::AtomicBool);
+#[cfg(windows)]
+fn spare_memory(c: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller, on: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows_core::Interface;
+    let level = if on { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+    // Browsers from before 2023 don't know this, and simply carry on.
+    let _ =
+        unsafe { c.CoreWebView2().and_then(|v| v.cast::<ICoreWebView2_19>()).and_then(|v| v.SetMemoryUsageTargetLevel(level)) };
 }
 /// The setup program leaves its uninstaller beside the app, the MSI marks the app itself, and the zip does neither.
 fn installed_as() -> Kind {

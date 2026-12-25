@@ -4,6 +4,8 @@
      One package, two ways: by default for this person only, without administrator rights;
      with ALLUSERS=1, from an administrator's prompt, for everyone on the PC.
      It replaces a copy made by the setup program, and never touches rooms, settings or films. -->
+<!-- Tauri marks the files it adds with this. -->
+<?define Win64 = "yes" ?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="{{product_name}}" UpgradeCode="{{upgrade_code}}" Language="!(loc.TauriLanguage)" Manufacturer="Afterlight Cinema" Version="{{version}}">
     <!-- No InstallScope: that would settle for one of the two. "limited" means Windows doesn't ask for an administrator. -->

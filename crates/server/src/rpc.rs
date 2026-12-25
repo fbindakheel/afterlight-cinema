@@ -64,13 +64,18 @@ pub fn register(app: &App, v: Value) -> R<Value> {
         return Err(ApiError::bad("Use a password of at least 8 characters."));
     }
     let name = need(&a.display_name, 40, "Display name")?;
+    let invited = |c: &Connection| -> R<()> {
+        let empty: bool = c.query_row("SELECT count(*)=0 FROM users", [], |r| r.get(0))?;
+        if if empty { a.code == app.setup_code } else { valid_invite(c, &a.code)?.is_some() } {
+            return Ok(());
+        }
+        Err(ApiError(StatusCode::FORBIDDEN, "That invitation is invalid or has expired. Ask for a new one.".into()))
+    };
+    // Asked first, so a stranger can't make this PC do the slow work of protecting a password.
+    invited(&app.db.lock())?;
     let pass = auth::hash_password(&a.password);
     let c = app.db.lock();
-    let empty: bool = c.query_row("SELECT count(*)=0 FROM users", [], |r| r.get(0))?;
-    let ok = if empty { a.code == app.setup_code } else { valid_invite(&c, &a.code)?.is_some() };
-    if !ok {
-        return Err(ApiError(StatusCode::FORBIDDEN, "That invitation is invalid or has expired. Ask for a new one.".into()));
-    }
+    invited(&c)?;
     let id = auth::random_id();
     let n = c.execute(
         "INSERT OR IGNORE INTO users(id,username,display_name,pass,created) VALUES(?,?,?,?,?)",
@@ -1071,6 +1076,17 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 manifest: String,
             }
             let a: A = de(v)?;
+            // A whole series at once is fine; filling the host's disk isn't.
+            if !app.limiter.lock().allow(&format!("media:{me}"), 600.0, 1.0) {
+                return Err(ApiError(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "That's a lot of files at once. Try again in a minute.".into(),
+                ));
+            }
+            let about = serde_json::to_string(&a.info).unwrap();
+            if about.len() > 100_000 {
+                return Err(ApiError::bad("That file describes itself at too great a length."));
+            }
             let man = B64S.decode(&a.manifest).map_err(|_| ApiError::bad("Damaged manifest."))?;
             if a.hash.len() != 64
                 || !a.hash.bytes().all(|b| b.is_ascii_hexdigit())
@@ -1096,7 +1112,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 let c = app.db.lock();
                 allow(&c, &a.room, me, |p| p.upload, "share files")?;
                 c.execute("INSERT INTO media(id,room,hash,size,name,kind,title,season,episode,year,info,uploader,created,thumb,manifest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(room,hash) DO NOTHING",
-                    params![auth::random_id(), a.room, a.hash, a.size as i64, name, kind, need(&a.title, 200, "Title")?, a.season, a.episode, a.year, serde_json::to_string(&a.info).unwrap(), me, now_ms(), thumb, man])?;
+                    params![auth::random_id(), a.room, a.hash, a.size as i64, name, kind, need(&a.title, 200, "Title")?, a.season, a.episode, a.year, about, me, now_ms(), thumb, man])?;
                 c.execute("INSERT OR IGNORE INTO sources VALUES(?,?)", [&a.hash, me])?;
                 activity(&c, &a.room, me, &format!("shared {name}"))?;
                 c.query_row("SELECT id FROM media WHERE room=? AND hash=?", [&a.room, &a.hash], |r| r.get::<_, String>(0))?
@@ -1938,6 +1954,16 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             if t.is_empty() && img.is_none() && a.attachment.is_none() {
                 return Err(ApiError::bad("Write something first."));
             }
+            let short = |x: &Option<String>| x.as_ref().is_none_or(|x| x.len() <= 64);
+            if !short(&a.reply_to) || !short(&a.media) || !short(&a.attachment) {
+                return Err(ApiError::bad("Invalid request."));
+            }
+            if img.is_some() && !app.limiter.lock().allow(&format!("pictures:{me}"), 20.0, 0.2) {
+                return Err(ApiError(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "That's a lot of pictures at once. Try again in a minute.".into(),
+                ));
+            }
             let id = auth::random_id();
             let m = {
                 let c = app.db.lock();
@@ -2277,6 +2303,7 @@ mod tests {
     use std::sync::Arc;
     fn app() -> App {
         Arc::new(Inner {
+            door: tokio::sync::Semaphore::new(3),
             addrs: Default::default(),
             db: parking_lot::Mutex::new(db::open(None).unwrap()),
             live: Default::default(),
@@ -2915,6 +2942,23 @@ mod tests {
         assert!(r.holding.is_empty() && r.at > now_ms() && (r.position - h.position).abs() < 1e-9);
         call(&a, &own, "media.remove", json!({"id": y})).unwrap();
         assert_eq!(playback(&a.db.lock(), &room).unwrap().media, None, "removing the playing file stops it");
+    }
+    #[test]
+    fn nobody_fills_the_disk() {
+        let (a, own, m, room) = setup();
+        let send = |text: &str, more: Value| {
+            let mut v = json!({"room": room, "text": text});
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            call(&a, &m, "chat.send", v)
+        };
+        assert_eq!(send("hi", json!({"media": "x".repeat(5000)})).unwrap_err().0, StatusCode::BAD_REQUEST);
+        let pic = json!({"image": "data:image/png;base64,AAAA"});
+        let sent = (0..40).filter(|_| send("", pic.clone()).is_ok()).count();
+        assert!((20..=21).contains(&sent), "{sent} pictures at once");
+        assert!(send("words still go through", json!({})).is_ok());
+        let long = json!({"room": room, "hash": "a".repeat(64), "size": 10, "name": "a.mkv", "kind": "video", "title": "A", "manifest": B64S.encode([0u8; 32]),
+            "info": {"duration": 9.0, "vcodec": "x".repeat(200_000)}});
+        assert_eq!(call(&a, &own, "media.add", long).unwrap_err().0, StatusCode::BAD_REQUEST);
     }
     #[test]
     fn hostile_input() {

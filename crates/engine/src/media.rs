@@ -20,6 +20,21 @@ pub fn command(p: &Path) -> tokio::process::Command {
     c
 }
 
+/// A list that only points to other files can call itself a film. FFmpeg would open those files, so a shared "film"
+/// could show, transcribe or pass on something else that lies in the same folder.
+pub fn own_content(p: &Path) -> Result<()> {
+    use std::io::Read;
+    let mut b = Vec::with_capacity(4096);
+    std::fs::File::open(p)?.take(4096).read_to_end(&mut b)?;
+    let t = String::from_utf8_lossy(&b).to_lowercase();
+    let t = t.trim_start_matches(['\u{feff}', ' ', '\r', '\n', '\t']);
+    let list = ["ffconcat", "#extm3u", "# mpv edl", "[playlist]", "v=0"].iter().any(|x| t.starts_with(x));
+    if list || (t.starts_with('<') && ["<mpd", "<smil", "<asx", "<compositionplaylist"].iter().any(|x| t.contains(x))) {
+        bail!("This isn't a film. It only points to other files.");
+    }
+    Ok(())
+}
+
 /// Hashes the whole file and each chunk in one pass. Returns (file hash, concatenated chunk hashes).
 pub fn hash_file(p: &Path, cancel: &AtomicBool, mut progress: impl FnMut(f64)) -> Result<(String, Vec<u8>)> {
     let mut f =
@@ -71,6 +86,7 @@ pub fn normalize_lang(s: &str) -> String {
 }
 
 pub async fn probe(ffprobe: &Path, p: &Path) -> Result<MediaInfo> {
+    own_content(p)?;
     let o = command(ffprobe)
         .args(["-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters"])
         .arg(p)
@@ -154,6 +170,7 @@ pub fn kind(p: &Path, i: &Option<MediaInfo>) -> &'static str {
 
 /// Picks a representative, non-black frame about a fifth of the way in.
 pub async fn thumbnail(ffmpeg: &Path, p: &Path, dur: f64, image: bool, width: u32) -> Option<Vec<u8>> {
+    own_content(p).ok()?;
     let scale = format!("scale='min({width},iw)':-2");
     let mut c = command(ffmpeg);
     c.args(["-v", "error"]);
@@ -261,6 +278,25 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_list_is_not_a_film() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("film.mkv");
+        for list in [
+            "ffconcat version 1.0\nfile secret.mp4\n",
+            "\u{feff}\n#EXTM3U\nhttp://x/",
+            "# mpv EDL v0\nsecret.mp4",
+            "<?xml version=\"1.0\"?><MPD>",
+            "v=0\no=-",
+        ] {
+            std::fs::write(&p, list).unwrap();
+            assert!(own_content(&p).is_err(), "{list}");
+        }
+        for film in [&b"\x1a\x45\xdf\xa3matroska"[..], b"\0\0\0\x20ftypisom", b"RIFF1234AVI LIST", b"<html>notes</html>"] {
+            std::fs::write(&p, film).unwrap();
+            assert!(own_content(&p).is_ok());
+        }
+    }
     #[test]
     fn names() {
         let t = |s: &str| {

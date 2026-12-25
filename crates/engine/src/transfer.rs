@@ -1818,11 +1818,10 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
         .route("/q/{hash}/{*part}", get(part))
         .with_state(S(eng, Arc::new(Semaphore::new(64))));
     let h = axum_server::Handle::new();
-    tokio::spawn(
-        axum_server::from_tcp_rustls(l, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(cfg)))
-            .handle(h.clone())
-            .serve(app.into_make_service_with_connect_info::<SocketAddr>()),
-    );
+    let mut srv =
+        axum_server::from_tcp_rustls(l, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(cfg))).handle(h.clone());
+    afterlight_server::hang_up_on_silence(srv.http_builder());
+    tokio::spawn(srv.serve(app.into_make_service_with_connect_info::<SocketAddr>()));
     Ok((port, fp, h))
 }
 fn respond(partial: bool, a: u64, b: u64, size: u64, body: Body) -> Response {

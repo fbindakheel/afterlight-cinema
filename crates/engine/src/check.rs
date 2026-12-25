@@ -148,6 +148,7 @@ impl Print {
 }
 
 pub(crate) async fn hear(tool: &Path, p: &Path, track: usize, from: f64, long: f64) -> Result<Vec<u32>> {
+    crate::media::own_content(p)?;
     let o = tokio::time::timeout(
         Duration::from_secs(120),
         command(tool)

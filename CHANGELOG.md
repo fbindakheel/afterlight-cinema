@@ -38,6 +38,12 @@
 - For people who manage PCs or prefer one. For you only and without an administrator, or for everyone with `ALLUSERS=1`; silent with `/qn`. It takes the place of a copy from the normal installer and the other way round, so there are never two. Rooms and settings always stay.
 - The normal installer speaks the app's eleven languages. The MSI speaks English.
 
+**Safer and lighter**
+- Someone without an account can no longer keep a host's PC busy with large requests or endless sign-in tries.
+- A file that calls itself a film but only points to other files on the PC is never opened by FFmpeg.
+- Afterlight gives memory back to Windows while it is minimized.
+- Before an update changes your data, a copy stays beside it, so you can go back to the version before.
+
 **Your language**
 - The whole app now speaks العربية, Español, Français, Deutsch, Türkçe, 日本語, 한국어, 简体中文, Português and Русский as well as English. It starts in the language Windows uses; *Settings*, *Appearance* and the first screen change it.
 - In Arabic everything runs from right to left. The film's own controls don't, because time doesn't.

@@ -597,6 +597,7 @@ impl Engine {
             .file(&j.media.hash)
             .ok_or_else(|| anyhow!("Download this file first; subtitles are made from the local copy."))?
             .path;
+        crate::media::own_content(&path)?;
         let work = self.dirs.cache.join("subs").join(&j.media.hash);
         std::fs::create_dir_all(&work)?;
         let mut have: std::collections::HashMap<String, Vec<Cue>> = Default::default();
