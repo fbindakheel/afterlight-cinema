@@ -16,29 +16,29 @@
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
 - The ten translations were written with AI and checked by machine for gaps, lost placeholders and layout. No native speaker has read them all yet. Corrections are welcome: each is one line in `apps/desktop/src/locales`.
 
-- **Security.** No outside person has audited the app. Two-step sign-in was checked against the published examples, not with a phone. Which networks are open was tested with separate networks on Linux and on GitHub's Windows PCs, not in real homes and cafés.
+- **Security.** No outside person has audited the app. Two-step sign-in was checked against the published examples, not with a phone. Which networks are open was tested with separate networks on Linux and on Windows PCs, not in real homes and cafés. The closed box for FFmpeg and subtitles was tested on Windows 11 with an NVIDIA card, not on Windows 10, nor with Intel or AMD cards.
 
 ## Planned, not there yet
-- The player's decoder, libmpv, runs inside the app and not in a limited process of its own.
+- The player's decoder, libmpv, runs inside the app and not in a closed box like FFmpeg. Why: [decision 49](docs/DECISIONS.md).
 - Push-to-talk works only while Afterlight is the active window.
 
 ## Limits to know about
 - From 0.6 on, other PCs reach yours only after you open a network in *Settings*, *Security*. Tailscale opens by itself.
+- 0.6 and older versions don't connect to each other. Everyone in a group updates together.
 - Windows Firewall's entry for Afterlight stays after uninstalling, because removing it needs an administrator. *Allow an app through firewall* removes it.
 - Someone who loses their phone and their recovery codes can't sign in on that host again. They need a new account.
 - There is no way to reset a forgotten password.
-- The MSI can't tell a beta from the version it leads to, because Windows Installer knows only plain numbers. *Settings*, *Apps* shows 0.5.0 for 0.5.0-beta. Its window is in English, and installing for everyone works only from an administrator's prompt.
+- The MSI can't tell a beta from the version it leads to, because Windows Installer knows only plain numbers. *Settings*, *Apps* shows 0.6.0 for 0.6.0-beta. Its window is in English, and installing for everyone works only from an administrator's prompt.
 - When the MSI is installed for everyone, copies that other people on the PC installed for themselves stay until they remove them.
 - Films watched away from the host reach it later as one stretch, dated by when they were last played.
 - Who watched with whom is known from version 0.5 on. Older records show who saw a film in a room, but add nothing to *Who you watched with most*.
-- Dolby Vision films are offered only at original quality, and smaller versions carry the first four soundtracks in stereo. Both the sharer and the friend need 0.5.
+- Dolby Vision films are offered only at original quality, and smaller versions carry the first four soundtracks in stereo.
 - A new quality shows once what is already buffered has played, up to about half a minute.
 - Subtitles that are being made follow the player of the person making them. A friend who watches alone somewhere else in the film doesn't change the order. How soon the first lines come depends on the models and the graphics card; it was measured with stand-ins for both, not with Gemma on a real card. Jobs that were paused by hand go on by themselves after a restart.
 - Whether both models fit in memory is judged from the size of the NVIDIA card, or of the RAM without one. On other cards, and when unsure, they take turns.
 - Openings are found only between episodes of one season that one person shared, with season and episode numbers. An opening shorter than about 15 seconds, one that is mostly speech, or one that changes every week won't be found. It was tested with made-up music in several formats, not with commercial series; correct it in *Edit details* when it is wrong.
 - A finished download can't be recalled by the host.
 - Your own copy needs a soundtrack in common with the host's, unless it is the identical file. The person who shared the film has to be online for the first comparison.
-- Everyone should update. In rooms that ask before downloads, friends on 0.3 are told to update before they can stream or download.
 - Rooms are available only while the host's PC and Afterlight are on. There is one host per set of rooms; the *playback host* role migrates, the server doesn't.
 - Voice is a mesh: each person sends to every other. Comfortable to about 8 talkers; beyond that a media server would be needed.
 - Dual-language mode shows styled ASS tracks as plain text; single-language mode keeps their full styling.

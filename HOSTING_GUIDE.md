@@ -1,14 +1,16 @@
 # Hosting guide
 Your PC keeps the rooms. Friends can connect while Afterlight is open on it. Nothing here costs money.
 
-**Your PC is closed until you choose who may reach it**, in *Settings*, *Security*, or when you set up hosting. New people then wait at the door until you, or a moderator, let them in.
+**Your PC is closed until you choose who may reach it**, in *Settings*, *Security*, or when you set up hosting. **Tailscale is the recommended way** and opens by itself. New people then wait at the door until you, or a moderator, let them in.
+
+**Recommended: two-step sign-in**, in *Settings*, *Security*, with any free authenticator app. Someone who learns your password then still can't sign in. Keep the recovery codes away from this PC.
 
 You don't choose a connection. Your invitation holds every way to reach your PC, and each friend's Afterlight tries them all at once, checks that it really is your PC, and uses the best one.
 
 ## Friends in your home
 In *Settings*, *Security*, turn on your home network. When Windows Firewall asks, allow Afterlight on *private networks*.
 
-## Friends in other homes: Tailscale
+## Friends in other homes: Tailscale (recommended)
 Tailscale is a free private network. It needs no router changes, and nothing on your PC becomes open to the internet. You share **only this one PC**, not your home network. The same steps are in the app: *Settings*, *Hosting*, *Show me how*.
 
 **You, once**
@@ -51,6 +53,8 @@ Not recommended, and only for people who know their router.
 Anyone in the world can then try to sign in. An invitation and your yes are still needed to get in. If your router's outside address starts with 100.64 to 100.127, your provider shares it between customers: use Tailscale.
 
 ## Is it working? A five-minute test with a friend
+For a thorough one, with sign-in, subtitles and the emergency stop: [two-PC test](docs/TWO_PC_TEST.md).
+
 1. You: *Settings*, *Hosting* shows **Hosting is on** and **Tailscale connected**.
 2. Your friend joins with the new invitation, then opens *Settings*, *Hosting* and presses **Test**. They see the way used, the distance in ms and the speed.
 3. Play any film. Your friend chooses *Stream now*. Pause, jump ahead, and watch both screens for a minute.
@@ -61,6 +65,7 @@ If something is off, [open an issue](https://github.com/fbindakheel/afterlight-c
 
 | They see | It means |
 |---|---|
+| This host uses an older version, or your version is too old | Everyone needs 0.6 or newer |
 | Tailscale isn't installed, or isn't connected | The next step is in the message |
 | Tailscale is on, but the host's PC didn't answer | Your Afterlight is closed, Tailscale is off in *Settings*, *Security*, you haven't shared your PC in Tailscale, or Windows Firewall blocks it |
 | *Tailscale, relayed* and a low speed | Works, but download before watching |
@@ -68,7 +73,7 @@ If something is off, [open an issue](https://github.com/fbindakheel/afterlight-c
 **Windows Firewall:** open *Firewall & network protection*, *Allow an app through firewall*, and check that Afterlight Cinema is allowed on private networks.
 
 ## Always-on server (optional)
-Run `afterlight-server` with `AFTERLIGHT_DATA` set, and `AFTERLIGHT_ADDRS` to a comma-separated list of addresses friends can use. It prints a setup code for the first account. The app has no screen for claiming such a server yet.
+Run `afterlight-server` with `AFTERLIGHT_DATA` set, and `AFTERLIGHT_ADDRS` to a comma-separated list of addresses friends can use. It listens on `127.0.0.1:47800` unless you name another address. It prints a setup code for the first account. The app has no screen for claiming such a server yet.
 
 ## Back up
 `%LOCALAPPDATA%\app.afterlight.cinema\data\server` while Afterlight is closed.

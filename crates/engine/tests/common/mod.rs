@@ -18,10 +18,19 @@ pub async fn person(root: &Path, name: &str) -> Arc<Engine> {
     let d = root.join(name);
     std::fs::create_dir_all(d.join("data")).unwrap();
     // Every engine shares this machine, so each needs its own ports.
-    let port = |s| std::net::TcpListener::bind(("127.0.0.1", s)).unwrap().local_addr().unwrap().port();
+    // Below those the system hands out by itself, which something else could take a moment later.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let port = || {
+        loop {
+            let p = 15_000 + ((std::process::id() * 20 + NEXT.fetch_add(1, SeqCst)) % 15_000) as u16;
+            if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+                return p;
+            }
+        }
+    };
     if !d.join("data/local.db").exists() {
         let s = afterlight_engine::store::Store::open(&d.join("data")).unwrap();
-        s.save_settings(&afterlight_engine::store::Settings { host_port: port(0), peer_port: port(0), ..Default::default() })
+        s.save_settings(&afterlight_engine::store::Settings { host_port: port(), peer_port: port(), ..Default::default() })
             .unwrap();
     }
     Engine::start(

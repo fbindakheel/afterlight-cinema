@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.6.0-beta, not released yet
-A release about security. What was wrong, how it was tested and what is left is in [SECURITY_AUDIT.md](SECURITY_AUDIT.md). **Everyone should update, the host first.**
+A release about security. How it was tested and what is left is in [SECURITY_AUDIT.md](SECURITY_AUDIT.md). **Everyone has to update, the host first: 0.6 doesn't connect to 0.5 or older, in either direction.** The app says so on both sides.
 
 **After updating, check who can reach your PC**
 - Your PC is now closed to other PCs until you say otherwise. Tailscale opens by itself. **Friends in your home need you to turn on your home network** in *Settings*, *Security*. If you were reachable from the internet through the *Reachable from the internet* switch, you still are; if only through a public address, turn it on again.
@@ -11,7 +11,9 @@ A release about security. What was wrong, how it was tested and what is left is 
 **New: Settings, Security**
 - Who can reach this PC, what is open, who is signed in and where, what was refused, and what happened lately.
 - **Emergency stop** ends hosting, closes everything and voids every sign-in and invitation. Rooms, films and accounts stay.
-- **Two-step sign-in** with any free authenticator app, for everyone who wants it, with recovery codes. Recommended.
+- **Two-step sign-in** with any free authenticator app, with recovery codes. Recommended for everyone, above all for whoever hosts. It is offered while you set up hosting.
+- Closing a network ends the connections that came through it, at once.
+- A sign-in lasts 30 days at most, 14 unused, and one day for the host's account away from the host's PC. The app exchanges it twice a day by itself, so a stolen copy gives itself away and ends.
 - The host can block people, sign them out and delete all invitations, only from the host's own PC.
 
 **Rooms**
@@ -21,8 +23,11 @@ A release about security. What was wrong, how it was tested and what is left is 
 
 **Underneath**
 - Guessing passwords gets slower and slower, without locking you out where you are signed in.
+- On Windows, FFmpeg and the subtitle engine run in a closed box: no network, none of your files except the one they work on, no other programs. They are as fast as before, also on the graphics card.
 - FFmpeg opens only film formats, no addresses, and has limits on memory and time. Films from friends carry Windows' mark for files from elsewhere.
 - A hostile host can no longer choose where a guest's app writes files.
+- FFmpeg and libmpv in each release are exact versions too, held to checksums in the source.
+- Messages count towards the space each person has on the host's PC.
 - The subtitle engine and its models are exact versions, checked. If it is installed already, it keeps working.
 
 ## 0.5.0-beta, 25 December 2026

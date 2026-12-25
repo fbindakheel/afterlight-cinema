@@ -168,6 +168,10 @@ pub(crate) fn save(app: &App, me: &str, title: &str, v: &Value) -> R<Mine> {
         } else if seen || again == Some(true) {
             c.execute("UPDATE library SET watched=1,wanted=0 WHERE user=? AND title=?", [me, title])?;
             if !was || again == Some(true) {
+                let n: i64 = c.query_row("SELECT count(*) FROM watches WHERE user=? AND title=?", [me, title], |r| r.get(0))?;
+                if n >= 1000 {
+                    return Err(ApiError::bad("That's more often than anyone can watch it."));
+                }
                 c.execute("INSERT INTO watches VALUES(?,?,?,?,?)", params![auth::random_id(), me, title, day, now])?;
             }
         }

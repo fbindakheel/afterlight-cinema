@@ -1,6 +1,7 @@
 //! Starting other programs. Films come from other people, and what reads them is large and complicated, so each of
 //! these programs gets only what its task needs: the film as an open file instead of a path, only film formats, no
-//! children, a limit on memory, and an end when Afterlight ends or it takes too long. On Windows it also runs in a box
+//! children, a limit on memory, and an end when Afterlight ends or it takes too long. The subtitle worker is the
+//! exception: how much memory it needs depends on the models, and it may start programs of its own. On Windows it also runs in a box
 //! without network and without this person's files: see `container.rs`.
 use std::{
     ffi::{OsStr, OsString},
@@ -46,13 +47,25 @@ pub struct Film {
     from: File,
 }
 pub fn film(tool: &Path, file: &Path) -> io::Result<Film> {
-    let mut f = Film { tool: tool.into(), args: vec![], from: File::open(file)? };
+    let mut f = Film { tool: whole(tool), args: vec![], from: File::open(file)? };
     f.args(["-protocol_whitelist", "fd", "-format_whitelist", FORMATS]);
     Ok(f)
 }
+/// While developing, FFmpeg may be the one on PATH; the box needs its full path. The installed app only uses its own:
+/// the box may read the folder the program is in, and that must never be a folder Afterlight doesn't know.
+fn whole(tool: &Path) -> std::path::PathBuf {
+    if cfg!(all(windows, debug_assertions)) && tool.components().count() == 1 {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let name = tool.with_extension("exe");
+        if let Some(p) = std::env::split_paths(&path).map(|d| d.join(&name)).find(|p| p.is_absolute() && p.is_file()) {
+            return p;
+        }
+    }
+    tool.into()
+}
 /// FFmpeg without any file, to see what it can do on this PC under the same conditions.
 pub fn no_film(tool: &Path) -> io::Result<Film> {
-    Ok(Film { tool: tool.into(), args: vec![], from: File::open(if cfg!(windows) { "NUL" } else { "/dev/null" })? })
+    Ok(Film { tool: whole(tool), args: vec![], from: File::open(if cfg!(windows) { "NUL" } else { "/dev/null" })? })
 }
 impl Film {
     pub fn arg(&mut self, a: impl AsRef<OsStr>) -> &mut Self {
@@ -76,7 +89,7 @@ impl Film {
         {
             use crate::container::{Input, Start, may_read, start};
             // The program itself has to be readable in there. It is in Afterlight's own folder.
-            if let Some(Err(e)) = self.tool.parent().map(may_read) {
+            if let Some(Err(e)) = self.tool.parent().map(|d| may_read(d, t)) {
                 tracing::debug!("letting the box read its program: {e}");
             }
             let mut k = start(Start {
@@ -132,7 +145,7 @@ pub fn talk(tool: &Path, args: &[OsString], env: &[(OsString, OsString)], folder
     {
         use crate::container::{Input, Start, may_read, start};
         for f in folders {
-            may_read(f)?;
+            may_read(f, Trust::Helper)?;
         }
         let mut k = start(Start { tool, args, env, input: Input::Pipe, output: None, trust: Trust::Helper })?;
         let std = |f: Option<File>| std::os::windows::io::OwnedHandle::from(f.unwrap());
@@ -216,6 +229,15 @@ pub fn spawn(c: &mut Command, t: Trust) -> io::Result<Kid> {
         let _ = t;
         Ok(Kid { child: c.spawn()? })
     }
+}
+/// Starts one of this person's own programs without limits, and without anything that is open here.
+pub fn free(c: &mut Command) -> io::Result<Child> {
+    c.stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000);
+    #[cfg(windows)]
+    let _one = STARTING.lock();
+    c.spawn()
 }
 /// Runs it to its end and hands back what it said, or fails once the time is up.
 pub async fn run(c: &mut Command, t: Trust, most: Duration) -> io::Result<Output> {

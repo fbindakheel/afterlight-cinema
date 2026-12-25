@@ -164,6 +164,13 @@ CREATE INDEX session_prev ON sessions(prev);
 CREATE UNIQUE INDEX session_id ON sessions(id);
 UPDATE sessions SET expires=min(expires,unixepoch()*1000+2592000000);
 "#,
+    r#"
+-- 0.6: every token that was ever exchanged, so a stolen one gives itself away however often it was exchanged since.
+CREATE TABLE spent(hash BLOB PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE) WITHOUT ROWID;
+CREATE INDEX spent_session ON spent(session);
+-- What each person's messages take up can be added up without reading them.
+CREATE INDEX messages_size ON messages(author, length(cast(image AS BLOB)), length(cast(text AS BLOB)));
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {

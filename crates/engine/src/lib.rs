@@ -308,14 +308,17 @@ impl Engine {
     async fn connect(self: &Arc<Self>, fp: &str) -> Result<()> {
         let h = self.store.hosts().into_iter().find(|h| h.fp == fp).ok_or_else(|| anyhow!("Unknown host."))?;
         let token = self.store.secret(&h.fp).ok_or_else(|| anyhow!("Sign in to {} again.", h.name))?;
-        let addr = if h.own {
-            format!("127.0.0.1:{}", self.store.settings().host_port)
+        let found = if h.own {
+            Ok(format!("127.0.0.1:{}", self.store.settings().host_port))
         } else {
-            net::locate(self, &tls::client(&h.fp), &h.addrs)
-                .await
-                .unwrap_or_else(|_| h.addrs.first().cloned().unwrap_or_default())
+            net::locate(self, &tls::client(&h.fp), &h.addrs).await
         };
-        self.adopt(h, token, addr).await
+        // It keeps trying by itself, also while the host runs an older version: that is only said, since nothing but an
+        // update helps, and the sign-in isn't sent there.
+        let old = found.as_ref().err().map(|e| e.to_string()).filter(|e| e == net::OLD_HOST);
+        let addr = found.unwrap_or_else(|_| h.addrs.first().cloned().unwrap_or_default());
+        self.adopt(h, token, addr).await?;
+        old.map_or(Ok(()), |e| Err(anyhow!(e)))
     }
     async fn enter(
         self: &Arc<Self>,
@@ -531,13 +534,16 @@ impl Engine {
             None => (false, 0),
         };
         let nets = self.networks().await;
+        // What is open, not what was allowed: when an address is taken, a door stays shut.
+        let really = self.open.lock().clone();
+        let up = |n: &doors::Network| running && really.contains(&n.ip);
         let addrs: Vec<Value> = nets
             .iter()
-            .map(|n| (sock(n.ip, s.host_port), running && n.open))
+            .map(|n| (sock(n.ip, s.host_port), up(n)))
             .map(|(a, used)| json!({"kind": paths::kind_of(&a), "addr": a, "used": used}))
             .collect();
-        let open = |k: &str| running && nets.iter().any(|n| n.open && n.kind == k);
-        let reach = if running && s.public_hosting {
+        let open = |k: &str| nets.iter().any(|n| up(n) && n.kind == k);
+        let reach = if s.public_hosting && nets.iter().any(&up) {
             "public"
         } else if open("tailscale") {
             "virtual"
@@ -753,9 +759,8 @@ impl Engine {
                     self.adopt(h, t.into(), addr).await?;
                     return ok();
                 }
-                // The host's own account just became safe enough to open this PC to others, or not any more.
+                // The Security page and the setup recommend it to whoever hosts, until it is on.
                 if matches!(a.method.as_str(), "two.confirm" | "two.off") {
-                    self.doors().await;
                     self.emit(json!({"t":"host"}));
                 }
                 Ok(r)

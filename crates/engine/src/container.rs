@@ -26,8 +26,15 @@ use windows_sys::Win32::{
     System::{Pipes::CreatePipe, Threading::*},
 };
 
-/// Windows knows the box by this name. The same one every time, so what it may read is set only once.
-const NAME: &str = "app.afterlight.cinema.reader";
+/// Windows knows each box by its name. The same ones every time, so what they may read is set only once. A film that
+/// takes over the program reading it must not get at what another kind of program works on.
+fn name(t: Trust) -> &'static str {
+    match t {
+        Trust::Reader => "app.afterlight.cinema.reader",
+        Trust::Maker => "app.afterlight.cinema.maker",
+        Trust::Helper => "app.afterlight.cinema.worker",
+    }
+}
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
@@ -40,10 +47,10 @@ struct Sid(PSID);
 // SAFETY: it is never changed or freed after it was made.
 unsafe impl Send for Sid {}
 unsafe impl Sync for Sid {}
-fn sid() -> io::Result<PSID> {
-    static SID: OnceLock<Result<Sid, i32>> = OnceLock::new();
-    let r = SID.get_or_init(|| unsafe {
-        let (name, about, mut s) = (wide(NAME), wide("Afterlight Cinema: reading films"), null_mut());
+fn sid(t: Trust) -> io::Result<PSID> {
+    static SIDS: [OnceLock<Result<Sid, i32>>; 3] = [const { OnceLock::new() }; 3];
+    let r = SIDS[t as usize].get_or_init(|| unsafe {
+        let (name, about, mut s) = (wide(name(t)), wide("Afterlight Cinema: reading films"), null_mut());
         // It exists from the second time on. Its name alone gives its identity then.
         let made = CreateAppContainerProfile(name.as_ptr(), about.as_ptr(), about.as_ptr(), null(), 0, &mut s);
         if made >= 0 && !s.is_null() {
@@ -68,9 +75,9 @@ fn all_boxes() -> io::Result<Vec<u8>> {
 }
 /// Lets the box read one of Afterlight's own folders, with everything in it. Never called for a person's folder.
 /// Where that can't be set, such as on a drive without permissions, starting the program shows whether it is needed.
-pub fn may_read(dir: &Path) -> io::Result<()> {
+pub fn may_read(dir: &Path, t: Trust) -> io::Result<()> {
     unsafe {
-        let (sid, all, path) = (sid()?, all_boxes()?, wide(dir));
+        let (sid, all, path) = (sid(t)?, all_boxes()?, wide(dir));
         let (mut acl, mut sd): (*mut ACL, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
         let e = GetNamedSecurityInfoW(
             path.as_ptr(),
@@ -87,7 +94,11 @@ pub fn may_read(dir: &Path) -> io::Result<()> {
         }
         let _sd = Local(sd);
         const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-        if !acl.is_null() {
+        // Without a list everyone may read it. Writing one would shut everyone else out.
+        if acl.is_null() {
+            return Ok(());
+        }
+        {
             for i in 0..u32::from((*acl).AceCount) {
                 let mut a: *mut c_void = null_mut();
                 if GetAce(acl, i, &mut a) == 0 {
@@ -132,6 +143,10 @@ impl Drop for Local {
 /// One argument, written so that the program on the other side reads back exactly this.
 fn quote(a: &OsStr, out: &mut Vec<u16>) {
     let (q, b) = (u16::from(b'"'), u16::from(b'\\'));
+    // Quotes only where they are needed: cmd doesn't take "/C" for /C.
+    if !a.is_empty() && !a.encode_wide().any(|c| c == q || c == u16::from(b' ') || c == u16::from(b'\t')) {
+        return out.extend(a.encode_wide());
+    }
     out.push(q);
     let mut slashes = 0;
     for c in a.encode_wide() {
@@ -158,6 +173,8 @@ fn environment(more: &[(OsString, OsString)]) -> Vec<u16> {
         "SystemDrive",
         "ProgramData",
         "ProgramFiles",
+        // Without it Windows starts nothing in a box (error 203). In there it names the box's own empty folder.
+        "LOCALAPPDATA",
         "NUMBER_OF_PROCESSORS",
         "OS",
         "PROCESSOR_ARCHITECTURE",
@@ -264,6 +281,9 @@ const NO_CHILDREN: u32 = 1;
 /// Starts it inside the box, with its limits in place before its first instruction. There is no way around the box:
 /// if Windows can't set it up, the program doesn't run.
 pub fn start(s: Start) -> io::Result<Started> {
+    // Held from the first handle that can be inherited until the last one is closed again: these are declared later, so
+    // they go first. No other program starts meanwhile, or it could receive them.
+    let _one = super::tools::STARTING.lock();
     let (from, keep_in) = match s.input {
         Input::File(f) => (handed(f)?, None),
         Input::Pipe => pipe().and_then(|(r, w)| Ok((handed(&r)?, Some(w))))?,
@@ -281,9 +301,12 @@ pub fn start(s: Start) -> io::Result<Started> {
     }
     line.push(0);
     let (app, env) = (wide(s.tool), environment(s.env));
+    // A folder it can read. Ours it couldn't, and it has no business knowing where that is.
+    let home = wide(Path::new(&std::env::var_os("SystemRoot").unwrap_or_default()).join("System32"));
     unsafe {
         // No capabilities at all: no network, no libraries, no devices.
-        let caps = [SECURITY_CAPABILITIES { AppContainerSid: sid()?, Capabilities: null_mut(), CapabilityCount: 0, Reserved: 0 }];
+        let caps =
+            [SECURITY_CAPABILITIES { AppContainerSid: sid(s.trust)?, Capabilities: null_mut(), CapabilityCount: 0, Reserved: 0 }];
         let handles = [from.as_raw_handle(), to.as_raw_handle(), err.as_raw_handle()];
         let rules = [DEP
             | SEHOP
@@ -314,21 +337,18 @@ pub fn start(s: Start) -> io::Result<Started> {
             | CREATE_SUSPENDED
             | DETACHED_PROCESS
             | BELOW_NORMAL_PRIORITY_CLASS;
-        {
-            let _one = super::tools::STARTING.lock();
-            ok(CreateProcessW(
-                app.as_ptr(),
-                line.as_mut_ptr(),
-                null(),
-                null(),
-                1,
-                flags,
-                env.as_ptr().cast(),
-                null(),
-                (&raw const i).cast(),
-                &mut p,
-            ))?;
-        }
+        ok(CreateProcessW(
+            app.as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            flags,
+            env.as_ptr().cast(),
+            home.as_ptr(),
+            (&raw const i).cast(),
+            &mut p,
+        ))?;
         let (process, _thread) = (OwnedHandle::from_raw_handle(p.hProcess), OwnedHandle::from_raw_handle(p.hThread));
         // It hasn't run yet. Without its limits it never does.
         match super::tools::win::hold(p.hProcess, s.trust, false) {
@@ -366,7 +386,8 @@ mod tests {
     #[test]
     fn arguments_arrive_as_they_are() {
         for (a, want) in [
-            ("plain", r#""plain""#),
+            ("plain", "plain"),
+            (r"C:\a\", r"C:\a\"),
             ("", r#""""#),
             (r"C:\a b\", r#""C:\a b\\""#),
             (r#"say "hi""#, r#""say \"hi\"""#),

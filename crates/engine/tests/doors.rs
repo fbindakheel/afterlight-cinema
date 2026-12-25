@@ -12,12 +12,13 @@ async fn closed_until_opened_and_closed_for_good() {
     let d = tempfile::tempdir().unwrap();
     let (a, b) = (person(d.path(), "a").await, person(d.path(), "b").await);
     let film = film(d.path(), "Harbor (2022).mkv", 31, 90, 3);
+    // On a PC with Tailscale that one would open by itself. This is about home networks; attack.py covers the other.
+    go(&a, "net.open", json!({"key": "tailscale", "on": false})).await;
     let room = host(&a).await;
     rules(&a, &room, json!({"approve": false})).await;
     let port = a.store.settings().host_port;
     let me: IpAddr = [127, 0, 0, 1].into();
     assert!(answers(me, port));
-    // On a PC with Tailscale this holds as well: it opens by itself only once the host's account is safe enough.
     // Every other address of this machine, IPv6 too, stays silent.
     let ips: Vec<IpAddr> = if_addrs::get_if_addrs().unwrap().iter().map(|i| i.ip()).filter(|i| !i.is_loopback()).collect();
     for ip in &ips {
@@ -30,28 +31,23 @@ async fn closed_until_opened_and_closed_for_good() {
     assert_eq!(link["closed"], true, "the person is told that this link can't work yet");
     // One network opened by name opens there and nowhere else; closing it takes effect at once.
     let nets = st["networks"].as_array().unwrap().clone();
-    // From here on about home networks only.
-    go(&a, "net.open", json!({"key": "tailscale", "on": false})).await;
     if let Some(n) = nets.iter().find(|n| n["kind"] == "private") {
         let ip: IpAddr = n["ip"].as_str().unwrap().parse().unwrap();
         go(&a, "net.open", json!({"key": n["key"], "on": true})).await;
-        // A password alone doesn't guard a host that others can reach.
-        assert!(!answers(ip, port), "opened without two-step sign-in");
-        assert_eq!(go(&a, "security.status", json!({})).await["needs_two"], true);
-        assert_eq!(go(&a, "host.status", json!({})).await["reach"], "none");
+        assert!(answers(ip, port));
+        // Two-step sign-in is recommended to a host, and nothing depends on it.
+        let advised = async || go(&a, "security.status", json!({})).await["advise_two"] == json!(true);
+        assert!(advised().await);
         let codes = two_steps(&a, "a good password").await;
-        assert!(answers(ip, port), "opens by itself once it is on");
-        assert_eq!(go(&a, "security.status", json!({})).await["needs_two"], false);
-        let off = |code: Value| json!({"method": "two.off", "params": {"password": "a good password", "code": code}});
-        let e = a.dispatch("api", off(codes[0].clone())).await.unwrap_err().to_string();
-        assert!(e.contains("two-step") && answers(ip, port), "{e}");
+        assert!(!advised().await && answers(ip, port));
+        api(&a, "two.off", json!({"password": "a good password", "code": codes[0]})).await;
+        assert!(advised().await && answers(ip, port));
         assert_eq!(go(&a, "host.status", json!({})).await["reach"], "lan");
         for other in ips.iter().filter(|x| **x != ip) {
             assert!(!answers(*other, port));
         }
         go(&a, "net.open", json!({"key": n["key"], "on": false})).await;
         assert!(!answers(ip, port));
-        a.dispatch("api", off(codes[1].clone())).await.expect("closed again, so it may go");
     }
     assert!(a.dispatch("net.open", json!({"key": "somewhere else 10.0.0.0/8", "on": true})).await.is_err());
 
@@ -120,8 +116,8 @@ async fn versions_without_the_protections_are_left_out() {
     // An old host behind a certificate the invitation names. It writes down what it is told.
     let heard = Arc::new(std::sync::Mutex::new(vec![]));
     let h = heard.clone();
-    let app = axum::Router::new().fallback(move |u: axum::http::Uri, body: String| {
-        h.lock().unwrap().push(format!("{u} {body}"));
+    let app = axum::Router::new().fallback(move |u: axum::http::Uri, m: axum::http::HeaderMap, body: String| {
+        h.lock().unwrap().push(format!("{u} {m:?} {body}"));
         async { (axum::http::StatusCode::UNAUTHORIZED, "{}") }
     });
     let (cfg, fp) = afterlight_server::identity(None, "old").unwrap();
@@ -132,8 +128,20 @@ async fn versions_without_the_protections_are_left_out() {
     let join = json!({"link": link.encode(), "username": "omar", "display_name": "Omar", "password": "a good password"});
     let e = b.dispatch("conn.join", join).await.unwrap_err().to_string();
     assert!(e.contains("older version"), "{e}");
+    let said = heard.lock().unwrap().join("\n");
+    assert!(!said.is_empty() && !said.contains("omar") && !said.contains("good password"), "{said}");
+    // Neither does a sign-in from before, when a host one already uses goes back to an old version.
+    let host =
+        json!({"fp": link.f, "name": "Old", "addrs": link.h, "username": "omar", "user": "u", "ticket_key": "", "own": false});
+    let host = serde_json::from_value(host).unwrap();
+    b.store.save_host(&host).unwrap();
+    b.store.set_secret(&link.f, Some("a token worth stealing")).unwrap();
+    let e = b.dispatch("conn.switch", json!({"fp": link.f})).await.unwrap_err().to_string();
+    assert!(e.contains("older version"), "{e}");
+    assert!(b.dispatch("api", json!({"method": "room.list", "params": {}})).await.is_err());
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     let heard = heard.lock().unwrap().join("\n");
-    assert!(!heard.is_empty() && !heard.contains("omar") && !heard.contains("good password"), "{heard}");
+    assert!(!heard.contains("stealing") && !heard.contains("/ws") && !heard.contains("room.list"), "{heard}");
     // Films aren't handed to an old app either, however good its ticket.
     go(&a, "share.add", json!({"room": room, "paths": [video(d.path())]})).await;
     let m = shared(&a, &room).await;

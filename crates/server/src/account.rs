@@ -38,6 +38,7 @@ pub fn network(ip: IpAddr) -> String {
 pub struct Wrong(HashMap<String, (u32, Instant, Instant)>);
 impl Wrong {
     const FORGET: Duration = Duration::from_secs(3600);
+    const MOST: usize = 20_000;
     fn keys(name: &str, net: &str) -> [(String, u32, u64); 2] {
         // The second one is for guessing from many places. It stays short, so nobody can lock a friend out for long.
         [(format!("{name}@{net}"), 5, 900), (format!("{name}@"), 25, 30)]
@@ -54,10 +55,14 @@ impl Wrong {
         if self.0.len() > 5000 {
             self.0.retain(|_, x| now.duration_since(x.1) < Self::FORGET);
         }
-        if self.0.len() > 20_000 {
-            return;
-        }
         for (k, free, most) in Self::keys(name, net) {
+            // Invented names never crowd out the counting: whoever was wrong least and longest ago makes room.
+            if self.0.len() >= Self::MOST
+                && !self.0.contains_key(&k)
+                && let Some(old) = self.0.iter().min_by_key(|x| (x.1.0, x.1.1)).map(|x| x.0.clone())
+            {
+                self.0.remove(&old);
+            }
             let e = self.0.entry(k).or_insert((0, now, now));
             if now.duration_since(e.1) > Self::FORGET {
                 e.0 = 0;
@@ -90,13 +95,9 @@ pub fn cleanup(c: &Connection) {
     let _ = c.execute("DELETE FROM sessions WHERE expires<? OR seen<?", [now_ms(), now_ms() - UNUSED]);
 }
 
-/// The account that rules over this host has two-step sign-in. Until then nothing beyond this PC is served.
+/// Whether the account that rules over this host has two-step sign-in.
 pub fn owner_two(c: &Connection) -> bool {
     c.query_row("SELECT totp IS NOT NULL FROM users ORDER BY created LIMIT 1", [], |r| r.get(0)).unwrap_or(false)
-}
-/// What may still be called from elsewhere without it: signing in and turning it on, for a server without a screen.
-pub fn before_two(m: &str) -> bool {
-    matches!(m, "me" | "server.info" | "logout" | "password.change") || m.starts_with("two.") || m.starts_with("session.")
 }
 pub fn admin(c: &Connection) -> R<String> {
     Ok(c.query_row("SELECT id FROM users ORDER BY created LIMIT 1", [], |r| r.get(0))?)
@@ -140,9 +141,28 @@ impl From {
 fn gone() -> ApiError {
     ApiError(StatusCode::UNAUTHORIZED, "Your session has expired. Sign in again.".into())
 }
+/// What a token turned out to be.
+pub enum Token {
+    Good(Who),
+    /// It was exchanged a while ago, so two have it. That session has to end.
+    Copied(String),
+}
 /// The session behind a token, if it still counts. Apps exchange their token now and then. Whoever shows one that was
-/// exchanged a while ago has a copy: the session ends for both, and its owner signs in again.
-pub fn session(c: &Connection, hash: &[u8], from: &From) -> R<Who> {
+/// exchanged a while ago, or more than one exchange ago, has a copy: the session ends for both, and its owner signs in
+/// again.
+pub fn session(c: &Connection, hash: &[u8], from: &From) -> R<Token> {
+    let copied = |id: String, user: &str| {
+        note(c, "copied", Some(user), &from.shown(), "");
+        Ok(Token::Copied(id))
+    };
+    let spent: Option<(String, String)> = c
+        .query_row("SELECT s.id,s.user FROM spent x JOIN sessions s ON s.id=x.session WHERE x.hash=?", [hash], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    if let Some((id, user)) = spent {
+        return copied(id, &user);
+    }
     let (id, user, now_, old, turned): (String, String, bool, bool, i64) = c
         .query_row(
             "SELECT id,user,hash=?1,coalesce(prev=?1,0),turned FROM sessions WHERE hash=?1 OR next=?1 OR prev=?1",
@@ -151,16 +171,21 @@ pub fn session(c: &Connection, hash: &[u8], from: &From) -> R<Who> {
         )
         .map_err(|_| gone())?;
     if old && now_ms() - turned > OVERLAP {
-        c.execute("DELETE FROM sessions WHERE id=?", [&id])?;
-        note(c, "copied", Some(&user), &from.shown(), "");
-        return Err(gone());
+        return copied(id, &user);
     }
     let who = alive(c, &id, from)?;
     if !now_ && !old {
-        // Its first use: from now on it is the token, and the one before has had its time.
+        // Its first use: from now on it is the token, and the one before has had its time. All earlier ones are kept
+        // in mind, so exchanging a stolen token twice doesn't hide the theft.
+        c.execute("INSERT OR IGNORE INTO spent SELECT prev,id FROM sessions WHERE id=? AND prev IS NOT NULL", [&id])?;
         c.execute("UPDATE sessions SET prev=hash,hash=next,next=NULL,turned=? WHERE id=?", params![now_ms(), id])?;
     }
-    Ok(who)
+    Ok(Token::Good(who))
+}
+/// Ends a session whose token two people have, with everything opened through it.
+pub fn end_copied(app: &App, id: &str) -> R<Who> {
+    end(app, "id=?", &[&id])?;
+    Err(gone())
 }
 /// Whether a session still counts. One opened by the host's own app only works there.
 pub fn alive(c: &Connection, id: &str, from: &From) -> R<Who> {
@@ -380,6 +405,10 @@ pub fn call(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
         // The app does this by itself now and then, so a token copied from it is worth little for long. The old one
         // counts until the new one is first used, in case the answer never arrives.
         "session.renew" => {
+            // Apps do it twice a day. Anyone in more of a hurry is up to something.
+            if !app.limiter.lock().allow(&format!("renew:{}", who.session), 6.0, 0.002) {
+                return Err(too_many(600));
+            }
             let t = auth::random_token();
             app.db.lock().execute("UPDATE sessions SET next=? WHERE id=?", params![auth::token_hash(&t), who.session])?;
             Ok(json!({"token": t}))
@@ -487,11 +516,6 @@ pub fn call(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
             if method == "two.codes" {
                 note(&c, "codes", Some(me), &who.from.shown(), "");
                 return Ok(json!({"codes": new_codes(&c, me)?}));
-            }
-            if admin(&c)? == me && app.gate.lets_others_in() {
-                return Err(ApiError::bad(
-                    "While friends can reach this PC, your account needs two-step sign-in. Close every network on the Security page first.",
-                ));
             }
             c.execute("UPDATE users SET totp=NULL,totp_new=NULL WHERE id=?", [me])?;
             c.execute("DELETE FROM recovery WHERE user=?", [me])?;
@@ -674,7 +698,10 @@ mod tests {
         who(a, &rpc::register(a, f, v).unwrap(), f)
     }
     fn who(a: &App, v: &Value, f: &From) -> Who {
-        session(&a.db.lock(), &auth::token_hash(v["token"].as_str().unwrap()), f).unwrap()
+        match session(&a.db.lock(), &auth::token_hash(v["token"].as_str().unwrap()), f).unwrap() {
+            Token::Good(w) => w,
+            Token::Copied(_) => panic!("copied"),
+        }
     }
     fn setup() -> (App, Who, Who) {
         let a = crate::test_app();
@@ -766,7 +793,14 @@ mod tests {
         let (a, _, m) = setup();
         let far = from("100.64.0.9", false);
         let t1 = enter(&a, &far, "member", "long enough", "").unwrap()["token"].as_str().unwrap().to_string();
-        let try_ = |t: &str| session(&a.db.lock(), &auth::token_hash(t), &far);
+        // As a request does it.
+        let try_ = |t: &str| {
+            let found = session(&a.db.lock(), &auth::token_hash(t), &far)?;
+            match found {
+                Token::Good(w) => Ok(w),
+                Token::Copied(id) => end_copied(&a, &id),
+            }
+        };
         let renew = |t: &str| {
             let w = try_(t).unwrap();
             call(&a, &w, "session.renew", json!({})).unwrap()["token"].as_str().unwrap().to_string()
@@ -784,6 +818,13 @@ mod tests {
         assert!(still(&a, &m), "other sessions stay");
         let n: i64 = a.db.lock().query_row("SELECT count(*) FROM security WHERE kind='copied'", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
+        // A thief who exchanges it twice at once doesn't hide it either, and what they opened is closed.
+        let t1 = enter(&a, &far, "member", "long enough", "").unwrap()["token"].as_str().unwrap().to_string();
+        let n1 = renew(&t1);
+        let n2 = renew(&n1);
+        let thief = try_(&n2).unwrap();
+        assert!(try_(&t1).is_err());
+        assert!(!still(&a, &thief) && try_(&n2).is_err() && try_(&n1).is_err());
         // Signing out works with any of them.
         let t1 = enter(&a, &far, "member", "long enough", "").unwrap()["token"].as_str().unwrap().to_string();
         let t2 = renew(&t1);
@@ -800,6 +841,22 @@ mod tests {
             a.db.lock().query_row("SELECT expires-created FROM sessions WHERE id=?", [&w.session], |r| r.get(0)).unwrap()
         };
         assert!(left(&away) <= OWNER_AWAY + 1000 && left(&own) > 20 * DAY && left(&m) > 20 * DAY);
+    }
+    #[test]
+    fn invented_names_dont_stop_the_counting() {
+        let mut w = Wrong::default();
+        for i in 0..Wrong::MOST / 2 {
+            w.add(&format!("nobody{i}"), "a");
+        }
+        for _ in 0..6 {
+            w.add("owner", "b");
+        }
+        assert!(w.0.len() <= Wrong::MOST && w.0["owner@b"].0 == 6 && w.wait("owner", "b", true) > 0);
+        // More of them don't push out the one that counts.
+        for i in 0..100 {
+            w.add(&format!("more{i}"), "a");
+        }
+        assert!(w.0.len() <= Wrong::MOST && w.0["owner@b"].0 == 6);
     }
     #[test]
     fn asking_again_for_the_password_is_limited_too() {

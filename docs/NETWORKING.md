@@ -9,6 +9,10 @@ Voice uses UDP chosen by WebRTC.
 
 **Which networks are open.** None, until you choose in *Settings*, *Security*. Tailscale opens by itself, but only after `tailscale status` confirms that the address belongs to it, because phone networks use the same range. A home network is opened by the identity Windows gives it together with its address range, so a café with the same numbers stays closed. When Windows reports that an address came or went, that identity is asked for again. The internet has a switch of its own. Each address is listened on separately, and a connection from outside the opened network is dropped before any encryption. If Windows or Tailscale doesn't answer, the door stays shut.
 
+**Versions.** Every request and answer carries `x-afterlight-wire`. Host and file server refuse older apps with a sentence they can show, and the app asks a host for its edition before it sends a name, password or sign-in.
+
+**Closing** a network, or narrowing it, ends the connections that no longer belong there, live ones included.
+
 **Finding a path.** An invitation lists only addresses that are open. All are tried at the same time, and only the PC with the pinned certificate counts. Once one has answered, the others get 0.06 to 1.2 s more, so a dead address costs nobody time.
 
 **Choosing.** Home network first. Among the rest, a path measured at least 30 % faster wins; otherwise the shorter round trip, with a handicap for recent failures and a small preference for Tailscale, because nothing is then open to the internet. "Public" is never preferred for its name. When two kinds of path are left and neither has been measured in the last half hour, a transfer of at most 1 MB or 2 s over each decides.

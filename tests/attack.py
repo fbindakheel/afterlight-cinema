@@ -163,9 +163,7 @@ def main():
     udp = subprocess.run(["ip", "netns", "exec", "khost", "ss", "-Hlnup"], capture_output=True, text=True).stdout; check(not re.search(r"(0\.0\.0\.0|\*|\[::\]):\d+", "\n".join(l.split()[3] for l in udp.splitlines())), "no open UDP port either", udp)
 
     print("\n── 2. A device on the same network, once the host opened it")
-    n = next(x for x in host.rpc("host.status")["networks"] if x["ip"] == HOME); host.rpc("net.open", key=n["key"], on=True); time.sleep(1)
-    check(not near.run(opens, HOME, PORT) and host.rpc("security.status")["needs_two"], "a host whose account has only a password opens nothing, even when told to")
-    host.api("two.confirm", code=phone(host.api("two.begin", password=PASS)["key"])); until("open", lambda: near.run(opens, HOME, PORT))
+    n = next(x for x in host.rpc("host.status")["networks"] if x["ip"] == HOME); host.rpc("net.open", key=n["key"], on=True); until("open", lambda: near.run(opens, HOME, PORT))
     p = near.run(scan, HOME); check(set(p) == {PORT, PEER}, "only the two ports that are needed are open there", p); check(outside.run(scan, OUT, 7000, 8000) == [] and tail.run(scan, TAIL, 7000, 8000) == [], "and still none to the internet or Tailscale")
     def stranger(at):
         try: return call(at, "server.info", {})[0]
@@ -282,8 +280,11 @@ def main():
     host_token = subprocess.run(["grep", "-rlaF", tok, tmp], capture_output=True, text=True).stdout; check(not host_token, "the sign-in is in no log or database, not even on the host", host_token)
     written = subprocess.run(["grep", "-rlaF", PASS, tmp], capture_output=True, text=True).stdout; check(not written, "nor is any password", written)
     tok, _ = token_of("omar"); new = json.loads(friend.run(call, HOME, "session.renew", {}, tok)[1])["token"]; check(friend.run(call, HOME, "me", {}, new)[0] == 200 and friend.run(call, HOME, "me", {}, tok)[0] == 200, "the app exchanges its token, and what was on its way still arrives")
+    spy = friend.run(Ws, HOME, new); check(spy.status == 101, "the one in use opens a live connection")
     with sqlite3.connect(f"{tmp}/khost/data/server/server.db", timeout=5) as db: db.execute("UPDATE sessions SET turned=turned-600000 WHERE turned>0") # Ten minutes later.
-    check(near.run(call, HOME, "me", {}, tok)[0] == 401 and friend.run(call, HOME, "me", {}, new)[0] == 401, "a copy of an old token ends the sign-in for the thief too, whoever comes first"); check(any(e["kind"] == "copied" for e in host.api("host.admin.events")), "and the host sees it")
+    check(near.run(call, HOME, "me", {}, tok)[0] == 401 and friend.run(call, HOME, "me", {}, new)[0] == 401, "a copy of an old token ends the sign-in for the thief too, whoever comes first"); check(any(e["kind"] == "copied" for e in host.api("host.admin.events")), "and the host sees it"); check("closed" in friend.run(spy.read, 3), "and what was opened with it is closed")
+    print("\n── A network that is closed again"); tok, _ = token_of("omar"); w = friend.run(Ws, HOME, tok); check(w.status == 101, "connected"); home = next(x for x in host.rpc("host.status")["networks"] if x["ip"] == HOME)["key"]
+    host.rpc("net.open", key=home, on=False); check("closed" in friend.run(w.read, 3), "closing the network ends the live connections that came through it"); host.rpc("net.open", key=home, on=True); until("open again", lambda: near.run(opens, HOME, PORT))
     print("\n── Removed and banned"); tok, _ = token_of("omar"); w = friend.run(Ws, HOME, tok); src = until("a ticket", sources); t = {"x-afterlight-ticket": src["ticket"]}; check(get(media["hash"], t)[0] == 206, "watching")
     host.api("member.remove", room=room, user=me, ban=True); time.sleep(.5); check(get(media["hash"], t)[0] == 404, "after being removed, the ticket is void at once"); check(friend.run(call, HOME, "media.list", {"room": room}, tok)[0] in (403, 404), "and the room is gone")
     code = re.sub(r"\s", "", inv); r = None

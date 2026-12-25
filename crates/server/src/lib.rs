@@ -187,25 +187,17 @@ impl Inner {
         let here = !self.here.is_empty() && sha256_hex(told) == sha256_hex(self.here.as_bytes());
         account::From { ip: ip.ip(), here: here && ip.ip().to_canonical().is_loopback() }
     }
-    pub(crate) fn user_of(&self, h: &HeaderMap, ip: SocketAddr) -> R<Who> {
+    pub(crate) fn user_of(self: &Arc<Self>, h: &HeaderMap, ip: SocketAddr) -> R<Who> {
         let t = h
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(ApiError(StatusCode::UNAUTHORIZED, "Sign in first.".into()))?;
-        account::session(&self.db.lock(), &auth::token_hash(t), &self.from(h, ip))
-    }
-    /// From elsewhere nothing is served until the host's account has two-step sign-in. Its owner may come in to turn it
-    /// on, which matters only for a server without a screen: the desktop app opens no network before that.
-    pub(crate) fn ready_for(&self, who: &Who, method: &str) -> R<()> {
-        if who.from.ip.to_canonical().is_loopback() {
-            return Ok(());
+        let found = account::session(&self.db.lock(), &auth::token_hash(t), &self.from(h, ip))?;
+        match found {
+            account::Token::Good(who) => Ok(who),
+            account::Token::Copied(id) => account::end_copied(self, &id),
         }
-        let c = self.db.lock();
-        if account::owner_two(&c) || (account::before_two(method) && account::admin(&c)? == who.user) {
-            return Ok(());
-        }
-        Err(ApiError(StatusCode::FORBIDDEN, "The host still has to turn on two-step sign-in before anyone can come in.".into()))
     }
     /// Closes open connections and lets their rooms know. Whoever may, connects again.
     pub(crate) fn hang_up(self: &Arc<Self>, which: impl Fn(&str, &str) -> bool) {
@@ -298,7 +290,6 @@ async fn api(
         .map(Json);
     }
     let who = app.user_of(&h, ip)?;
-    app.ready_for(&who, &method)?;
     let user = who.user.clone();
     if !app.limiter.lock().allow(&user, 120.0, 40.0) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Slow down a little.".into()));
@@ -326,7 +317,6 @@ async fn relay_down(
     h: HeaderMap,
 ) -> R<Response> {
     let who = app.user_of(&h, ip)?;
-    app.ready_for(&who, "")?;
     let user = who.user;
     let keep = h.get("x-afterlight-keep").and_then(|v| v.to_str().ok()).map(|v| v == "1");
     let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1);
@@ -392,7 +382,6 @@ async fn relay_up(
     body: Body,
 ) -> R<StatusCode> {
     let who = app.user_of(&h, ip)?;
-    app.ready_for(&who, "")?;
     let user = who.user;
     let tx = {
         let mut l = app.live.lock();
@@ -424,7 +413,6 @@ impl Drop for Guard {
 /// Up to 4 MB of noise for measuring a connection. Members only, and not often.
 async fn speed(State(app): State<App>, ConnectInfo(ip): ConnectInfo<SocketAddr>, h: HeaderMap) -> R<Response> {
     let who = app.user_of(&h, ip)?;
-    app.ready_for(&who, "")?;
     let user = who.user;
     if !app.limiter.lock().allow(&format!("speed:{user}"), 2.0, 0.1) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Just measured. Try again in a few seconds.".into()));
@@ -477,11 +465,9 @@ impl Running {
     /// Opens and closes addresses until exactly these are open, each only to the networks named with it.
     /// One that can't be opened stays closed and is returned.
     pub fn listen(&self, want: &[(SocketAddr, Vec<gate::Net>)]) -> Vec<(SocketAddr, String)> {
-        // Decided here as well, whatever the caller thinks.
-        let want = if self.owner_two() { want } else { &[] };
         self.doors.set(self.addr, want)
     }
-    /// Whether the host's own account has two-step sign-in, without which no network is opened.
+    /// Whether the host's own account has two-step sign-in. Recommended, since others can reach the sign-in.
     pub fn owner_two(&self) -> bool {
         account::owner_two(&self.app.db.lock())
     }

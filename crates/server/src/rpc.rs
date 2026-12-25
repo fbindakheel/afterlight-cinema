@@ -146,6 +146,11 @@ fn put_playback(app: &App, c: &Connection, room: &str, p: &mut Playback) -> R<Va
 }
 fn activity(c: &Connection, room: &str, user: &str, what: &str) -> R<()> {
     c.execute("INSERT INTO activity VALUES(?,?,?,?)", params![room, now_ms(), user, what])?;
+    // A hundred are shown. Far more than that are kept, but not without end.
+    c.execute(
+        "DELETE FROM activity WHERE room=?1 AND at<(SELECT at FROM activity WHERE room=?1 ORDER BY at DESC LIMIT 1 OFFSET 5000)",
+        [room],
+    )?;
     Ok(())
 }
 
@@ -2131,13 +2136,17 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                     "That's a lot of pictures at once. Try again in a minute.".into(),
                 ));
             }
+            if !app.limiter.lock().allow(&format!("chat:{me}"), 60.0, 1.0) {
+                return Err(ApiError(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "That's a lot of messages at once. Try again in a moment.".into(),
+                ));
+            }
             let id = auth::random_id();
             let m = {
                 let c = app.db.lock();
                 role(&c, &a.room, me)?;
-                if let Some(i) = &img {
-                    has_space(&c, me, i.len())?;
-                }
+                has_space(&c, me, t.len() + img.as_ref().map_or(0, |i| i.len()))?;
                 c.execute("INSERT INTO messages(id,room,author,text,reply_to,media_time,media,image,attachment,created) VALUES(?,?,?,?,?,?,?,?,?,?)", params![id, a.room, me, t, a.reply_to, a.media_time, a.media, img, a.attachment, now_ms()])?;
                 c.execute("UPDATE members SET read_at=? WHERE room=? AND user=?", params![now_ms(), a.room, me])?;
                 messages(app, &c, "id=?", &[&id])?.remove(0)
@@ -2268,6 +2277,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             {
                 let c = app.db.lock();
                 role(&c, &a.room, me)?;
+                room_for_more(&c, "watchlist", &a.room)?;
                 let kind = if ["movie", "tv", "anime"].contains(&a.kind.as_str()) { a.kind } else { "movie".into() };
                 c.execute(
                     "INSERT INTO watchlist VALUES(?,?,?,?,?,?,?,?,?,0,?)",
@@ -2352,6 +2362,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 if a.at < now_ms() {
                     return Err(ApiError::bad("Pick a time in the future."));
                 }
+                room_for_more(&c, "parties", &a.room)?;
                 c.execute(
                     "INSERT INTO parties VALUES(?,?,?,?)",
                     params![auth::random_id(), a.room, need(&a.title, 120, "Title")?, a.at],
@@ -2465,7 +2476,7 @@ fn has_space(c: &Connection, me: &str, more: usize) -> R<()> {
     let n: i64 = c.query_row(
         "SELECT (SELECT coalesce(sum(length(manifest)+coalesce(length(thumb),0)+length(info)),0) FROM media WHERE uploader=?1)
               + (SELECT coalesce(sum(length(jpeg)),0) FROM media_frames WHERE media IN (SELECT id FROM media WHERE uploader=?1))
-              + (SELECT coalesce(sum(length(cast(image AS BLOB))),0) FROM messages WHERE author=?1)
+              + (SELECT coalesce(sum(length(cast(image AS BLOB))),0)+coalesce(sum(length(cast(text AS BLOB))),0)+count(*)*200 FROM messages WHERE author=?1)
               + (SELECT coalesce(sum(length(cast(body AS BLOB))),0) FROM subs WHERE by_user=?1)",
         [me],
         |r| r.get(0),
@@ -2474,6 +2485,11 @@ fn has_space(c: &Connection, me: &str, more: usize) -> R<()> {
         return Err(ApiError::bad("You've used all the space you have on the host's PC. Remove some files or pictures first."));
     }
     Ok(())
+}
+/// Short lists stay short enough to read, and to keep.
+fn room_for_more(c: &Connection, table: &'static str, room: &str) -> R<()> {
+    let n: i64 = c.query_row(&format!("SELECT count(*) FROM {table} WHERE room=?"), [room], |r| r.get(0))?;
+    if n >= 1000 { Err(ApiError::bad("This list is full. Remove something first.")) } else { Ok(()) }
 }
 /// Tells the PCs that send films to stop sending to this person now, instead of when a ticket runs out. Whoever still
 /// has a right to something asks again and gets a new ticket.
@@ -3311,6 +3327,13 @@ mod tests {
         let sent = (0..40).filter(|_| send("", pic.clone()).is_ok()).count();
         assert!((20..=21).contains(&sent), "{sent} pictures at once");
         assert!(send("words still go through", json!({})).is_ok());
+        let sent = (0..100).filter(|_| send("again", json!({})).is_ok()).count();
+        assert!((35..=42).contains(&sent), "{sent} more messages at once");
+        // Words take space too, and counting it doesn't read them all.
+        a.db.lock().execute("UPDATE messages SET text=cast(zeroblob(1073741824/60) AS TEXT) WHERE author=?", [&m]).unwrap();
+        assert!(has_space(&a.db.lock(), &m, 0).is_err());
+        let plan: String = a.db.lock().query_row("EXPLAIN QUERY PLAN SELECT sum(length(cast(text AS BLOB))),sum(length(cast(image AS BLOB))) FROM messages WHERE author='x'", [], |r| r.get(3)).unwrap();
+        assert!(plan.contains("COVERING INDEX messages_size"), "{plan}");
         let long = json!({"room": room, "hash": "a".repeat(64), "size": 10, "name": "a.mkv", "kind": "video", "title": "A", "manifest": B64S.encode([0u8; 32]),
             "info": {"duration": 9.0, "vcodec": "x".repeat(200_000)}});
         assert_eq!(call(&a, &own, "media.add", long).unwrap_err().0, StatusCode::BAD_REQUEST);

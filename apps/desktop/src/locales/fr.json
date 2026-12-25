@@ -1734,16 +1734,9 @@
  "That file has been moved or deleted.": "Ce fichier a été déplacé ou supprimé.",
  "The app's window is closed.": "La fenêtre de l'application est fermée.",
  "The small window is closed.": "La petite fenêtre est fermée.",
- "Turn on two-step sign-in first": "Activez d'abord la connexion en deux étapes",
- "Your PC stays closed until your account has it, because a password alone shouldn't guard a host. It's free and takes a minute.": "Votre PC reste fermé tant que votre compte ne l'a pas, car un mot de passe seul ne devrait pas protéger un hôte. C'est gratuit et cela prend une minute.",
- "Switch to your own host to turn it on.": "Passez à votre propre hôte pour l'activer.",
  "Tailscale (recommended)": "Tailscale (recommandé)",
- "Needed before friends can reach this PC. Someone who learns your password still can't sign in without your phone. Works with any free authenticator app.": "Nécessaire avant que vos amis puissent accéder à ce PC. Quelqu'un qui apprend votre mot de passe ne peut toujours pas se connecter sans votre téléphone. Fonctionne avec toute application d'authentification gratuite.",
  "Ended a sign-in that was used in two places": "A mis fin à une connexion utilisée à deux endroits",
- "Your account needs two-step sign-in before friends can join. Turn it on below.": "Votre compte a besoin de la connexion en deux étapes avant que vos amis puissent vous rejoindre. Activez-la ci-dessous.",
  "This host uses an older version of Afterlight Cinema, without today's protections. Ask them to update their app, then try again.": "Cet hôte utilise une version plus ancienne d'Afterlight Cinema, sans les protections actuelles. Demandez-lui de mettre à jour son application, puis réessayez.",
- "While friends can reach this PC, your account needs two-step sign-in. Close every network on the Security page first.": "Tant que vos amis peuvent accéder à ce PC, votre compte a besoin de la connexion en deux étapes. Fermez d'abord tous les réseaux sur la page Sécurité.",
- "The host still has to turn on two-step sign-in before anyone can come in.": "L'hôte doit encore activer la connexion en deux étapes avant que quelqu'un puisse entrer.",
  "This host needs a newer version of Afterlight Cinema. Update the app on this PC, then try again.": "Cet hôte a besoin d'une version plus récente d'Afterlight Cinema. Mettez à jour l'application sur ce PC, puis réessayez.",
  "Watched once|Watched {n} times": {
   "one": "Vu une fois",
@@ -2145,5 +2138,8 @@
   "one": "{n} lien fonctionne encore.",
   "many": "{n} de liens fonctionnent encore.",
   "other": "{n} liens fonctionnent encore."
- }
+ },
+ "That's a lot of messages at once. Try again in a moment.": "Cela fait beaucoup de messages d'un coup. Réessaie dans un instant.",
+ "This list is full. Remove something first.": "Cette liste est pleine. Retire d'abord quelque chose.",
+ "That's more often than anyone can watch it.": "Personne ne peut le voir autant de fois."
 }

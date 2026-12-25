@@ -201,11 +201,16 @@ jobs:
         if: inputs.publish_tag
         run: |
           built=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM" -q .head_sha); tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" -q .sha)
-          echo "built $built, tagged $tagged"; [ "$built" = "$tagged" ]
+          event=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM" -q '.event + " " + .head_branch + " " + .path')
+          # The checks of this run looked at the commit it was started from, so that has to be the same one too. And only
+          # the build of the tag itself uses no leftovers of earlier runs.
+          echo "built $built by $event, tagged $tagged, checked $GITHUB_SHA"
+          [ "$built" = "$tagged" ] && [ "$GITHUB_SHA" = "$tagged" ] && [ "$event" = "push $TAG .github/workflows/windows.yml" ]
       - run: cd release && sha256sum -c SHA256SUMS.txt
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22 }
       - run: npm ci --ignore-scripts --prefix apps/desktop # Before the step that holds the key, and only what the lock file names.
+      - run: sudo apt-get install -y --no-install-recommends minisign >/dev/null # The same: nothing is installed while the key is there.
       - name: Sign the installers, so that installed copies accept them as updates
         # Only here, after every check, and on a machine that built nothing.
         env: { TAURI_SIGNING_PRIVATE_KEY: "${{ secrets.AFTERLIGHT_SIGNING_KEY }}", TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "${{ secrets.AFTERLIGHT_SIGNING_PASSWORD }}", PUBLIC: "${{ vars.AFTERLIGHT_UPDATE_KEY }}" }
@@ -217,7 +222,6 @@ jobs:
             node apps/desktop/node_modules/@tauri-apps/cli/tauri.js signer sign --app-version "$V" "$f" >/dev/null; [ -s "$f.sig" ]
           done
           # The key in the app has to be the other half of the one used here, or nobody could update.
-          sudo apt-get install -y --no-install-recommends minisign >/dev/null
           base64 -d <<< "$PUBLIC" > key.pub
           for s in release/*.sig; do base64 -d "$s" > one.minisig; minisign -V -p key.pub -x one.minisig -m "${s%.sig}"; done
       - name: Record, signed by GitHub, which source and which run these files came from

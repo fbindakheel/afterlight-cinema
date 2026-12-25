@@ -20,7 +20,6 @@ pub async fn upgrade(
     ws: WebSocketUpgrade,
 ) -> R<Response> {
     let who = app.user_of(&h, ip)?;
-    app.ready_for(&who, "me")?;
     Ok(ws.max_message_size(256 * 1024).max_frame_size(256 * 1024).on_upgrade(move |s| run(app, who, s, ip)))
 }
 
@@ -120,7 +119,6 @@ async fn run(app: App, who: Who, sock: WebSocket, ip: SocketAddr) {
     let mut looked = std::time::Instant::now();
     // Clients ping every 5 s; silence for 20 s means the network dropped without a close frame.
     while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(20), inp.next()).await {
-        let M::Text(t) = m else { if matches!(m, M::Close(_)) { break } else { continue } };
         // Anyone sending far more than an app does is let go, whatever it is they send.
         if !app.limiter.lock().allow(&format!("wire:{user}"), 600.0, 100.0) {
             break;
@@ -132,6 +130,8 @@ async fn run(app: App, who: Who, sock: WebSocket, ip: SocketAddr) {
             }
             looked = std::time::Instant::now();
         }
+        // Whatever comes in counts for the two checks above, so nobody stays by sending something else.
+        let M::Text(t) = m else { if matches!(m, M::Close(_)) { break } else { continue } };
         let Ok(m) = serde_json::from_str::<In>(&t) else { continue };
         if let In::Ping { c } = m {
             let sent =

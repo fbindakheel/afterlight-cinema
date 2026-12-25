@@ -1,6 +1,7 @@
 //! Talks to Ollama on this computer, and only on this computer: subtitles never go to another address.
 //! Answers are read as they are written, so a slow model and a stuck one can be told apart, and every
 //! failure is named for what it is instead of being blamed on the network.
+use crate::tools;
 use anyhow::{Result, bail};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
@@ -226,12 +227,10 @@ pub async fn ensure() -> Result<(String, String), Fault> {
     let Some(exe) = installed() else { return Err(f) };
     tracing::info!("Ollama is closed; opening it");
     // Ollama's command line opens its background app by itself, with the settings the user gave it.
-    let mut c = tokio::process::Command::new(exe);
-    c.arg("list").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    c.kill_on_drop(true);
-    #[cfg(windows)]
-    c.creation_flags(0x0800_0000);
-    let _ = tokio::time::timeout(Duration::from_secs(25), c.status()).await;
+    // That app is to stay, so it gets none of our limits, which would end it with us.
+    if let Ok(mut c) = tools::free(tools::command(&exe).arg("list")) {
+        let _ = tokio::time::timeout(Duration::from_secs(25), c.wait()).await;
+    }
     find().await
 }
 

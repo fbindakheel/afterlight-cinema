@@ -9,7 +9,8 @@ onnxruntime==1.29.0
 tokenizers==0.23.3
 sentencepiece==0.2.3
 huggingface_hub==2.8.0'
-GPU='nvidia-cublas-cu12
+# Newer ones have no file for Windows.
+GPU='nvidia-cublas-cu12==12.9.2.10
 nvidia-cudnn-cu12==9.*'
 make() {
   echo '# Every file the subtitle engine is installed from, held to its hash. Made by scripts/lock-worker.sh.' > "$D/$1.lock"

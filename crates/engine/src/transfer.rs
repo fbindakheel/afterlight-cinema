@@ -1716,7 +1716,7 @@ impl Engine {
                 ticket,
                 now_ms() + self.link().map(|l| l.clock.lock().offset() as i64).unwrap_or(0),
             )
-            .filter(|t| t.hash == hash && t.from.as_ref().is_none_or(|l| l.contains(&h.user)))?;
+            .filter(|t| t.hash == hash && t.from.as_ref().is_some_and(|l| l.contains(&h.user)))?;
             let pass = Pass { who: t.user, host: h.fp.clone(), keep: t.keep, iat: t.iat };
             if self.transfers.is_cut(&pass) {
                 return None;

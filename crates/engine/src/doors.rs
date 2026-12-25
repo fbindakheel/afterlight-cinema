@@ -278,9 +278,7 @@ impl Engine {
         let host = self.host.lock().await;
         // Read last: an emergency stop may have come in while Windows and Tailscale were asked.
         let s = self.store.settings();
-        // A host whose own account has only a password opens nothing. The server refuses it too.
-        let safe = host.as_ref().is_none_or(|h| h.owner_two());
-        let open: Vec<&Network> = nets.iter().filter(|n| n.open && !s.halted && safe).collect();
+        let open: Vec<&Network> = nets.iter().filter(|n| n.open && !s.halted).collect();
         let want = |port| -> Vec<(SocketAddr, Vec<Net>)> {
             open.iter().map(|n| (SocketAddr::new(n.ip, port), who(n, s.public_hosting))).collect()
         };
@@ -338,7 +336,7 @@ impl Engine {
                 listening.push(json!({"addr": a.to_string(), "what": what, "on": on}));
             }
         };
-        let (running, needs_two) = match &*self.host.lock().await {
+        let (running, advise_two) = match &*self.host.lock().await {
             Some(h) => {
                 add(h.doors(), "rooms");
                 (true, !h.owner_two())
@@ -352,7 +350,7 @@ impl Engine {
         add(files, "files");
         let player = self.loopback_port.load(std::sync::atomic::Ordering::SeqCst);
         add(vec![([127, 0, 0, 1], player).into()], "player");
-        json!({"running": running, "needs_two": needs_two, "halted": s.halted, "networks": nets, "listening": listening, "refused": refused, "internet": s.public_hosting,
+        json!({"running": running, "advise_two": advise_two, "halted": s.halted, "networks": nets, "listening": listening, "refused": refused, "internet": s.public_hosting,
             "tailscale_hosting": s.tailscale_hosting, "tailscale": self.tailscale().await.state, "firewall": firewall().await, "port": s.host_port, "peer_port": s.peer_port})
     }
     /// Called where files start or stop being shared.
@@ -364,7 +362,8 @@ impl Engine {
         // First of all remembered, so not even a crash halfway opens anything again.
         let mut s = self.store.settings();
         (s.halted, s.host_enabled, s.public_hosting) = (true, false, false);
-        self.store.save_settings(&s)?;
+        // A full disk is no reason to stay open: everything closes now, and what couldn't be written is said at the end.
+        let kept = self.store.save_settings(&s);
         *self.peer.lock() = None;
         self.watch_close();
         let dir = self.dirs.data.join("server");
@@ -383,8 +382,9 @@ impl Engine {
         self.open.lock().clear();
         drop(g);
         *self.host_view.lock() = None;
+        let mut forgot = Ok(());
         for h in self.store.hosts().iter().filter(|h| h.own) {
-            self.store.set_secret(&h.fp, None)?;
+            forgot = forgot.and(self.store.set_secret(&h.fp, None));
         }
         if let Some((_, t)) = self.link.lock().take() {
             t.abort();
@@ -392,7 +392,7 @@ impl Engine {
         for t in ["host", "conn", "settings"] {
             self.emit(json!({"t": t}));
         }
-        r
+        kept.and(r).and(forgot)
     }
 }
 

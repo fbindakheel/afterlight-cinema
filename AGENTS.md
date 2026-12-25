@@ -12,7 +12,7 @@ Rust engine and server, Tauri 2 shell, React and TypeScript interface, libmpv fo
 |---|---|
 | `apps/desktop/src` | Interface. Pages in `features/`, shared parts in `components/`, engine calls in `lib/bridge.ts` |
 | `apps/desktop/src-tauri` | Thin Windows shell: IPC, the window, the video surface |
-| `crates/engine` | Everything on a user's PC. `lib.rs` dispatches calls; `session` playback, `transfer` streaming and downloads, `quality` smaller versions, `paths` and `net` connections, `check` own-copy comparison, `subgen`, `ollama`, `subs`, `timing`, `subshare`, `find` subtitles; `live` making them piece by piece; `intro` openings and credits; `doors` which networks may come in; `tools` starting other programs with limits |
+| `crates/engine` | Everything on a user's PC. `lib.rs` dispatches calls; `session` playback, `transfer` streaming and downloads, `quality` smaller versions, `paths` and `net` connections, `check` own-copy comparison, `subgen`, `ollama`, `subs`, `timing`, `subshare`, `find` subtitles; `live` making them piece by piece; `intro` openings and credits; `doors` which networks may come in; `tools` starting other programs with limits, on Windows inside `container` |
 | `crates/server` | The host: accounts, rooms, permissions, chat, ratings. Calls in `rpc.rs`, sign-ins and host controls in `account.rs`, who may connect in `gate.rs`, evenings in `together.rs`, the year in `wrapped.rs`, migrations in `db.rs` |
 | `crates/protocol` | Types sent over the network. `cargo test` regenerates `packages/shared-types`; never edit those by hand |
 | `crates/synchronization` | Pure timing maths, no I/O |
@@ -64,6 +64,7 @@ Then the interface tests for what you touched. They need Linux with Google Chrom
 | The small window | `node tests/ui/pip.mjs /tmp/media /tmp/shots`; its looks only on Windows |
 | Making subtitles | `node tests/ui/live.mjs /tmp/shots`; the worker: `python3 tests/subtitle_worker.py` with its packages |
 | Openings and Skip buttons | `node tests/ui/skip.mjs /tmp/shots` |
+| How programs are started, on Windows | `cargo test -p afterlight-engine --test boxed`, with `AFTERLIGHT_FFMPEG` naming the bundled `ffmpeg.exe` |
 | Subtitles found online | `node tests/ui/find.mjs /tmp/media /tmp/shots` |
 | Subtitles | `node tests/ui/subtitles.mjs` (its film: see `CONTRIBUTING.md`) |
 | Translation | `node tests/ui/translator.mjs /tmp/shots`; with real models, `tests/translate_film.mjs` |
@@ -87,7 +88,8 @@ On Windows, run what you can and open a pull request: CI runs all of these. Repo
 **Always**
 - Decide permissions on the server, never only in the interface. Test every new action as someone outside the room.
 - Change the database only by adding a migration to the end of the list in `db.rs`. Never edit an old one: people have already run it.
-- Remember that friends may run an older version. New fields in `crates/protocol` need a default.
+- Remember that friends may run another version. New fields in `crates/protocol` need a default. Raise `WIRE` and `OLDEST` there only when older apps would be unsafe, since that shuts them out.
+- FFmpeg and libmpv come from `scripts/runtime.lock`. Renew it with `scripts/fetch-runtime.sh --renew`, never by hand.
 - Start other programs only through `tools.rs`, open addresses only through `doors.rs`, and never use text from the network in a path.
 - Keep films off any path the user didn't agree to, and check received data against its hash before playing or saving it.
 - Put interface text in `tr()` or `tn()`, and add it to every file in `apps/desktop/src/locales`. Use `ms`, `pe`, `start` and `end`, not left and right.

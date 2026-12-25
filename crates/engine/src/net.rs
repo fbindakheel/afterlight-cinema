@@ -30,6 +30,10 @@ pub struct Link {
     pub clock: Mutex<ClockEstimator>,
     pub up: AtomicBool,
     addr: Mutex<String>,
+    /// The address whose version was looked at. The token goes nowhere before that.
+    sure: Mutex<Option<String>>,
+    /// One exchange of the token at a time.
+    renewing: tokio::sync::Mutex<()>,
     tx: mpsc::Sender<Value>,
     pub active: Mutex<Option<String>>,
     /// Asks for another look at which path is best.
@@ -41,7 +45,7 @@ pub struct Link {
     moving: Mutex<bool>,
 }
 
-const OLD_HOST: &str = "This host uses an older version of Afterlight Cinema, without today's protections. Ask them to update their app, then try again.";
+pub const OLD_HOST: &str = "This host uses an older version of Afterlight Cinema, without today's protections. Ask them to update their app, then try again.";
 
 /// Finds the best address that answers with the pinned certificate.
 pub async fn locate(eng: &Engine, http: &reqwest::Client, addrs: &[String]) -> Result<String> {
@@ -90,14 +94,30 @@ pub async fn post(http: &reqwest::Client, addr: &str, token: Option<&str>, metho
 
 impl Link {
     pub async fn call(&self, method: &str, v: Value) -> Result<Value> {
-        let a = self.addr.lock().clone();
+        let a = self.sure().await?;
         post(&self.http, &a, Some(&self.token()), method, &v).await
+    }
+    /// The host's address, once it showed there that it follows today's rules. Nothing about this person is sent for it.
+    async fn sure(&self) -> Result<String> {
+        let a = self.addr();
+        if self.sure.lock().as_ref() == Some(&a) {
+            return Ok(a);
+        }
+        // Any answer will do, also that nobody is signed in: it names the version.
+        let r = self.http.post(format!("https://{a}/api/ping")).json(&json!({})).timeout(Duration::from_secs(8)).send().await;
+        let r = r.map_err(|_| anyhow!("The host isn't responding. Reconnecting."))?;
+        if afterlight_server::wire_of(r.headers()) < OLDEST {
+            bail!("{OLD_HOST}");
+        }
+        *self.sure.lock() = Some(a.clone());
+        Ok(a)
     }
     pub fn token(&self) -> String {
         self.token.lock().clone()
     }
     /// Exchanges the token for a new one now and then, so that a copy of it is worth little for long.
     pub async fn renew(&self, eng: &Engine) -> Result<()> {
+        let _one = self.renewing.lock().await;
         let key = format!("renewed:{}", self.fp());
         let at = eng.store.kv(&key).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
         if (0..RENEW).contains(&(now_ms() - at)) {
@@ -145,6 +165,8 @@ impl Link {
             clock: Default::default(),
             up: false.into(),
             addr: Mutex::new(addr),
+            sure: Default::default(),
+            renewing: Default::default(),
             tx,
             active: Default::default(),
             look: Notify::new(),
@@ -162,6 +184,8 @@ impl Link {
                 Ok(()) => wait = 400,
                 Err(e) => tracing::info!("host link: {e}"),
             }
+            // Whoever answers next may run another version.
+            *self.sure.lock() = None;
             if self.up.swap(false, Ordering::SeqCst) {
                 eng.emit(json!({"t":"link","up":false}));
                 wait = 400;
@@ -225,7 +249,7 @@ impl Link {
     }
     /// Bytes per second from the host to here, over at most 4 MB and four seconds.
     pub async fn speed_test(&self) -> Result<f64> {
-        let url = format!("https://{}/speed", self.addr());
+        let url = format!("https://{}/speed", self.sure().await?);
         let mut s = self.http.get(url).bearer_auth(self.token()).send().await?.error_for_status()?.bytes_stream();
         let (mut n, mut from) = (0usize, None);
         let stop = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -245,7 +269,7 @@ impl Link {
     }
 
     async fn session(&self, eng: &Arc<Engine>, rx: &mut mpsc::Receiver<Value>) -> Result<()> {
-        let addr = self.addr();
+        let addr = self.sure().await?;
         let mut req = format!("wss://{addr}/ws").into_client_request()?;
         req.headers_mut().insert("authorization", format!("Bearer {}", self.token()).parse()?);
         req.headers_mut().insert(afterlight_server::WIRE_HEADER, WIRE.into());

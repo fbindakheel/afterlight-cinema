@@ -23,6 +23,8 @@ python3 tests/make_speech_film.py <speech.wav> /tmp/sf && node tests/ui/subtitle
 
 **Security checks** run on every change (`.github/workflows/security.yml`): known weaknesses in libraries, keys in the history, the workflows, Semgrep and CodeQL. `sudo python3 tests/attack.py` plays seven attackers against a copy in networks of its own. A release waits for all of them. When a finding is wrong, write why where the scanner reads it: `osv-scanner.toml`, `.gitleaks.toml` or `scripts/codeql_gate.py`, and in `SECURITY_AUDIT.md`. Never accept a true one.
 
+**FFmpeg and libmpv.** `scripts/runtime.lock` holds the exact builds. When upstream has deleted them, or a flaw in them is fixed, run `bash scripts/fetch-runtime.sh --renew` and commit the lock file.
+
 **Subtitle engine.** After changing its requirements, run `bash scripts/lock-worker.sh`, which writes the exact files and hashes the app installs.
 
 **Rules**

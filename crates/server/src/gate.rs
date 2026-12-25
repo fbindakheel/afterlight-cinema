@@ -1,6 +1,7 @@
 //! The first look at whoever connects, before anything is read or encrypted for them.
 //! Which networks may come in at all is decided here a second time, whatever the listening address was.
 use axum_server::accept::Accept;
+use futures_util::task::AtomicWaker;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +9,10 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 use tokio::{
@@ -44,8 +48,35 @@ struct Inside {
     any: Vec<Net>,
     open: HashMap<IpAddr, usize>,
     total: usize,
+    /// Every connection there is: the door it came through, from where, and how to end it.
+    inside: HashMap<u64, (IpAddr, IpAddr, Arc<Cut>)>,
+    next: u64,
     /// Turned away, by address: how often, when last, and why.
     refused: HashMap<IpAddr, (u64, i64, &'static str)>,
+}
+impl Inside {
+    fn may(&self, at: IpAddr, from: IpAddr) -> bool {
+        // This PC itself, on whichever of its addresses.
+        from.is_loopback() || from == at || self.allowed.get(&at).unwrap_or(&self.any).iter().any(|n| n.holds(from))
+    }
+}
+/// Ends one connection from outside, also one that became a WebSocket and that the web server no longer knows.
+#[derive(Default)]
+struct Cut {
+    now: AtomicBool,
+    reading: AtomicWaker,
+    writing: AtomicWaker,
+}
+impl Cut {
+    fn cut(&self) {
+        self.now.store(true, Ordering::SeqCst);
+        self.reading.wake();
+        self.writing.wake();
+    }
+    fn check(&self, w: &AtomicWaker, c: &Context<'_>) -> io::Result<()> {
+        w.register(c.waker());
+        if self.now.load(Ordering::SeqCst) { Err(io::ErrorKind::ConnectionAborted.into()) } else { Ok(()) }
+    }
 }
 #[derive(Clone, Default)]
 pub struct Gate(Arc<Mutex<Inside>>);
@@ -54,21 +85,22 @@ const EACH: usize = 96;
 const ALL: usize = 400;
 
 impl Gate {
-    /// Replaces who may connect to `at`. `None` closes it to everyone.
+    /// Replaces who may connect to `at`. `None` closes it to everyone. Whoever is connected and no longer may be is cut
+    /// off at once.
     pub fn allow(&self, at: IpAddr, who: Option<Vec<Net>>) {
         let mut g = self.0.lock();
         match who {
             Some(w) => g.allowed.insert(at.to_canonical(), w),
             None => g.allowed.remove(&at.to_canonical()),
         };
+        for (at, from, cut) in g.inside.values() {
+            if !g.may(*at, *from) {
+                cut.cut();
+            }
+        }
     }
     pub fn allow_any(&self, who: Vec<Net>) {
         self.0.lock().any = who;
-    }
-    /// Whether anyone but this PC may come in at all.
-    pub fn lets_others_in(&self) -> bool {
-        let g = self.0.lock();
-        !g.any.is_empty() || g.allowed.values().any(|w| !w.is_empty())
     }
     pub fn view(&self) -> Value {
         let g = self.0.lock();
@@ -90,9 +122,8 @@ impl Gate {
     fn enter(&self, at: IpAddr, from: IpAddr) -> Result<Place, &'static str> {
         let (at, from) = (at.to_canonical(), from.to_canonical());
         let mut g = self.0.lock();
-        // This PC itself, on whichever of its addresses.
         let own = from.is_loopback() || from == at;
-        if !own && !g.allowed.get(&at).unwrap_or(&g.any).iter().any(|n| n.holds(from)) {
+        if !g.may(at, from) {
             return Err("network");
         }
         let n = g.open.get(&from).copied().unwrap_or(0);
@@ -101,34 +132,46 @@ impl Gate {
         }
         g.open.insert(from, n + 1);
         g.total += 1;
-        Ok(Place(self.clone(), from))
+        g.next += 1;
+        let (id, cut) = (g.next, Arc::<Cut>::default());
+        g.inside.insert(id, (at, from, cut.clone()));
+        Ok(Place { gate: self.clone(), from, id, cut })
     }
 }
-struct Place(Gate, IpAddr);
+struct Place {
+    gate: Gate,
+    from: IpAddr,
+    id: u64,
+    cut: Arc<Cut>,
+}
 impl Drop for Place {
     fn drop(&mut self) {
-        let mut g = self.0.0.lock();
+        let mut g = self.gate.0.lock();
         g.total -= 1;
-        if let Some(n) = g.open.get_mut(&self.1) {
+        g.inside.remove(&self.id);
+        if let Some(n) = g.open.get_mut(&self.from) {
             *n -= 1;
             if *n == 0 {
-                g.open.remove(&self.1);
+                g.open.remove(&self.from);
             }
         }
     }
 }
 /// A connection that gives its place back when it ends.
-pub struct Held(TcpStream, #[allow(dead_code)] Place);
+pub struct Held(TcpStream, Place);
 impl AsyncRead for Held {
     fn poll_read(mut self: Pin<&mut Self>, c: &mut Context<'_>, b: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        self.1.cut.check(&self.1.cut.reading, c)?;
         Pin::new(&mut self.0).poll_read(c, b)
     }
 }
 impl AsyncWrite for Held {
     fn poll_write(mut self: Pin<&mut Self>, c: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> {
+        self.1.cut.check(&self.1.cut.writing, c)?;
         Pin::new(&mut self.0).poll_write(c, b)
     }
     fn poll_write_vectored(mut self: Pin<&mut Self>, c: &mut Context<'_>, b: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        self.1.cut.check(&self.1.cut.writing, c)?;
         Pin::new(&mut self.0).poll_write_vectored(c, b)
     }
     fn is_write_vectored(&self) -> bool {
@@ -273,13 +316,22 @@ mod tests {
         let first = g.enter(at, ip("192.168.1.77")).ok().unwrap();
         assert!(g.enter(at, ip("10.8.0.2")).is_err() && g.enter(at, ip("8.8.8.8")).is_err());
         assert!(g.enter(ip("10.0.0.5"), ip("192.168.1.77")).is_err(), "each door has its own list");
+        // Closing or narrowing a door ends what came through it, and leaves everyone else alone.
+        g.allow(at, Some(vec![Net { ip: ip("0.0.0.0"), bits: 0 }]));
+        let far = g.enter(at, ip("8.8.8.8")).ok().unwrap();
+        g.allow(at, Some(vec![Net { ip: at, bits: 24 }]));
+        let cut = |p: &Place| p.cut.now.load(Ordering::SeqCst);
+        assert!(cut(&far) && !cut(&first));
+        drop(far);
         assert!(g.enter(at, at).is_ok() && g.enter(ip("127.0.0.1"), ip("127.0.0.1")).is_ok());
         let l: Vec<_> = (1..EACH).map(|_| g.enter(at, ip("192.168.1.77")).ok().unwrap()).collect();
         assert!(g.enter(at, ip("192.168.1.77")).is_err(), "one address can't take every place");
         assert!(g.enter(at, ip("192.168.1.78")).is_ok());
+        g.allow(at, None);
+        assert!(cut(&first) && l.iter().all(cut));
         drop((l, first));
         assert_eq!(g.view()["open"], 0);
-        g.allow(at, None);
+        assert!(g.0.lock().inside.is_empty());
         assert!(g.enter(at, ip("192.168.1.77")).is_err());
     }
 }

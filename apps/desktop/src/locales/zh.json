@@ -1734,16 +1734,9 @@
  "That file has been moved or deleted.": "该文件已被移动或删除。",
  "The app's window is closed.": "应用窗口已关闭。",
  "The small window is closed.": "小窗口已关闭。",
- "Turn on two-step sign-in first": "请先开启两步登录",
- "Your PC stays closed until your account has it, because a password alone shouldn't guard a host. It's free and takes a minute.": "在你的账号开启两步登录之前，你的电脑会保持关闭，因为只靠密码不足以保护主机。它是免费的，一分钟就能完成。",
- "Switch to your own host to turn it on.": "切换到你自己的主机即可开启。",
  "Tailscale (recommended)": "Tailscale（推荐）",
- "Needed before friends can reach this PC. Someone who learns your password still can't sign in without your phone. Works with any free authenticator app.": "朋友能访问这台电脑之前必须开启。即使有人知道了你的密码，没有你的手机也无法登录。任何免费的验证器应用都可以使用。",
  "Ended a sign-in that was used in two places": "结束了一个在两处使用的登录",
- "Your account needs two-step sign-in before friends can join. Turn it on below.": "你的账号需要开启两步登录，朋友才能加入。请在下方开启。",
  "This host uses an older version of Afterlight Cinema, without today's protections. Ask them to update their app, then try again.": "这台主机使用的是旧版 Afterlight Cinema，没有现在的保护措施。请对方更新应用，然后重试。",
- "While friends can reach this PC, your account needs two-step sign-in. Close every network on the Security page first.": "只要朋友还能访问这台电脑，你的账号就需要两步登录。请先在“安全”页面关闭所有网络。",
- "The host still has to turn on two-step sign-in before anyone can come in.": "主机需要先开启两步登录，其他人才能进入。",
  "This host needs a newer version of Afterlight Cinema. Update the app on this PC, then try again.": "这台主机需要更新版本的 Afterlight Cinema。请更新这台电脑上的应用，然后重试。",
  "Watched once|Watched {n} times": {
   "other": "看过 {n} 次"
@@ -2061,5 +2054,8 @@
  },
  "{n} link still works.|{n} links still work.": {
   "other": "仍有 {n} 个链接有效。"
- }
+ },
+ "That's a lot of messages at once. Try again in a moment.": "一次发送的消息太多了。请稍后再试。",
+ "This list is full. Remove something first.": "此列表已满。请先移除一些内容。",
+ "That's more often than anyone can watch it.": "没有人能看这么多次。"
 }
