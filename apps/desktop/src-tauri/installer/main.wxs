@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The MSI. A template for Tauri's bundler, which fills in what stands in double braces.
+
+     One package, two ways: by default for this person only, without administrator rights;
+     with ALLUSERS=1, from an administrator's prompt, for everyone on the PC.
+     It replaces a copy made by the setup program, and never touches rooms, settings or films. -->
+<!-- Tauri marks the files it adds with this. -->
+<?define Win64 = "yes" ?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="{{product_name}}" UpgradeCode="{{upgrade_code}}" Language="!(loc.TauriLanguage)" Manufacturer="Afterlight Cinema" Version="{{version}}">
+    <!-- No InstallScope: that would settle for one of the two. "limited" means Windows doesn't ask for an administrator. -->
+    <Package Id="*" Keywords="Installer" InstallerVersion="500" Languages="0" Compressed="yes" InstallPrivileges="limited" SummaryCodepage="!(loc.TauriCodepage)" />
+    <Property Id="ALLUSERS" Value="2" Secure="yes" />
+    <Property Id="MSIINSTALLPERUSER" Value="1" Secure="yes" />
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <Property Id="AUTOLAUNCHAPP" Secure="yes" />
+    <Property Id="LAUNCHAPPARGS" Secure="yes" />
+    <!-- DESKTOPSHORTCUT=0 leaves the desktop alone. -->
+    <Property Id="DESKTOPSHORTCUT" Value="1" Secure="yes" />
+
+    <Condition Message="Afterlight Cinema needs 64-bit Windows 10 or 11.">Installed OR (VersionNT64 &gt;= 603)</Condition>
+    <!-- A beta and the version it leads to have the same number here, because Windows Installer knows no betas. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="!(loc.DowngradeErrorMessage)" />
+
+    <!-- Never two copies: Windows Installer itself doesn't see one that was installed the other way. -->
+    <Property Id="COPYFORME" Secure="yes"><RegistrySearch Id="CopyForMe" Root="HKCU" Key="Software\Afterlight Cinema" Name="ProductCode" Type="raw" Win64="yes" /></Property>
+    <Property Id="COPYFORALL" Secure="yes"><RegistrySearch Id="CopyForAll" Root="HKLM" Key="Software\Afterlight Cinema" Name="ProductCode" Type="raw" Win64="yes" /></Property>
+    <Condition Message="Afterlight Cinema is already installed for everyone on this PC. Remove that copy first, or update it as an administrator with ALLUSERS=1. Your rooms and settings stay.">Installed OR ALLUSERS = 1 OR NOT COPYFORALL</Condition>
+    <Condition Message="Afterlight Cinema is already installed for you alone. Remove that copy first, then install it for everyone. Your rooms and settings stay.">Installed OR ALLUSERS &lt;&gt; 1 OR NOT COPYFORME</Condition>
+    <!-- The command, with its quotes, that removes a copy made by the setup program. -->
+    <Property Id="SETUPCOPY" Secure="yes"><RegistrySearch Id="SetupCopy" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Afterlight Cinema" Name="UninstallString" Type="raw" Win64="yes" /></Property>
+    <!-- Only once this copy is in place. It keeps everything but the program, and only removes shortcuts and links that are its own. -->
+    <CustomAction Id="RemoveSetupCopy" Directory="INSTALLDIR" ExeCommand="[SETUPCOPY] /S" Execute="commit" Impersonate="yes" Return="ignore" />
+
+    <Media Id="1" Cabinet="app.cab" EmbedCab="yes" />
+    <Icon Id="ProductIcon" SourceFile="{{icon_path}}" />
+    <Property Id="ARPPRODUCTICON" Value="ProductIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/fbindakheel/afterlight-cinema" />
+    <SetProperty Id="ARPNOMODIFY" Value="1" After="InstallValidate" Sequence="execute" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize" />
+
+    <!-- An update goes where the last one went. -->
+    <Property Id="INSTALLDIR">
+      <RegistrySearch Id="LastDirForAll" Root="HKLM" Key="Software\Afterlight Cinema" Name="InstallDir" Type="raw" Win64="yes" />
+      <RegistrySearch Id="LastDirForMe" Root="HKCU" Key="Software\Afterlight Cinema" Name="InstallDir" Type="raw" Win64="yes" />
+    </Property>
+    <Property Id="DESKTOPSHORTCUTEXISTS" Secure="yes"><DirectorySearch Id="DesktopSearch" Path="[DesktopFolder]" Depth="0"><FileSearch Id="DesktopSearchFile" Name="{{product_name}}.lnk" /></DirectorySearch></Property>
+
+    <!-- For one person, Windows Installer turns "Program Files" into %LOCALAPPDATA%\Programs. -->
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder" Name="PFiles"><Directory Id="INSTALLDIR" Name="{{product_name}}" /></Directory>
+      <Directory Id="DesktopFolder" Name="Desktop" />
+      <Directory Id="ProgramMenuFolder" />
+      <!-- The real folders are filled in below. The checks of the build tool know the standard ones only as one person's. -->
+      <Directory Id="EitherDesktop" Name="Desktop">
+        <Component Id="DesktopShortcut" Guid="*" Win64="yes">
+          <Condition>(DESKTOPSHORTCUT = 1 AND NOT WIX_UPGRADE_DETECTED) OR DESKTOPSHORTCUTEXISTS</Condition>
+          <Shortcut Id="DesktopLink" Name="{{product_name}}" Target="[#Path]" Icon="ProductIcon" WorkingDirectory="INSTALLDIR"><ShortcutProperty Key="System.AppUserModel.ID" Value="{{bundle_id}}" /></Shortcut>
+          <RegistryValue Root="HKMU" Key="Software\Afterlight Cinema" Name="Desktop Shortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+      <Directory Id="EitherStartMenu" Name="Programs">
+        <Component Id="StartMenuShortcut" Guid="*" Win64="yes">
+          <Shortcut Id="StartMenuLink" Name="{{product_name}}" Target="[#Path]" Icon="ProductIcon" WorkingDirectory="INSTALLDIR"><ShortcutProperty Key="System.AppUserModel.ID" Value="{{bundle_id}}" /></Shortcut>
+          <RegistryValue Root="HKMU" Key="Software\Afterlight Cinema" Name="Start Menu Shortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+    <SetDirectory Id="EitherDesktop" Value="[DesktopFolder]" Sequence="both" />
+    <SetDirectory Id="EitherStartMenu" Value="[ProgramMenuFolder]" Sequence="both" />
+
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="Path" Guid="{{path_component_guid}}" Win64="yes"><File Id="Path" Source="{{main_binary_path}}" KeyPath="yes" Checksum="yes" /></Component>
+      <Component Id="RegistryEntries" Guid="*" Win64="yes">
+        <RegistryKey Root="HKMU" Key="Software\Afterlight Cinema">
+          <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+          <RegistryValue Name="ProductCode" Type="string" Value="[ProductCode]" />
+        </RegistryKey>
+        {{#each deep_link_protocols as |protocol| ~}}
+        <RegistryKey Root="HKMU" Key="Software\Classes\\{{protocol}}">
+          <RegistryValue Type="string" Name="URL Protocol" Value="" />
+          <RegistryValue Type="string" Value="URL:Afterlight Cinema invitation" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#Path]&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#Path]&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        {{/each~}}
+        <RemoveFolder Id="RemoveInstallDir" Directory="INSTALLDIR" On="uninstall" />
+      </Component>
+      {{#each binaries as |bin| ~}}
+      <Component Id="{{bin.id}}" Guid="{{bin.guid}}" Win64="yes"><File Id="Bin_{{bin.id}}" Source="{{bin.path}}" KeyPath="yes" /></Component>
+      {{/each~}}
+      {{resources}}
+    </DirectoryRef>
+
+    <Feature Id="MainProgram" Title="{{product_name}}" Description="!(loc.InstallAppFeature)" Level="1" ConfigurableDirectory="INSTALLDIR" AllowAdvertise="no" Absent="disallow">
+      <ComponentRef Id="Path" />
+      <ComponentRef Id="RegistryEntries" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+      {{#each binaries as |bin| ~}}
+      <ComponentRef Id="{{bin.id}}" />
+      {{/each~}}
+      {{#each resource_file_ids as |id| ~}}
+      <ComponentRef Id="{{id}}" />
+      {{/each~}}
+    </Feature>
+
+    {{#if download_bootstrapper}}
+    <!-- WebView2 is part of Windows 11 and of an updated Windows 10. Where it is missing, Microsoft's own installer fetches it. -->
+    <Property Id="WEBVIEW2" Secure="yes">
+      <RegistrySearch Id="WebView2All" Root="HKLM" Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" Name="pv" Type="raw" Win64="no" />
+      <RegistrySearch Id="WebView2Me" Root="HKCU" Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" Name="pv" Type="raw" />
+    </Property>
+    <CustomAction Id="FetchWebView2" Directory="INSTALLDIR" Execute="deferred" Impersonate="yes" Return="check" ExeCommand='powershell.exe -NoProfile -WindowStyle Hidden [\[]Net.ServicePointManager[\]]::SecurityProtocol = [\[]Net.SecurityProtocolType[\]]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "$env:TEMP\MicrosoftEdgeWebview2Setup.exe"; Start-Process -FilePath "$env:TEMP\MicrosoftEdgeWebview2Setup.exe" -ArgumentList ({{webview_installer_args}} &apos;/install&apos;) -Wait' />
+    {{/if}}
+    <CustomAction Id="LaunchApplication" Impersonate="yes" FileKey="Path" ExeCommand="[LAUNCHAPPARGS]" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      {{#if download_bootstrapper}}
+      <Custom Action="FetchWebView2" Before="InstallFinalize">NOT REMOVE AND NOT WEBVIEW2</Custom>
+      {{/if}}
+      <Custom Action="RemoveSetupCopy" After="CreateShortcuts">SETUPCOPY AND NOT REMOVE</Custom>
+      <Custom Action="LaunchApplication" After="InstallFinalize">AUTOLAUNCHAPP AND NOT REMOVE</Custom>
+    </InstallExecuteSequence>
+
+    {{#if banner_path}}<WixVariable Id="WixUIBannerBmp" Value="{{banner_path}}" />{{/if}}
+    {{#if dialog_image_path}}<WixVariable Id="WixUIDialogBmp" Value="{{dialog_image_path}}" />{{/if}}
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchApp)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <UIRef Id="WixUI_InstallDir" />
+    <UI>
+      <Dialog Id="ShortcutDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Shortcuts" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Afterlight is always in the Start menu." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Desktop" Type="CheckBox" X="20" Y="60" Width="290" Height="17" Property="DESKTOPSHORTCUT" CheckBoxValue="1" Text="Also put it on the &amp;desktop" />
+        <Control Id="Scope" Type="Text" X="20" Y="90" Width="320" Height="40" NoPrefix="yes" Text="It is installed for you only and needs no administrator. Your rooms, settings and films are kept whenever you update or remove it." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)"><Publish Event="NewDialog" Value="InstallDirDlg">1</Publish></Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)"><Publish Event="NewDialog" Value="VerifyReadyDlg">1</Publish></Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)"><Publish Event="SpawnDialog" Value="CancelDlg">1</Publish></Control>
+      </Dialog>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="2">NOT Installed</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="ShortcutDlg" Order="5">WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID = "1"</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="ShortcutDlg" Order="4">NOT Installed</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed</Publish>
+    </UI>
+  </Product>
+</Wix>

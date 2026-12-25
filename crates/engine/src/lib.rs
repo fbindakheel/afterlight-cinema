@@ -1,10 +1,15 @@
 //! The Afterlight desktop engine. The Tauri shell and the test bridge are thin layers over
 //! [`Engine::dispatch`] (requests) and [`Engine::subscribe`] (events).
 pub mod check;
+pub mod find;
+mod intro;
+mod live;
 pub mod media;
 pub mod net;
+pub mod ollama;
 pub mod paths;
 pub mod player;
+pub mod quality;
 pub mod session;
 pub mod store;
 pub mod subgen;
@@ -13,6 +18,8 @@ pub mod subshare;
 pub mod timing;
 pub mod tls;
 pub mod transfer;
+pub mod update;
+pub mod usage;
 
 use afterlight_protocol::*;
 use anyhow::{Context, Result, anyhow, bail};
@@ -49,8 +56,25 @@ pub struct Engine {
     pub store: Store,
     pub dirs: Dirs,
     pub transfers: Transfers,
+    pub quality: quality::Encoders,
+    pub(crate) usage: usage::Usage,
+    pub updates: update::Updates,
+    pub finder: find::Finder,
+    /// The invitation waiting for an answer, and how many were clicked: an answer names the one it is for.
+    clicked: Mutex<(u64, Option<String>)>,
+    /// Rooms waiting to have their openings looked for, and how long after sharing that starts, in ms.
+    intro_rooms: intro::Rooms,
+    pub intro_wait: std::sync::atomic::AtomicU64,
+    rt: tokio::runtime::Handle,
+    /// Bytes of memory for models, for tests. Zero means what this PC has.
+    pub ai_memory: std::sync::atomic::AtomicU64,
+    intro_slot: tokio::sync::Mutex<()>,
+    #[allow(clippy::type_complexity)]
+    pub(crate) offers: Mutex<HashMap<String, (std::time::Instant, Vec<quality::Rung>, bool)>>,
     pub play: session::Playing,
     pub mpv_options: Vec<(String, String)>,
+    /// Makes this PC's clock wrong by so many milliseconds. Only tests set it.
+    pub skew: std::sync::atomic::AtomicI64,
     ev: broadcast::Sender<Value>,
     link: Mutex<Option<Current>>,
     host: tokio::sync::Mutex<Option<afterlight_server::Running>>,
@@ -63,7 +87,7 @@ pub struct Engine {
     share_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
     share_slot: Semaphore,
     pub(crate) subjobs: Mutex<HashMap<String, Value>>,
-    pub(crate) sub_cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub(crate) sub_cancel: Mutex<HashMap<String, Arc<subgen::Flags>>>,
     pub(crate) ai_slot: Semaphore,
     pub(crate) syncs: Mutex<HashMap<String, subshare::Sync>>,
     pub(crate) sync_slot: Semaphore,
@@ -71,6 +95,7 @@ pub struct Engine {
     pub(crate) sub_bodies: Mutex<Vec<(String, String, String)>>,
     pub(crate) runtime_lock: tokio::sync::Mutex<()>,
     pub(crate) installs: Mutex<HashMap<String, Value>>,
+    pub(crate) talked: Mutex<subgen::Talked>,
     pub(crate) busy: Mutex<HashSet<String>>,
     pub(crate) tail: tokio::sync::Mutex<Option<(std::time::Instant, paths::Tailscale)>>,
     pub(crate) tail_direct: Mutex<Option<bool>>,
@@ -132,12 +157,26 @@ impl Engine {
         for d in [&dirs.data, &dirs.cache] {
             std::fs::create_dir_all(d)?;
         }
+        // Pieces of lower qualities are only worth keeping while the app runs.
+        let _ = std::fs::remove_dir_all(dirs.cache.join("quality"));
         let store = Store::open(&dirs.data)?;
         let e = Arc::new(Engine {
             store,
             dirs,
             mpv_options,
+            skew: 0.into(),
             transfers: Default::default(),
+            quality: Default::default(),
+            usage: Default::default(),
+            updates: Default::default(),
+            finder: Default::default(),
+            clicked: Default::default(),
+            intro_rooms: Default::default(),
+            intro_wait: 15_000.into(),
+            rt: tokio::runtime::Handle::current(),
+            ai_memory: 0.into(),
+            intro_slot: Default::default(),
+            offers: Default::default(),
             play: Default::default(),
             ev: broadcast::channel(1024).0,
             link: Default::default(),
@@ -159,6 +198,7 @@ impl Engine {
             ai_slot: Semaphore::new(1),
             runtime_lock: Default::default(),
             installs: Default::default(),
+            talked: Default::default(),
             busy: Default::default(),
             tail: Default::default(),
             tail_direct: Default::default(),
@@ -180,6 +220,7 @@ impl Engine {
                 let _ = e2.connect(&h.fp).await;
             }
             e2.transfers_restore();
+            e2.subs_resume().await;
             e2.trim_cache();
         });
         // Transfer figures move only while something is moving.
@@ -188,6 +229,8 @@ impl Engine {
             loop {
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 let Some(e) = w.upgrade() else { break };
+                e.quality_tidy();
+                e.usage.rest();
                 if e.transfers
                     .map
                     .lock()
@@ -393,6 +436,24 @@ impl Engine {
         self.emit(json!({"t":"host"}));
         Ok(())
     }
+    /// The shell hands over whatever Windows started the app with. Only an invitation is kept, and it is never logged.
+    pub fn clicked<S: AsRef<str>>(&self, args: impl IntoIterator<Item = S>) {
+        let is = |s: &S| s.as_ref().get(..11).is_some_and(|h| h.eq_ignore_ascii_case("afterlight:"));
+        let Some(s) = args.into_iter().find(is) else { return };
+        // An empty one stands for a damaged link, so the person hears why nothing happens.
+        let link = InviteLink::decode(s.as_ref()).map(|l| l.encode()).unwrap_or_default();
+        {
+            let mut c = self.clicked.lock();
+            *c = (c.0 + 1, Some(link));
+        }
+        self.emit(json!({"t": "invite"}));
+    }
+    fn invite_look(&self, n: u64, s: &str) -> Value {
+        let Some(l) = InviteLink::decode(s) else { return json!({"n": n, "bad": true}) };
+        let h = self.store.hosts().into_iter().find(|h| h.fp == l.f);
+        json!({"n": n, "link": s, "host": h.as_ref().map(|h| &h.name), "known": h.is_some() && self.store.secret(&l.f).is_some(),
+            "own": h.as_ref().is_some_and(|h| h.own), "here": self.link().is_ok_and(|c| c.fp() == l.f), "at": l.h[0]})
+    }
     fn invite_link(&self, code: &str) -> Result<String> {
         let l = self.link()?;
         let h = l.host.lock().clone();
@@ -426,7 +487,7 @@ impl Engine {
         } else {
             "lan"
         };
-        json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "reach": reach, "tailscale": self.tailscale().await, "public_hosting": s.public_hosting, "up_limit": s.up_limit_kbps, "uploads": self.uploads_view(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.0)})
+        json!({"running": running, "enabled": s.host_enabled, "port": s.host_port, "public_addr": s.public_addr, "people": people, "addresses": addrs, "reach": reach, "tailscale": self.tailscale().await, "public_hosting": s.public_hosting, "up_limit": s.up_limit_kbps, "uploads": self.uploads_view(), "encoders": self.encoders_view(), "max_encoders": s.max_encoders, "usage": self.usage.now(), "sent": self.transfers.up.total.load(SeqCst), "peer_port": self.peer.lock().as_ref().map(|p| p.0)})
     }
     /// Runs only when the user presses the button: asks the router to forward the two ports.
     async fn open_ports(&self) -> Result<Value> {
@@ -599,6 +660,9 @@ impl Engine {
         {
             self.subs_start(m, false);
         }
+        if kind == "video" {
+            self.intro_soon(room);
+        }
         Ok(())
     }
 
@@ -672,6 +736,23 @@ impl Engine {
                 self.store.save_settings(&s)?;
                 ok()
             }
+            // An invitation somebody clicked. Nothing is contacted until the person says yes.
+            "invite.waiting" => Ok(match &*self.clicked.lock() {
+                (n, Some(s)) => self.invite_look(*n, s),
+                _ => Value::Null,
+            }),
+            "invite.dismiss" => {
+                #[derive(Deserialize)]
+                struct A {
+                    n: u64,
+                }
+                let (a, mut c): (A, _) = (arg(v)?, self.clicked.lock());
+                // One that was clicked since then still waits.
+                if c.0 == a.n {
+                    c.1 = None;
+                }
+                ok()
+            }
             "conn.join" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -685,6 +766,10 @@ impl Engine {
                 }
                 let a: A = arg(v)?;
                 let l = InviteLink::decode(&a.link);
+                // Short codes hold no more than letters, digits and dashes.
+                if l.is_none() && a.link.trim().len() > 16 {
+                    bail!("That invitation link isn't complete. Copy the whole link, or ask for a new one.");
+                }
                 if let Some(l) = &l {
                     let known = self.store.hosts().iter().any(|h| h.fp == l.f) && self.store.secret(&l.f).is_some();
                     let on = self.link().is_ok_and(|c| c.fp() == l.f);
@@ -764,7 +849,11 @@ impl Engine {
                 let a: A = arg(v)?;
                 let r = self.link()?.call("invite.create", json!({"room": a.room, "hours": a.hours, "uses": a.uses})).await?;
                 let c = r["code"].as_str().unwrap_or("");
-                Ok(json!({"code": c, "link": self.invite_link(c)?, "expires": r["expires"]}))
+                let link = self.invite_link(c)?;
+                // Discord and some others only make web addresses clickable. The page opens the app; what follows # stays in the browser.
+                let web = option_env!("AFTERLIGHT_JOIN_PAGE").filter(|p| p.starts_with("https://") && p.ends_with("/join/"));
+                let web = web.map(|p| link.replacen("afterlight://join/", &format!("{p}#"), 1));
+                Ok(json!({"code": c, "link": link, "web": web, "expires": r["expires"]}))
             }
 
             "host.status" => Ok(self.host_status().await),
@@ -914,6 +1003,8 @@ impl Engine {
             }
             "watch.state" => Ok(self.watch_view()),
             "watch.options" => self.watch_options().await,
+            "watch.qualities" => self.watch_qualities().await,
+            "watch.quality" => self.watch_quality(v["quality"].as_str().unwrap_or("")),
             "watch.how" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -1035,7 +1126,19 @@ impl Engine {
             "subs.cancel" => {
                 let a: Id = arg(v)?;
                 if let Some(c) = self.sub_cancel.lock().get(&a.id) {
-                    c.store(true, SeqCst);
+                    c.cancel.store(true, SeqCst);
+                }
+                ok()
+            }
+            "subs.pause" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    on: bool,
+                }
+                let a: A = arg(v)?;
+                if let Some(c) = self.sub_cancel.lock().get(&a.id) {
+                    c.pause.store(a.on, SeqCst);
                 }
                 ok()
             }
@@ -1079,6 +1182,11 @@ impl Engine {
                 }
                 self.link()?.call("sub.put", json!({"media": a.media, "lang": a.lang, "format": "srt", "origin": "edited", "detail": a.detail, "flagged": 0, "cues": c.len(), "body": subs::to_srt(&c)})).await
             }
+            "intro.find" => {
+                let a: RoomA = arg(v)?;
+                self.intro_find(&a.room).await
+            }
+            m if m.starts_with("subs.find") => self.find_call(m, v).await,
             m if m.starts_with("subs.local")
                 || m.starts_with("subs.sync")
                 || matches!(m, "subs.import" | "subs.time" | "subs.share" | "subs.peek") =>
@@ -1111,7 +1219,37 @@ impl Engine {
                 subgen::atomic_write(&p, body.as_bytes())?;
                 Ok(json!({"path": p}))
             }
+            // A picture or table of someone's own year, saved beside their downloads because they pressed the button.
+            "recap.save" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    kind: String,
+                    data: String,
+                }
+                let a: A = arg(v)?;
+                let b = B64.decode(a.data).context("That file couldn't be read.")?;
+                let right = match a.kind.as_str() {
+                    "png" => b.starts_with(b"\x89PNG"),
+                    "csv" | "json" => std::str::from_utf8(&b).is_ok(),
+                    _ => false,
+                };
+                if !right || b.len() > 20_000_000 {
+                    bail!("That file couldn't be read.");
+                }
+                let d = self.download_dir();
+                std::fs::create_dir_all(&d)?;
+                let name = transfer::safe_name(&a.name);
+                let p = (1..1000)
+                    .map(|n| d.join(if n == 1 { format!("{name}.{}", a.kind) } else { format!("{name} ({n}).{}", a.kind) }))
+                    .find(|p| !p.exists())
+                    .context("There are too many of these in that folder already.")?;
+                subgen::atomic_write(&p, &b)?;
+                Ok(json!({"path": p}))
+            }
             "ai.status" => Ok(self.ai_status().await),
+            "ai.diagnose" => Ok(self.ai_diagnose().await),
+            "ai.test" => self.ai_test().await,
             "ai.install" => {
                 let a: Id = arg(v)?;
                 self.install_model(&a.id)?;
@@ -1143,6 +1281,7 @@ impl Engine {
                 self.emit(json!({"t":"settings"}));
                 ok()
             }
+            m if m.starts_with("update.") => self.update_call(m, v).await,
             _ => bail!("Unknown method {method}."),
         }
     }

@@ -91,6 +91,10 @@ pub struct Settings {
     pub person_up_kbps: u32,
     /// How this person usually watches: a `How` in lower case, or empty to be asked every time.
     pub watch_how: String,
+    /// For streams: `auto`, `original`, or the largest height, such as `720`.
+    pub quality: String,
+    /// Lower-quality versions this PC makes for friends at the same time. 0 turns that off.
+    pub max_encoders: u32,
     pub parallel_downloads: u32,
     /// Off by default: serving copies you downloaded uses your upload bandwidth.
     pub serve_downloads: bool,
@@ -107,7 +111,21 @@ pub struct Settings {
     pub ollama_model: String,
     pub ai_device: String,
     pub low_resource: bool,
+    /// Listen to shared episodes for the opening and ending they have in common.
+    pub find_intros: bool,
     pub detached_window: bool,
+    /// Days between looking for a new version. 0 means never by itself.
+    pub update_every: u32,
+    /// `stable`, `beta`, or empty: whatever kind is running now.
+    pub update_channel: String,
+    pub update_last: i64,
+    pub update_later: i64,
+    pub update_skip: String,
+    /// The version an installer was started for, to see on the next start whether it arrived.
+    pub update_to: String,
+    /// Where the small window was last, in screen pixels: left, top, width, height.
+    pub pip: Option<[i32; 4]>,
+    pub pip_top: bool,
     /// Free-form interface preferences (appearance, subtitle style, shortcuts), owned by the UI.
     pub ui: serde_json::Value,
 }
@@ -119,6 +137,8 @@ impl Default for Settings {
             up_limit_kbps: 0,
             person_up_kbps: 0,
             watch_how: String::new(),
+            quality: "auto".into(),
+            max_encoders: 2,
             parallel_downloads: 2,
             serve_downloads: false,
             cache_gb: 30,
@@ -133,7 +153,16 @@ impl Default for Settings {
             ollama_model: String::new(),
             ai_device: "auto".into(),
             low_resource: false,
+            find_intros: true,
             detached_window: false,
+            update_every: 1,
+            update_channel: String::new(),
+            update_last: 0,
+            update_later: 0,
+            update_skip: String::new(),
+            update_to: String::new(),
+            pip: None,
+            pip_top: true,
             ui: serde_json::json!({}),
         }
     }

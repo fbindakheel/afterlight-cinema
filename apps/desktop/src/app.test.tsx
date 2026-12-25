@@ -1,3 +1,4 @@
+import { skipAt } from "./lib/skip";
 import { demand, netText, standing } from "./features/watch";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -19,18 +20,26 @@ beforeAll(() => {
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", { get(this: HTMLElement) { return this.className.includes?.("overflow-y-auto") ? 800 : 100; } }); Object.defineProperty(HTMLElement.prototype, "offsetWidth", { value: 1200 });
 });
 const user = (id: string, n: string) => ({ id, username: n.toLowerCase(), display_name: n, avatar: null, status: "", online: true });
-const film: Media = { id: "m1", room: "r1", hash: "h1", size: 4_200_000_000, name: "Film.mkv", kind: "video", title: "رحلة الملح", season: null, episode: null, year: 2021, uploader: "u1", created: Date.now(), online_sources: ["u1"], all_sources: ["u1"], subs: [{ id: "s1", lang: "ar", format: "srt", origin: "translated", detail: "", flagged: 3, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null }, { id: "s2", lang: "ar", format: "ass", origin: "embedded", detail: "", flagged: 0, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null }, { id: "s3", lang: "en", format: "srt", origin: "asr", detail: "", flagged: 0, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null }], info: { duration: 7000, width: 3840, height: 2160, vcodec: "hevc", acodec: "eac3", hdr: "HDR10", audio: [], text: [], chapters: 0 }, intro: null, credits: null, rating: null, my_rating: null };
+const film: Media = { id: "m1", room: "r1", hash: "h1", size: 4_200_000_000, name: "Film.mkv", kind: "video", title: "رحلة الملح", season: null, episode: null, year: 2021, uploader: "u1", created: Date.now(), online_sources: ["u1"], all_sources: ["u1"], subs: [{ id: "s1", lang: "ar", format: "srt", origin: "translated", detail: "", flagged: 3, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null, part: null }, { id: "s2", lang: "ar", format: "ass", origin: "embedded", detail: "", flagged: 0, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null, part: null }, { id: "s3", lang: "en", format: "srt", origin: "asr", detail: "", flagged: 0, cues: 90, by: "", rev: 1, pieces: [], shift: 0, confidence: null, part: null }], info: { duration: 7000, width: 3840, height: 2160, vcodec: "hevc", acodec: "eac3", hdr: "HDR10", audio: [], text: [], chapters: 0 }, intro: null, credits: null, marks: { intro_sure: null, credits_sure: null, credits_end: null, intro_by_hand: false, credits_by_hand: false }, rating: null, my_rating: null };
 // No "rules" here, as from a host that hasn't been updated: the app fills them in.
-const room = (o: Partial<Room> = {}): Room => ({ id: "r1", name: "Thursday", description: "", artwork: null, temporary: false, has_password: false, member_limit: 20, autoplay: true, smart_pause: true, pause_on_leave: false, my_role: "member", queue: [], server_time: 0, perms: { upload: "member", download: "member", play: "member", pause: "member", seek: "member", queue: "member", delete_media: "moderator", invite: "member", manage: "moderator", voice: "member" }, members: [{ user: user("u1", "Layla"), role: "owner", ready: "ready", progress: 1, in_room: true, in_voice: false, muted: false, deafened: false, watch: { how: null, stage: "", speed: 0, eta: null }, lost: null, net: null }, { user: user("u2", "Omar"), role: "member", ready: "buffering", progress: 1, in_room: true, in_voice: false, muted: false, deafened: false, watch: { how: null, stage: "", speed: 0, eta: null }, lost: null, net: null }], playback: { media: null, position: 0, paused: true, speed: 1, at: 0, rev: 1, host: "u1", holding: [], lobby: false }, ...o } as Room);
+const room = (o: Partial<Room> = {}): Room => ({ id: "r1", name: "Thursday", description: "", artwork: null, temporary: false, has_password: false, member_limit: 20, autoplay: true, smart_pause: true, pause_on_leave: false, my_role: "member", queue: [], server_time: 0, perms: { upload: "member", download: "member", play: "member", pause: "member", seek: "member", queue: "member", delete_media: "moderator", invite: "member", manage: "moderator", voice: "member" }, members: [{ user: user("u1", "Layla"), role: "owner", ready: "ready", progress: 1, in_room: true, in_voice: false, muted: false, deafened: false, watch: { how: null, stage: "", speed: 0, eta: null }, lost: null, net: null }, { user: user("u2", "Omar"), role: "member", ready: "buffering", progress: 1, in_room: true, in_voice: false, muted: false, deafened: false, watch: { how: null, stage: "", speed: 0, eta: null }, lost: null, net: null }], playback: { media: null, position: 0, paused: true, speed: 1, at: 0, rev: 1, host: "u1", holding: [], lobby: false, starters: [], by_hand: false }, ...o } as Room);
 let r: Room, m: Media, signedIn: boolean;
 beforeEach(() => { calls.length = 0; r = room(); m = film; signedIn = true; answer = (q) => ({ "subs.sync.list": [], "subs.local": [], "cat.shelf": { items: [], more: false, notes: [] }, "cat.status": { tmdb: false }, "cat.media": { card: null, options: [], asked: false }, "media.frame": null, "conn.status": { current: signedIn ? { fp: "f", name: "Layla's cinema", user: "u2", username: "omar", own: false, up: true, rtt: 5 } : null, hosts: [] }, "settings.get": { settings: { ui: { setup: true } } }, "subs.jobs": [], "room.list": [{ id: "r1", name: "Thursday", description: "", artwork: null, temporary: false, member_count: 2, online: [], unread: 3, now_playing: null, now_playing_media: null, playing: false }], "room.get": r, "watch.open": r, "media.list": [m], "chat.list": [], "dl.list": { items: [], dir: "D:\\Films", free: 9e11 }, "local.files": [], "library.list": [], "watch.state": { media: null }, "dl.asks": [], "net.now": { net: { kind: "" }, tailscale: { state: "missing" } }, "share.list": [], "friends": [], "party.list": [], "history.list": [], "media.recent": [], "player.tracks": { tracks: [], chapters: [] }, "media.thumb": null } as Record<string, unknown>)[q] ?? {}; });
 afterEach(async () => { cleanup(); const s = await import("./lib/state"); s.qc.clear(); s.useApp.setState({ page: { p: "home" }, watching: false, up: false, toasts: [], player: { media: null }, watch: { media: null }, solo: null, prefs: s.defaults }); });
-async function start() { const [{ App }, s] = await Promise.all([import("./main"), import("./lib/state")]); s.startEvents(); render(<QueryClientProvider client={s.qc}><Tooltip.Provider><App /></Tooltip.Provider></QueryClientProvider>); return s; }
+async function start() { const [{ App }, s] = await Promise.all([import("./app"), import("./lib/state")]); s.startEvents(); render(<QueryClientProvider client={s.qc}><Tooltip.Provider><App /></Tooltip.Provider></QueryClientProvider>); return s; }
 async function open() { const s = await start(); await userEvent.click(await screen.findByRole("button", { name: /My Rooms, 3/ })); await userEvent.click(await screen.findByText("3 members", { exact: false }).catch(() => screen.findByText("2 members"))); await screen.findByRole("heading", { name: "رحلة الملح" }).catch((e: Error) => { throw new Error("TEXT " + document.body.textContent + calls.map((c) => c.m).join() + e.message.slice(0, 80)); }); return s; }
 
 describe("formatting", () => {
   it("reads naturally", () => { expect(clock(3725)).toBe("1:02:05"); expect(clock(65)).toBe("1:05"); expect(span(5400)).toBe("1 h 30 min"); expect(fullTitle({ title: "A", season: 2, episode: 5 })).toBe("A · S2 E5"); });
   it("prefers the file's own subtitles over machine translation", () => { expect(bestSub(film, "ar")?.id).toBe("s2"); expect(bestSub(film, "fr")).toBeUndefined(); });
+  it("offers to skip only at the right moment, and admits when it isn't sure", () => {
+    const x: Media = { ...film, intro: [60, 150], credits: 1300 }, at = (v: Media, t: number, next = false) => skipAt(v, t, next)?.label, k = film.marks;
+    expect(at(x, 59)).toBeUndefined(); expect(skipAt(x, 60, false)).toEqual({ label: "Skip intro", to: 150 }); expect(at(x, 149.5)).toBeUndefined();
+    expect(at({ ...x, marks: { ...k, intro_sure: 62 } }, 70)).toBe("Skip intro?"); expect(at({ ...x, marks: { ...k, intro_sure: 82 } }, 70)).toBe("Skip intro"); expect(at({ ...x, marks: { ...k, intro_sure: 62, intro_by_hand: true } }, 70)).toBe("Skip intro");
+    expect(at(x, 1310)).toBeUndefined(); expect(skipAt(x, 1310, true)).toEqual({ label: "Next episode", to: null });
+    const after = { ...x, marks: { ...k, credits_end: 1380, credits_sure: 90 } }; expect(skipAt(after, 1310, true)).toEqual({ label: "Skip credits", to: 1380 }); expect(at(after, 1390, true)).toBeUndefined();
+    expect(at({ ...x, marks: undefined } as unknown as Media, 70)).toBe("Skip intro");
+  });
   it("ranks roles", () => { expect(can("member", "moderator")).toBe(false); expect(can("owner", "moderator")).toBe(true); });
 });
 const net = (kind: string, speed: number | null) => ({ kind, rtt: 18, jitter: 2, speed, drops: 0, at: 0 });
@@ -50,6 +59,14 @@ describe("watching together", () => {
   });
 });
 describe("app", () => {
+  it("doesn't ask again about an invitation that was answered while the list was being refreshed", async () => {
+    const link = { n: 1, link: "afterlight://join/abc", host: "Layla's cinema", known: true, own: false, here: true, at: "" }, usual = answer; let waiting: object | null = link, late: (() => void) | undefined;
+    answer = (q, p) => { if (q === "invite.dismiss") { waiting = null; return {}; } if (q !== "invite.waiting") return usual(q, p); const now = waiting; return late === undefined ? now : new Promise((done) => { late = () => done(now); }); };
+    await start(); await screen.findByText("You're invited"); late = () => {}; await act(async () => fire({ t: "invite" })); await waitFor(() => expect(calls.filter((c) => c.m === "invite.waiting").length).toBeGreaterThan(1));
+    await userEvent.click(screen.getByRole("button", { name: "Not now" })); await act(async () => { late!(); await new Promise((d) => setTimeout(d, 30)); });
+    expect(screen.queryByText("You're invited")).toBeNull(); expect(calls.find((c) => c.m === "invite.dismiss")?.p).toEqual({ n: 1 });
+    waiting = { ...link, n: 2 }; late = undefined; await act(async () => fire({ t: "invite" })); await screen.findByText("You're invited");
+  });
   it("asks for an account when a link is from a new host", async () => {
     signedIn = false; const base = answer; answer = (q, p) => (q === "conn.join" ? (p.username ? { id: "r1" } : { needs: "account" }) : base(q, p));
     await start(); await userEvent.click(await screen.findByText("Join a friend")); await userEvent.type(screen.getByLabelText(/Invitation link/), "afterlight://join/abc"); await userEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -62,7 +79,7 @@ describe("app", () => {
   it("respects permissions", async () => { r = room({ perms: { ...room().perms, play: "moderator", upload: "owner" } }); await open(); expect(screen.queryByRole("button", { name: /for everyone/ })).toBeNull(); expect(screen.queryByRole("button", { name: "Share files" })).toBeNull(); });
   it("asks for this PC's basics once, then opens the app", async () => {
     const base = answer; answer = (q, p) => q === "settings.get" ? { settings: { ui: {}, asr_model: "x" }, download_dir: "C:/Films", data_dir: "" } : q === "ai.status" ? { models: [], installs: {} } : q === "host.status" ? { running: true, reach: "lan" } : base(q, p);
-    const { App } = await import("./main"); const { qc, useApp, defaults } = await import("./lib/state"); qc.clear(); useApp.setState({ up: true, prefs: defaults, page: { p: "home" }, watching: false });
+    const { App } = await import("./app"); const { qc, useApp, defaults } = await import("./lib/state"); qc.clear(); useApp.setState({ up: true, prefs: defaults, page: { p: "home" }, watching: false });
     render(<QueryClientProvider client={qc}><Tooltip.Provider><App /></Tooltip.Provider></QueryClientProvider>);
     expect(await screen.findByText("C:/Films")).toBeTruthy(); expect(await screen.findByText("Home network only")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Done" })); await waitFor(() => expect(screen.queryByText("Set up this PC")).toBeNull()); expect(useApp.getState().prefs.setup).toBe(true);
@@ -89,5 +106,16 @@ describe("app", () => {
     await waitFor(() => expect(calls.find((c) => c.m === "player.subs")?.p).toMatchObject({ primary: { id: "s2" }, secondary: null }));
     act(() => s.useApp.getState().setPrefs({ subs: "ar+en" })); await waitFor(() => expect(calls.filter((c) => c.m === "player.subs").at(-1)?.p).toMatchObject({ primary: { id: "s2" }, secondary: { id: "s3" } }));
     expect(calls.some((c) => c.m === "play" && ["aid", "sid", "volume"].includes(String(c.p.action)))).toBe(false);
+  });
+  it("counts down by the room's clock, not this PC's", async () => {
+    // This PC's clock is five seconds behind the host's. By the host's clock the film has just started.
+    await open(); const pb = { ...r.playback, media: "m1", paused: false, rev: 2, at: Date.now() + 5000, starters: ["u1", "u2"] }; r = { ...r, playback: pb };
+    const tick = (o: object) => act(() => fire({ t: "player", media: "m1", position: 0, duration: 7000, paused: false, ready: true, buffering: false, drift: 0, at: Date.now(), starts_in: null, ...o }));
+    act(() => fire({ t: "playback", room: "r1", playback: pb })); tick({ position: 0.4 });
+    await screen.findByRole("button", { name: "Pause" }); expect(screen.queryByText("Starting together")).toBeNull();
+    // Still to come by the host's clock, whatever this PC's clock says.
+    const early = { ...pb, rev: 3, at: Date.now() - 60_000 }; r = { ...r, playback: early }; act(() => fire({ t: "playback", room: "r1", playback: early })); tick({ paused: true, starts_in: 4200 });
+    expect(await screen.findByText("Starting together")).toBeTruthy(); expect(screen.getByRole("timer").textContent).toMatch(/^[45]$/);
+    tick({ paused: false, starts_in: null }); await waitFor(() => expect(screen.queryByText("Starting together")).toBeNull());
   });
 });

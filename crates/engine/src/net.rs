@@ -32,6 +32,8 @@ pub struct Link {
     /// Asks for another look at which path is best.
     pub look: Notify,
     pub drops: AtomicU32,
+    /// Tests make this PC's clock wrong by so many milliseconds.
+    skew: i64,
     /// The connection is being moved to a better path on purpose.
     moving: Mutex<bool>,
 }
@@ -90,7 +92,11 @@ impl Link {
         let _ = self.tx.try_send(v);
     }
     pub fn server_now(&self) -> f64 {
-        now_ms() as f64 + self.clock.lock().offset()
+        self.local_now() as f64 + self.clock.lock().offset()
+    }
+    /// This PC's own clock, as the room's clock is compared with it. Never jumps.
+    fn local_now(&self) -> i64 {
+        steady_ms() + self.skew
     }
     pub fn set_active(&self, room: Option<String>) {
         *self.active.lock() = room.clone();
@@ -110,6 +116,7 @@ impl Link {
             active: Default::default(),
             look: Notify::new(),
             drops: 0.into(),
+            skew: eng.skew.load(Ordering::SeqCst),
             moving: Default::default(),
         });
         (l.clone(), tokio::spawn(l.run(eng, rx)))
@@ -207,22 +214,22 @@ impl Link {
         )
         .await??;
         let (mut out, mut inp) = ws.split();
-        self.clock.lock().reset();
+        let mut stale = true;
         let endpoint = eng.peer_endpoint();
         for v in [json!({"t":"hello","endpoint":endpoint}), json!({"t":"active","room":*self.active.lock()})] {
             out.send(M::Text(v.to_string().into())).await?;
         }
         // One look at a time, away from this loop, so nothing here waits for it.
         let (found, mut better) = mpsc::channel::<String>(1);
-        let (mut pings, mut last) = (0u32, now_ms());
+        let (mut pings, mut last) = (0u32, self.local_now());
         let mut bad = 0u32;
         let tick = tokio::time::sleep(Duration::ZERO);
         tokio::pin!(tick);
         loop {
             tokio::select! {
                 _ = &mut tick => {
-                    if now_ms() - last > 15_000 { bail!("host went silent"); }
-                    out.send(M::Text(json!({"t":"ping","c":now_ms()}).to_string().into())).await?;
+                    if self.local_now() - last > 15_000 { bail!("host went silent"); }
+                    out.send(M::Text(json!({"t":"ping","c":self.local_now()}).to_string().into())).await?;
                     // A quick burst settles the clock before the first synchronized start.
                     pings += 1;
                     tick.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(if pings < 8 { 120 } else { 5000 }));
@@ -237,11 +244,13 @@ impl Link {
                 Some(v) = rx.recv() => out.send(M::Text(v.to_string().into())).await?,
                 m = inp.next() => {
                     let Some(m) = m else { bail!("closed") };
-                    last = now_ms();
+                    last = self.local_now();
                     let M::Text(t) = m? else { continue };
                     let v: Value = serde_json::from_str(&t)?;
                     if v["t"] == "pong" {
                         let sent = v["c"].as_i64().unwrap_or(0);
+                        // What was learned over the last connection holds until this one has answered.
+                        if std::mem::take(&mut stale) { self.clock.lock().reset(); }
                         let usual = self.clock.lock().rtt();
                         self.clock.lock().add(sent, v["s"].as_i64().unwrap_or(0), last);
                         // Much slower than it was, six times in a row: maybe another path is better now.

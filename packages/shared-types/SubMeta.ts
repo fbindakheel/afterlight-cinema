@@ -21,4 +21,8 @@ pieces: Array<Piece>, shift: number,
 /**
  * How certain an automatic match was, out of 100. Absent when nobody matched it.
  */
-confidence: number | null, };
+confidence: number | null, 
+/**
+ * How much of the film it covers, from 0 to 1, while it is still being made. Absent when it is complete.
+ */
+part: number | null, };

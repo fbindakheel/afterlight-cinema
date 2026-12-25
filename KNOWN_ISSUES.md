@@ -6,25 +6,29 @@
 - **Own copies of commercial films.** The comparison was tested with made-up soundtracks, re-encoded, shifted, cut and swapped.
 - **The film showing behind the app.** Fixed from a user's recording, and an automated test on Windows proves the film's window is hidden outside the player. The fault never appeared on that test machine, so the user's PC has to confirm it.
 - **GPU overlays** such as NVIDIA's, 4K films, HDR, hardware decoding, long sessions, real microphones and CUDA.
+- **Smaller versions on graphics cards.** NVENC, Quick Sync and AMF are written and chosen by trying them, but no test machine had such a card; only encoding on the processor has run. HDR films are converted to ordinary color, checked with a made-up film only.
+- **OpenSubtitles and SubDL live.** Tested against stand-ins built from their documentation, because each needs a personal key.
 - **TMDB's live service.** Tested against a stand-in with the same answers. Kitsu is checked live.
 - **Gemma 4 without a graphics card.** The owner confirmed it works on their PC. On a test machine without a GPU it ran out of time; use Hy-MT2 or MADLAD there.
+- **Why Gemma sometimes writes without end.** The runaway answers are proven from the owner's logs and are now stopped, but Ollama doesn't record their text, so which lines set it off isn't known.
+- **Translation on a Domain network, on a separate standard Windows account, with Tailscale disconnected, or while a film plays.** Not tried since the fix. A whole film on Windows 11 with all firewall profiles on was, without administrator rights, using the test engine rather than the installed app.
+- **Whole films with Hy-MT2 and MADLAD-400.** Only sample lines were tried, on a machine without a graphics card.
 - **Matching subtitles to a commercial film.** Measured on 45- and 100-minute films assembled from recorded speech. Loud music, singing or little dialogue will make it less sure.
+- The ten translations were written with AI and checked by machine for gaps, lost placeholders and layout. No native speaker has read them all yet. Corrections are welcome: each is one line in `apps/desktop/src/locales`.
 
 ## Planned, not there yet
-- Lower-quality streams for slow connections. See [decision 20](docs/DECISIONS.md).
-- OpenSubtitles or other online providers (needs the owner's API key and account).
-- Progressive subtitles while recognition is still running; subtitles appear when a track is complete.
-- GPU memory limits for models. Low-resource mode stops them entirely instead.
-- Automatic intro detection. Manual markers and a Skip button exist.
-- Group ratings history and a designed yearly recap.
-- Picture-in-picture. A bar keeps controls while you browse; the picture is hidden meanwhile.
-- MSI installer. Not validated, so not offered.
-- Automatic updates.
-- `afterlight://` links must be pasted; clicking one does nothing yet.
 - Push-to-talk works only while Afterlight is the active window.
-- The interface is in English. Arabic content is laid out correctly throughout.
 
 ## Limits to know about
+- The MSI can't tell a beta from the version it leads to, because Windows Installer knows only plain numbers. *Settings*, *Apps* shows 0.5.0 for 0.5.0-beta. Its window is in English, and installing for everyone works only from an administrator's prompt.
+- When the MSI is installed for everyone, copies that other people on the PC installed for themselves stay until they remove them.
+- Films watched away from the host reach it later as one stretch, dated by when they were last played.
+- Who watched with whom is known from version 0.5 on. Older records show who saw a film in a room, but add nothing to *Who you watched with most*.
+- Dolby Vision films are offered only at original quality, and smaller versions carry the first four soundtracks in stereo. Both the sharer and the friend need 0.5.
+- A new quality shows once what is already buffered has played, up to about half a minute.
+- Subtitles that are being made follow the player of the person making them. A friend who watches alone somewhere else in the film doesn't change the order. How soon the first lines come depends on the models and the graphics card; it was measured with stand-ins for both, not with Gemma on a real card. Jobs that were paused by hand go on by themselves after a restart.
+- Whether both models fit in memory is judged from the size of the NVIDIA card, or of the RAM without one. On other cards, and when unsure, they take turns.
+- Openings are found only between episodes of one season that one person shared, with season and episode numbers. An opening shorter than about 15 seconds, one that is mostly speech, or one that changes every week won't be found. It was tested with made-up music in several formats, not with commercial series; correct it in *Edit details* when it is wrong.
 - A finished download can't be recalled by the host.
 - Your own copy needs a soundtrack in common with the host's, unless it is the identical file. The person who shared the film has to be online for the first comparison.
 - Everyone should update. In rooms that ask before downloads, friends on 0.3 are told to update before they can stream or download.

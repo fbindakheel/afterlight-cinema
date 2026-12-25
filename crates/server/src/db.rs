@@ -79,6 +79,43 @@ CREATE TABLE grants(media TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE, 
   state TEXT NOT NULL CHECK(state IN ('asked','granted','denied','paused','done')), by_user TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY(media,user));
 CREATE TABLE prints(hash TEXT PRIMARY KEY, data BLOB NOT NULL, at INTEGER NOT NULL);
 "#,
+    r#"
+-- 0.5: openings and endings found by sound. Everything that is there already was set by a person.
+ALTER TABLE media ADD COLUMN credits_end REAL;
+ALTER TABLE media ADD COLUMN intro_sure INTEGER;
+ALTER TABLE media ADD COLUMN credits_sure INTEGER;
+ALTER TABLE media ADD COLUMN intro_hand INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE media ADD COLUMN credits_hand INTEGER NOT NULL DEFAULT 0;
+UPDATE media SET intro_hand=1 WHERE intro_a IS NOT NULL;
+UPDATE media SET credits_hand=1 WHERE credits IS NOT NULL;
+"#,
+    r#"
+-- 0.5: how much of the film a track covers while it is being made.
+ALTER TABLE subs ADD COLUMN part REAL;
+"#,
+    r#"
+-- 0.5: each sitting, who was there and for how long. It keeps the names it needs, so it outlives the file and the room.
+CREATE TABLE plays(id TEXT PRIMARY KEY, room TEXT NOT NULL, room_name TEXT NOT NULL, media TEXT NOT NULL, title TEXT REFERENCES titles(id),
+  name TEXT NOT NULL, kind TEXT NOT NULL, season INTEGER, episode INTEGER, duration REAL NOT NULL, solo INTEGER NOT NULL,
+  rough INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL, last INTEGER NOT NULL);
+CREATE INDEX plays_media ON plays(room,media,last);
+CREATE TABLE seats(play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  seconds REAL NOT NULL, together REAL NOT NULL, position REAL NOT NULL, completed INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(play,user));
+CREATE INDEX seats_user ON seats(user,last);
+CREATE TABLE beside(play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  other TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, seconds REAL NOT NULL, PRIMARY KEY(play,user,other));
+CREATE TABLE unlisted(user TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
+-- Earlier versions kept one running total per film. Those become one record each, marked as rough.
+INSERT INTO plays SELECT 'old-'||h.room||'-'||h.media,h.room,r.name,h.media,t.title,m.title,CASE WHEN m.episode IS NULL THEN 'movie' ELSE 'tv' END,
+  m.season,m.episode,coalesce(json_extract(m.info,'$.duration'),0),0,1,min(h.first),max(h.last)
+  FROM history h JOIN rooms r ON r.id=h.room JOIN media m ON m.id=h.media LEFT JOIN media_titles t ON t.media=h.media WHERE h.together>=1 GROUP BY h.room,h.media;
+INSERT INTO seats SELECT 'old-'||room||'-'||media,user,min(together,seconds),min(together,seconds),position,completed,first,last,0 FROM history WHERE together>=1;
+INSERT INTO plays SELECT 'own-'||h.user||'-'||h.media,h.room,r.name,h.media,t.title,m.title,CASE WHEN m.episode IS NULL THEN 'movie' ELSE 'tv' END,
+  m.season,m.episode,coalesce(json_extract(m.info,'$.duration'),0),1,1,h.first,h.last
+  FROM history h JOIN rooms r ON r.id=h.room JOIN media m ON m.id=h.media LEFT JOIN media_titles t ON t.media=h.media WHERE h.seconds-h.together>=1;
+INSERT INTO seats SELECT 'own-'||user||'-'||media,user,seconds-together,0,position,completed AND together<1,first,last,0 FROM history WHERE seconds-together>=1;
+"#,
 ];
 
 pub fn open(path: Option<&Path>) -> Result<Connection> {
@@ -91,10 +128,27 @@ pub fn open(path: Option<&Path>) -> Result<Connection> {
     Ok(c)
 }
 
+/// Before an update changes the data, a copy stays beside it, so the version before can be put back with its own data.
+/// Without room for one, the update still goes ahead: every step is undone if it fails.
+fn keep_a_copy(c: &Connection, have: usize) {
+    let Some(p) = c.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from) else { return };
+    let to = p.with_extension(format!("before-update-{have}.db"));
+    let part = to.with_extension("part");
+    let _ = std::fs::remove_file(&part);
+    let done = c.execute("VACUUM INTO ?", [part.to_string_lossy()]).is_ok() && std::fs::rename(&part, &to).is_ok();
+    if !done {
+        let _ = std::fs::remove_file(&part);
+        tracing::warn!("no copy of the data was made before updating it");
+    }
+}
+
 pub fn migrate(c: &mut Connection, steps: &[&str]) -> Result<()> {
     let have: usize = c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
     if have > steps.len() {
         bail!("This data was created by a newer version of Afterlight Cinema.");
+    }
+    if have > 0 && have < steps.len() {
+        keep_a_copy(c, have);
     }
     for (i, sql) in steps.iter().enumerate().skip(have) {
         let tx = c.transaction()?;
@@ -131,10 +185,32 @@ mod tests {
             ("history", 1),
             ("watchlist", 1),
             ("library", 0),
+            ("plays", 1),
+            ("seats", 1),
         ] {
             let have: i64 = c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0)).unwrap();
             assert_eq!(have, n, "{t}");
         }
+    }
+    #[test]
+    fn the_version_before_can_have_its_data_back() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, kept) = (d.path().join("server.db"), d.path().join("server.before-update-1.db"));
+        let old = |p: &Path| {
+            let mut c = Connection::open(p).unwrap();
+            migrate(&mut c, &MIGRATIONS[..1]).map(|_| c)
+        };
+        let c = old(&p).unwrap();
+        assert!(!kept.exists(), "new data needs no copy");
+        c.execute("INSERT INTO users VALUES('u','n','N',NULL,'','x',1)", []).unwrap();
+        drop(c);
+        drop(open(Some(&p)).unwrap());
+        assert!(old(&p).is_err(), "the old version refuses the new data");
+        let n: i64 = old(&kept).unwrap().query_row("SELECT count(*) FROM users", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        std::fs::remove_file(&kept).unwrap();
+        drop(open(Some(&p)).unwrap());
+        assert!(!kept.exists(), "nothing changed, so nothing is copied");
     }
     #[test]
     fn failed_migration_rolls_back() {

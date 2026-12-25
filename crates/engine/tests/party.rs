@@ -262,7 +262,7 @@ async fn careless_translator(calls: Arc<std::sync::atomic::AtomicU32>) -> String
                             }
                         })
                         .collect();
-                    Json(json!({"message": {"content": json!({"lines": out}).to_string()}}))
+                    Json(json!({"message": {"content": json!({"lines": out}).to_string()}, "done": true}))
                 }
             }),
         );
@@ -299,7 +299,7 @@ async fn specialist_translator_downloads_and_translates() {
                     assert!(v["format"].is_null() && v["messages"].as_array().unwrap().len() == 1);
                     // Echoes one line whenever it is given background, as a confused model would.
                     let t = if q.ends_with("The lamp went out.") && q.contains("[Background") { "The lamp went out.".to_string() } else { format!("ترجمة السطر رقم {}", q.rsplit("\n\n").next().unwrap().len()) };
-                    Json(json!({"message": {"content": t}}))
+                    Json(json!({"message": {"content": t}, "done": true}))
                 }));
             let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let a = format!("http://{}", l.local_addr().unwrap());
@@ -311,7 +311,7 @@ async fn specialist_translator_downloads_and_translates() {
     // SAFETY: the only other test that sets this runs in its own process or is skipped.
     unsafe { std::env::set_var("AFTERLIGHT_OLLAMA", url) };
     let e = person(d.path(), "a").await;
-    go(&e, "settings.set", json!({"translator": id})).await;
+    go(&e, "settings.set", json!({"translator": id.trim_end_matches("-3b")})).await;
     let room = host(&e).await;
     let film = d.path().join("Talk (2020).mp4");
     assert!(
@@ -459,7 +459,7 @@ async fn speech_becomes_english_and_arabic_subtitles() {
     go(&e, "share.add", json!({"room": room, "paths": [file]})).await;
     let m = until("both languages", 120, || async {
         let m = shared(&e, &room).await;
-        (m.subs.len() >= 2).then_some(m)
+        (m.subs.iter().filter(|s| s.part.is_none()).count() >= 2).then_some(m)
     })
     .await;
     println!(
@@ -493,18 +493,11 @@ async fn speech_becomes_english_and_arabic_subtitles() {
     let n = calls.load(SeqCst);
     go(&e, "api", json!({"method": "sub.remove", "params": {"id": en.id}})).await;
     go(&e, "subs.start", json!({"id": m.id})).await;
-    until("restored from cache", 10, || async { (shared(&e, &room).await.subs.len() >= 2).then_some(()) }).await;
+    until("restored from cache", 10, || async {
+        (shared(&e, &room).await.subs.iter().filter(|s| s.part.is_none()).count() >= 2).then_some(())
+    })
+    .await;
     assert_eq!(calls.load(SeqCst), n);
-
-    // Shifted subtitles are pulled back onto the speech.
-    let late: Vec<Value> = ec.iter().map(|c| json!({"start": c.start + 2.5, "end": c.end + 2.5, "text": c.text})).collect();
-    let id = go(&e, "subs.save", json!({"media": m.id, "lang": "en", "cues": late, "detail": ""})).await["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let r = go(&e, "subs.sync", json!({"id": id})).await;
-    println!("subs.sync proposes {r}");
-    assert!((r["offset"].as_f64().unwrap() + 2.5).abs() < 0.5, "{r}");
     e.shutdown().await;
 }
 

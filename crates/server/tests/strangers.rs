@@ -1,0 +1,68 @@
+//! What someone without an account can and can't do to a host that is reachable from the internet.
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+struct Door(reqwest::Client, String);
+impl Door {
+    async fn ask(&self, method: &str, body: String) -> (u16, String) {
+        // The host may answer, or hang up, before a big question was sent in full: that is 0.
+        match self.0.post(format!("{}/api/{method}", self.1)).body(body).send().await {
+            Ok(r) => (r.status().as_u16(), r.text().await.unwrap_or_default()),
+            Err(_) => (0, String::new()),
+        }
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_get_little() {
+    let h = afterlight_server::start(None, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let web = reqwest::Client::builder().danger_accept_invalid_certs(true).build().unwrap();
+    let d = Door(web.clone(), format!("https://{}", h.addr));
+    let owner =
+        json!({"username": "layla", "display_name": "Layla", "password": "moonlight-88", "code": h.setup_code}).to_string();
+    let (s, r) = d.ask("register", owner).await;
+    assert_eq!(s, 200, "{r}");
+    let token = serde_json::from_str::<Value>(&r).unwrap()["token"].as_str().unwrap().to_string();
+
+    // Nothing without signing in, and nothing big is even read.
+    let big = format!("\"{}\"", "x".repeat(7_000_000));
+    assert_eq!(d.ask("room.list", "{}".into()).await.0, 401);
+    assert!(matches!(d.ask("room.list", big.clone()).await.0, 0 | 401));
+    assert!(matches!(d.ask("login", big).await.0, 0 | 400));
+    assert_eq!(d.ask("login", "not json".into()).await.0, 400);
+    for (path, m) in [("speed", "GET"), ("relay/a/b", "GET"), ("relay-up/a", "POST"), ("ws", "GET")] {
+        let r = web.request(m.parse().unwrap(), format!("https://{}/{path}", h.addr)).send().await.unwrap();
+        assert!(matches!(r.status().as_u16(), 400 | 401 | 426), "{path}: {}", r.status());
+    }
+    // A wrong invitation is turned away before the slow work of protecting a password.
+    let guess =
+        |i: usize| json!({"username": format!("guest{i}"), "display_name": "G", "password": "long enough", "code": "AAAA-AAAA"});
+    let t = Instant::now();
+    for i in 0..10 {
+        assert_eq!(d.ask("register", guess(i).to_string()).await.0, 403);
+    }
+    assert!(t.elapsed() < Duration::from_millis(1500), "{:?}", t.elapsed());
+    // Trying many names from one place ends, and the owner, already signed in, never notices.
+    let mut turned = 0;
+    let mut l = futures_util::stream::FuturesUnordered::new();
+    for i in 0..90 {
+        l.push(d.ask("login", json!({"username": format!("someone{i}"), "password": "wrong password"}).to_string()));
+    }
+    let slowest = async {
+        let mut worst = Duration::ZERO;
+        for _ in 0..10 {
+            let t = Instant::now();
+            let r = web.post(format!("https://{}/api/room.list", h.addr)).bearer_auth(&token).body("{}").send().await.unwrap();
+            assert_eq!(r.status().as_u16(), 200);
+            worst = worst.max(t.elapsed());
+        }
+        worst
+    };
+    let (worst, ()) = tokio::join!(slowest, async {
+        while let Some((s, _)) = futures_util::StreamExt::next(&mut l).await {
+            assert!(s == 401 || s == 429, "{s}");
+            turned += (s == 429) as u32;
+        }
+    });
+    assert!(turned >= 30, "{turned} turned away");
+    assert!(worst < Duration::from_secs(3), "{worst:?}");
+}

@@ -77,6 +77,10 @@ async fn run(app: App, user: String, sock: WebSocket, ip: SocketAddr) {
         l.next_conn += 1;
         let id = l.next_conn;
         let v = l.conns.entry(user.clone()).or_default();
+        // Nobody uses more PCs than this at once. The oldest connection gives way.
+        if v.len() >= 8 {
+            v.remove(0);
+        }
         v.push(Conn { id, tx: tx.clone(), room: None, endpoint: None, net: None });
         (id, v.len() == 1)
     };
@@ -103,7 +107,7 @@ async fn run(app: App, user: String, sock: WebSocket, ip: SocketAddr) {
         let Ok(m) = serde_json::from_str::<In>(&t) else { continue };
         if let In::Ping { c } = m {
             let sent =
-                tx.upgrade().is_some_and(|t| t.try_send(json!({"t":"pong","c":c,"s":now_ms()}).to_string().into()).is_ok());
+                tx.upgrade().is_some_and(|t| t.try_send(json!({"t":"pong","c":c,"s":steady_ms()}).to_string().into()).is_ok());
             if !sent {
                 break;
             }
@@ -147,6 +151,8 @@ fn handle(app: &App, user: &str, id: u64, m: In, ip: SocketAddr) {
             // Add the address we actually see, which is right for forwarded ports and virtual networks.
             if let Some(e) = &mut endpoint {
                 e.addrs.truncate(12);
+                e.addrs.retain(|a| a.len() <= 64);
+                e.fp.truncate(e.fp.char_indices().nth(128).map_or(e.fp.len(), |x| x.0));
                 if let Some(port) = e.addrs.first().and_then(|a| a.rsplit_once(':')).map(|x| x.1.to_string()) {
                     let seen = SocketAddr::new(ip.ip().to_canonical(), port.parse().unwrap_or(0)).to_string();
                     if !e.addrs.contains(&seen) {
@@ -211,6 +217,9 @@ fn handle(app: &App, user: &str, id: u64, m: In, ip: SocketAddr) {
             app.broadcast(&room, json!({"t":"ready","room":room,"user":user,"state":state,"progress":progress,"watch":watch}));
             if prev != state {
                 // Someone still getting started never stops the others; someone who was watching does.
+                if primed && state != Ready::Ready {
+                    rpc::fell_behind(app, &room, user);
+                }
                 rpc::hold(app, &room, user, primed && state == Ready::Buffering);
                 rpc::start_when_ready(app, &room);
             }

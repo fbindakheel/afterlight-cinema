@@ -12,4 +12,8 @@ stage: string,
 /**
  * Bytes per second and seconds left, while downloading.
  */
-speed: number, eta: number | null, };
+speed: number, eta: number | null, 
+/**
+ * Picture height, when they stream a lower quality than the original.
+ */
+quality: number | null, };

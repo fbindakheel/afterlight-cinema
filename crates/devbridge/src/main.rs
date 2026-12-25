@@ -63,6 +63,18 @@ async fn main() -> anyhow::Result<()> {
         opts,
     )
     .await?;
+    // The interface test for updates brings its own list, files and key.
+    if let Ok(from) = std::env::var("AFTERLIGHT_TEST_UPDATES") {
+        *e.updates.list.lock() = format!("{from}/list");
+        *e.updates.files.lock() = format!("{from}/files");
+        *e.updates.key.lock() = std::env::var("AFTERLIGHT_TEST_KEY").ok();
+        e.updates_begin(afterlight_engine::update::Kind::Setup, Box::new(|_, _, _| Ok(())));
+    }
+    if let Ok(from) = std::env::var("AFTERLIGHT_TEST_FIND") {
+        *e.finder.open.lock() = format!("{from}/open");
+        *e.finder.subdl.lock() = format!("{from}/subdl");
+        *e.finder.subdl_files.lock() = format!("{from}/files");
+    }
     let ev =
         get(|State((e, _)): State<S>| async move {
             Sse::new(tokio_stream::wrappers::BroadcastStream::new(e.subscribe()).filter_map(|x| async {
@@ -72,6 +84,8 @@ async fn main() -> anyhow::Result<()> {
         });
     let app = Router::new()
         .route("/rpc/{method}", post(rpc))
+        // What Windows does when somebody clicks a link.
+        .route("/clicked", post(|State((e, _)): State<S>, link: String| async move { e.clicked([link]) }))
         .route("/events", ev)
         .fallback(asset)
         .with_state((e.clone(), a.get(3).cloned().unwrap_or_default().into()));

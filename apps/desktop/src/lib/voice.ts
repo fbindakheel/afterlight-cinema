@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { onEvent, rpc } from "./bridge";
 import { qc, toast, useApp } from "./state";
 import type { Room } from "./types";
+import { tr } from "./i18n";
 
 /** Peer-to-peer Opus voice. The host only relays connection setup; audio never passes through it. */
 interface Peer { pc: RTCPeerConnection; audio: HTMLAudioElement; meter?: AnalyserNode; polite: boolean; making: boolean; ice: RTCIceCandidateInit[] }
@@ -86,7 +87,7 @@ const blur = () => { held = false; };
 
 export async function joinVoice(room: string, user: string) {
   if (useVoice.getState().room) leaveVoice();
-  try { raw = await navigator.mediaDevices.getUserMedia({ audio: micConstraints() }); } catch { toast("Afterlight can't use your microphone. Check Windows Settings, under Privacy, and the device chosen in Settings.", true); return; }
+  try { raw = await navigator.mediaDevices.getUserMedia({ audio: micConstraints() }); } catch { toast(tr("Afterlight can't use your microphone. Check Windows Settings, under Privacy, and the device chosen in Settings."), true); return; }
   me = user; ctx = new AudioContext(); meter = ctx.createAnalyser(); meter.fftSize = 512; ctx.createMediaStreamSource(raw).connect(meter);
   mic = new MediaStream(raw.getAudioTracks().map((t) => t.clone())); // gated copy; the original keeps feeding the meter
   useVoice.setState({ room, muted: false, deafened: false, speaking: {}, failed: {}, quality: {} });

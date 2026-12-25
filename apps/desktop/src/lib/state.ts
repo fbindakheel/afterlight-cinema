@@ -1,8 +1,9 @@
 import { create } from "zustand";
 import { QueryClient, useQuery } from "@tanstack/react-query";
-import { api, onEvent, rpc, type PlayerTick, type SubJob, type WatchState } from "./bridge";
+import { api, onEvent, pipClose, rpc, type PlayerTick, type SubJob, type WatchState } from "./bridge";
 export type { WatchState } from "./bridge";
 import type { Shelved, Conn, HistoryItem, Media, Message, Party, Room, RoomSummary, Share, Track, Transfer, User, WatchItem } from "./types";
+import { num, said, tr } from "./i18n";
 
 export type Page = { p: "home" } | { p: "rooms" } | { p: "room"; id: string } | { p: "downloads" } | { p: "history" } | { p: "watchlist" } | { p: "friends" } | { p: "ratings" } | { p: "title"; key: string } | { p: "settings"; tab?: string };
 export interface SubStyle { font: string; size: number; color: string; outline: number; background: number }
@@ -11,33 +12,49 @@ export interface Prefs {
   setup: boolean;
   /** Chosen track per video, personal delay in ms per track, what "on" returns to, and whether imports are matched. */
   subPicks: Record<string, string>; subNudge: Record<string, number>; subsLast: "ar" | "en" | "ar+en" | "original"; syncImports: boolean;
+  /** Interface language; empty follows Windows. */
+  lang: string;
   theme: "oled" | "charcoal"; accent: "violet" | "indigo" | "blue" | "ember"; reduced: boolean; sidebar: boolean; compact: boolean;
-  subs: "ar" | "en" | "ar+en" | "off" | "original"; audioLang: string; subStyle: SubStyle; subStyle2: SubStyle; subMargin: number; subLine: number; reactions: boolean; volume: number;
+  subs: "ar" | "en" | "ar+en" | "off" | "original"; audioLang: string; findLangs: string[]; subStyle: SubStyle; subStyle2: SubStyle; subMargin: number; subLine: number; reactions: boolean; volume: number;
   mic: string; speaker: string; ptt: boolean; pttKey: string; noise: boolean; echo: boolean; gain: boolean; vad: number; stun: string; turn: string; turnUser: string; turnPass: string;
   duck: boolean; duckTo: number; duckAttack: number; duckRelease: number; duckMin: number; keys: Record<string, string>;
 }
-export const defaultKeys: Record<string, string> = { "Play or pause": "Space", "Back 10 seconds": "ArrowLeft", "Forward 10 seconds": "ArrowRight", "Volume up": "ArrowUp", "Volume down": "ArrowDown", "Fullscreen": "KeyF", "Mute": "KeyM", "Next in queue": "KeyN", "Side panel": "KeyC", "Subtitles on or off": "KeyS", "Subtitles earlier": "KeyZ", "Subtitles later": "KeyX", "Cinema mode": "KeyH", "Previous frame": "Comma", "Next frame": "Period", "Screenshot": "KeyP" };
+export const defaultKeys: Record<string, string> = { "Play or pause": "Space", "Back 10 seconds": "ArrowLeft", "Forward 10 seconds": "ArrowRight", "Volume up": "ArrowUp", "Volume down": "ArrowDown", "Fullscreen": "KeyF", "Mute": "KeyM", "Next in queue": "KeyN", "Side panel": "KeyC", "Subtitles on or off": "KeyS", "Subtitles earlier": "KeyZ", "Subtitles later": "KeyX", "Cinema mode": "KeyH", "Picture in picture": "KeyI", "Previous frame": "Comma", "Next frame": "Period", "Screenshot": "KeyP" };
+/** What each key does, as shown. The names above are what is saved. */
+const keyNames: Record<string, string> = { "Play or pause": tr("Play or pause"), "Back 10 seconds": tr("Back 10 seconds"), "Forward 10 seconds": tr("Forward 10 seconds"), "Volume up": tr("Volume up"), "Volume down": tr("Volume down"), "Fullscreen": tr("Fullscreen"), "Mute": tr("Mute"), "Next in queue": tr("Next in queue"), "Side panel": tr("Side panel"), "Subtitles on or off": tr("Subtitles on or off"), "Subtitles earlier": tr("Subtitles earlier"), "Subtitles later": tr("Subtitles later"), "Cinema mode": tr("Cinema mode"), "Picture in picture": tr("Picture in picture"), "Previous frame": tr("Previous frame"), "Next frame": tr("Next frame"), "Screenshot": tr("Screenshot") };
+/** What is printed on the key. */
+export const keyCap = (code: string) => code === "Space" ? tr("Space bar") : { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Comma: ",", Period: "." }[code] ?? code.replace(/^(Key|Digit)/, "");
+export const keyName = (k: string) => keyNames[k] ?? k;
 export const defaults: Prefs = {
   setup: false, subPicks: {}, subNudge: {}, subsLast: "ar", syncImports: true,
-  theme: "oled", accent: "violet", reduced: false, sidebar: true, compact: false, subs: "ar", audioLang: "", subMargin: 48, subLine: 0, reactions: true, volume: 100,
+  lang: "", theme: "oled", accent: "violet", reduced: false, sidebar: true, compact: false, subs: "ar", audioLang: "", findLangs: ["ar", "en"], subMargin: 48, subLine: 0, reactions: true, volume: 100,
   subStyle: { font: "Segoe UI", size: 48, color: "#FFFFFF", outline: 2.4, background: 0 }, subStyle2: { font: "Segoe UI", size: 38, color: "#F3D58A", outline: 2, background: 0 },
   mic: "", speaker: "", ptt: false, pttKey: "KeyV", noise: true, echo: true, gain: true, vad: 12, stun: "stun:stun.cloudflare.com:3478", turn: "", turnUser: "", turnPass: "", duck: true, duckTo: 45, duckAttack: 120, duckRelease: 700, duckMin: 150, keys: defaultKeys,
 };
 /** Films and episodes this person just finished, waiting for a quiet moment to ask about. */
 export const useFinished = create<{ queue: { media: string; room: string }[] }>(() => ({ queue: [] }));
 interface Toast { id: number; text: string; bad: boolean }
+/** What the small window shows: a room, or a film from this PC. */
+export interface Pip { room: string | null; solo: Shelved | null }
 interface S {
-  page: Page; trail: { page: Page; scroll: number }[]; restore: number; prefs: Prefs; up: boolean; player: PlayerTick; watch: WatchState; watching: boolean; solo: Shelved | null; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
+  page: Page; trail: { page: Page; scroll: number }[]; restore: number; prefs: Prefs; up: boolean; player: PlayerTick; watch: WatchState; watching: boolean; solo: Shelved | null; pip: Pip | null; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
   go: (page: Page) => void; back: () => void; setPrefs: (p: Partial<Prefs>) => void; toast: (text: string, bad?: boolean) => void;
 }
+/** Where the page was before it was loaded again on purpose. */
+const kept = (): Page => { try { const p = sessionStorage.getItem("page"); sessionStorage.removeItem("page"); return p ? JSON.parse(p) as Page : { p: "home" }; } catch { return { p: "home" }; } };
 let n = 0, saver: ReturnType<typeof setTimeout> | undefined;
 export const useApp = create<S>((set, get) => ({
-  page: { p: "home" }, trail: [], restore: 0, prefs: defaults, up: false, player: { media: null }, watch: { media: null }, watching: false, solo: null, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
+  page: kept(), trail: [], restore: 0, prefs: defaults, up: false, player: { media: null }, watch: { media: null }, watching: false, solo: null, pip: null, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
   go: (page) => set((s) => ({ page, watching: false, solo: null, restore: 0, trail: [...s.trail.slice(-19), { page: s.page, scroll: document.querySelector("[data-scroller]")?.scrollTop ?? 0 }] })),
   back: () => set((s) => { const t = s.trail.at(-1); return t ? { page: t.page, restore: t.scroll, trail: s.trail.slice(0, -1), watching: false } : { page: { p: "home" }, restore: 0 }; }),
   setPrefs: (p) => { const prefs = { ...get().prefs, ...p }; set({ prefs }); clearTimeout(saver); saver = setTimeout(() => void rpc("settings.set", { ui: prefs }), 300); },
   toast: (text, bad = false) => { const id = ++n; set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, bad }] })); setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), bad ? 7000 : 3500); },
 }));
+/** Texts are written as the pages load, so a new language needs a fresh page. The film plays in the engine and isn't touched. */
+export async function changeLang(lang: string) {
+  clearTimeout(saver); const prefs = { ...useApp.getState().prefs, lang };
+  if (await act(async () => { await rpc("settings.set", { ui: prefs }); return true; })) { useApp.setState({ prefs }); if (useApp.getState().pip) await pipClose(false).catch(() => {}); sessionStorage.setItem("page", JSON.stringify(useApp.getState().page)); location.reload(); }
+}
 export const toast = (t: string, bad?: boolean) => useApp.getState().toast(t, bad);
 /** Runs an action and reports failure in the engine's own plain words. */
 export async function act<T>(f: () => Promise<T>, done?: string): Promise<T | undefined> { try { const r = await f(); if (done) toast(done); return r; } catch (e) { toast((e as Error).message, true); return undefined; } }
@@ -78,7 +95,7 @@ export function startEvents() {
     const set = useApp.setState;
     switch (e.t) {
       case "link": set({ up: e.up }); inv("conn"); if (e.up) void qc.invalidateQueries(); break;
-      case "conn": qc.removeQueries({ predicate: (q) => !["conn", "settings", "dl", "local"].includes(String(q.queryKey[0])) }); inv("conn"); set({ watching: false, page: { p: "home" }, trail: [] }); break;
+      case "conn": qc.removeQueries({ predicate: (q) => !["conn", "settings", "dl", "local", "invite"].includes(String(q.queryKey[0])) }); inv("conn"); set({ watching: false, page: { p: "home" }, trail: [] }); break;
       case "changed": {
         if (e.part === "all") { void qc.invalidateQueries(); break; }
         if (e.part === "deleted") { const p = useApp.getState().page; if (p.p === "room" && p.id === e.room) set({ page: { p: "rooms" }, watching: false }); inv("rooms"); break; }
@@ -98,7 +115,7 @@ export function startEvents() {
         patch<Room>(["room", e.room], (r) => ({ ...r, playback: e.playback })); inv("rooms");
         const p = useApp.getState().page;
         // The room started something new: bring everyone who is in it to the screen.
-        if (p.p === "room" && p.id === e.room) { if (e.playback.media && e.playback.media !== was) set({ watching: true }); if (!e.playback.media) set({ watching: false }); }
+        if (p.p === "room" && p.id === e.room) { if (e.playback.media && e.playback.media !== was && !useApp.getState().pip) set({ watching: true }); if (!e.playback.media) set({ watching: false }); }
         break;
       }
       case "ready": patch<Room>(["room", e.room], (r) => ({ ...r, members: r.members.map((m) => (m.user.id === e.user ? { ...m, ready: e.state, progress: e.progress, watch: e.watch ?? m.watch } : m)) })); break;
@@ -106,7 +123,7 @@ export function startEvents() {
       case "watch": set({ watch: e }); break;
       case "watch.probe": inv("ways"); break;
       case "library": inv("shelf"); inv("local"); break;
-      case "grant": inv("ways"); if (e.state === "granted") toast("The host allowed your download."); else if (e.state === "denied") toast("The host didn't allow this download.", true); break;
+      case "grant": inv("ways"); if (e.state === "granted") toast(tr("The host allowed your download.")); else if (e.state === "denied") toast(tr("The host didn't allow this download."), true); break;
       case "ask": inv("asks"); break;
       case "toast": toast(e.text, true); break;
       case "voice": patch<Room>(["room", e.room], (r) => ({ ...r, members: r.members.map((m) => (m.user.id === e.user ? { ...m, in_voice: e.on, muted: e.muted, deafened: e.deafened } : m)) })); break;
@@ -122,12 +139,12 @@ export function startEvents() {
       case "subs.local": inv("subs.local"); break;
       case "subsync": {
         inv("subsync"); const j = e.job; if (!j) break;
-        if (j.stage === "done") { inv("cues"); toast((j.moved ?? 0) < 0.12 ? "Those subtitles were already in time with the film." : `Subtitles matched to the film. Lines moved by up to ${j.moved! < 10 ? j.moved!.toFixed(1) : Math.round(j.moved!)} s.`); }
-        if (j.stage === "unsure") toast("Those subtitles don't clearly fit this film, so nothing was changed.", true);
-        if (j.stage === "failed") toast(j.error ?? "The subtitles couldn't be matched.", true);
+        if (j.stage === "done") { inv("cues"); toast((j.moved ?? 0) < 0.12 ? tr("Those subtitles were already in time with the film.") : tr("Subtitles matched to the film. Lines moved by up to {moved} s.", { moved: j.moved! < 10 ? num(j.moved!, 1) : Math.round(j.moved!) })); }
+        if (j.stage === "unsure") toast(tr("Those subtitles don't clearly fit this film, so nothing was changed."), true);
+        if (j.stage === "failed") toast(j.error ? said(j.error) : tr("The subtitles couldn't be matched."), true);
         break;
       }
-      case "roulette": toast(`Tonight's pick: ${e.title}`); break;
+      case "roulette": toast(tr("Tonight's pick: {title}", { title: e.title })); break;
       case "subjob": set((s) => ({ jobs: { ...s.jobs, [e.job.media]: e.job } })); break;
       case "player": set({ player: e }); if (!e.media) inv("tracks"); break;
       case "tracks": case "player.media": inv("tracks"); break;
@@ -135,8 +152,10 @@ export function startEvents() {
       case "transfers": if (!dlTimer) dlTimer = window.setTimeout(() => { dlTimer = 0; inv("dl"); inv("local"); }, 400); break;
       case "shares": inv("shares"); inv("local"); break;
       case "ai": inv("ai"); break;
-      case "settings": inv("settings"); break;
-      case "host": inv("host"); if (e.error) toast(e.error, true); break;
+      case "invite": inv("invite"); break;
+      case "settings": inv("settings"); inv("update"); break;
+      case "update": inv("update"); break;
+      case "host": inv("host"); if (e.error) toast(said(e.error), true); break;
     }
   });
 }

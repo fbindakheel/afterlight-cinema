@@ -10,6 +10,9 @@ anyhow.workspace = true
 axum.workspace = true
 axum-server.workspace = true
 base64.workspace = true
+minisign-verify.workspace = true
+semver.workspace = true
+zip.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
@@ -23,20 +26,20 @@ rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-tokio-stream.workspace = true
 tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 unicode-normalization = "0.1"
-sysinfo = { version = "0.33", default-features = false, features = ["disk"] }
+sysinfo = { version = "0.33", default-features = false, features = ["disk", "system"] }
 webrtc-vad = "0.4"
 chardetng = "1.0.0"
 encoding_rs = "0.8.44"
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Performance", "Win32_System_Threading"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 [dev-dependencies]
+minisign = "0.7"
 tempfile.workspace = true
 serde_json.workspace = true

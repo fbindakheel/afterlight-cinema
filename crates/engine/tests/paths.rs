@@ -126,13 +126,16 @@ async fn the_best_path_and_another_when_it_fails() {
         link.look.notify_one();
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    assert_eq!(link.addr(), near);
+    // The host told its own network address again on reconnecting. Where this machine has one, no cable beats it.
+    let (best, port) = (link.addr(), a.store.settings().host_port);
+    let direct = best.ends_with(&format!(":{port}")) && !best.starts_with("127.");
+    assert!(best == near || direct, "still on {best}");
     until("up", 10, || async { link.up.load(SeqCst).then_some(()) }).await;
     assert_eq!(link.drops.load(SeqCst), drops);
     // Another look with nothing better changes nothing.
     link.look.notify_one();
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!((link.addr(), link.up.load(SeqCst)), (near.clone(), true));
+    assert_eq!((link.addr(), link.up.load(SeqCst)), (best, true));
 
     go(&b, "play", json!({"action": "pause"})).await;
     until("paused", 5, || async { (paused(&b) == Some(true)).then_some(()) }).await;

@@ -1,12 +1,13 @@
 {
   "name": "afterlight-desktop",
   "private": true,
-  "version": "0.4.0-beta",
+  "version": "0.5.0-beta",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "locales": "node scripts/locales.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

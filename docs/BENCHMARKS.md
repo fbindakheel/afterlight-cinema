@@ -11,6 +11,30 @@ hash and publish 1 GB: 0.9 s
 download 1 GB over TLS on loopback, verified twice: 324 MB/s; guest memory afterwards 57 MB
 engine restart: ready 7 ms, hosting and signed in 112 ms
 ```
+**0.4.0-beta against 0.5.0-beta** on another machine (4 virtual cores, 25 December 2026), the same script one after the other:
+
+| | 0.4.0-beta | 0.5.0-beta |
+|---|---|---|
+| Start, first run | 6 ms | 5 ms |
+| Memory: idle, hosting two people | 11 MB, 36 MB | 11 MB, 37 MB |
+| Processor, idle and hosting | 0 %, 0.05 % of one core | the same |
+| A question to the host, median | 0.6 ms | 0.7 ms |
+| Download of 1 GB, checked twice | 502 MB/s | 501 MB/s |
+
+**Leaks:** 30 films in a row opened, played, sought and closed by two people. Host and guest ended at 112 and 88 MB, where they stood after the first film (113 and 79 MB), with no more open files or threads than at the start.
+
+## Rooms of 2, 4, 8 and 16 (0.5.0-beta, optimized build, 25 December 2026)
+One Linux machine, a separate network with a limited line for each person, a film of 10 Mbit/s.
+
+| People | Host line | Apart, median and p95 | Stops in 45 s | Host's engine playing |
+|---|---|---|---|---|
+| 2 | 100 Mbit/s | 0, 0 ms | 0 | 118 MB, 3 % of one core |
+| 4 | 100 Mbit/s | 0, 42 ms | 0 | 130 MB, 4 % |
+| 8 | 100 Mbit/s | 0, 42 ms | 0 | 138 MB, 5 % |
+| 16 | 150 Mbit/s | 0, 42 ms | 0 | 162 MB, 9 % |
+
+42 ms is one frame. Real packet loss couldn't be simulated on this machine. Other tests add delay, jitter, cut connections and pauses of a quarter second like those that lost packets cause.
+
 ## Synchronization (3 real libmpv players, one behind 60–83 ms one-way delay and relayed; debug build)
 Spread between players: median 0–41 ms, worst 45 ms over four runs. The film runs at 24 fps, so 42 ms is one frame. Reconnect and resync after a cut connection: 1.3–1.4 s. Simulated 3-hour session with a 0.05 % clock error: under 60 ms, no seeks.
 
@@ -56,6 +80,17 @@ Most of the memory is WebView2. The working set counts pages that the processes 
 
 **Two people, one machine, film streamed between them:** players 42 ms apart (median, one frame), 125 ms at worst.
 
+**0.4.0-beta against 0.5.0-beta**, same kind of machine, one run each, all 7 processes. Runs differ by several MB.
+
+| | 0.4.0-beta | 0.5.0-beta |
+|---|---|---|
+| First start | 7.2 s | 7.9 s |
+| Memory, idle: private, working set | 130, 400 MB | 138, 409 MB |
+| Processor, idle | 0.7 % of one core | 0.9 % |
+| Memory, playing: private | 260 MB | 262 MB |
+
+Telling WebView2 to use little memory while Afterlight is minimized was tried and taken out: private memory stayed at 138 MB, and in one of six runs the interface froze for 3.4 s soon after. Whether it was the cause isn't proven.
+
 ## Page switching (Linux, Chrome, 820 changes)
 Median 10 ms, worst 39 ms, no long tasks, memory level at about 7 MB. Before the fix the whole interface disappeared during the first visit to a page.
 
@@ -70,3 +105,14 @@ Real recorded sentences placed at known times in films of 45 and 100 minutes. Ei
 | Voice latency | Needs real devices and networks |
 | Interface frame rate | Needs the real display |
 Reproduce: `sudo python3 tests/stress.py 20 10 100`, `python3 tests/bench.py`, `node tests/ui/navigation.mjs`, `cargo test --release -p afterlight-engine --test sync_accuracy`.
+
+## Translating whole films with Gemma 4 12B
+One Windows 11 PC, RTX 4080 16 GB, Ollama 0.40.25, all Windows Firewall profiles on, 24 December 2026. Measured with `tests/translate_film.mjs`.
+
+| Subtitles | Time | Longest wait without progress | Endless answers stopped |
+|---|---|---|---|
+| 900 invented lines, engine killed at 40% and reopened | 124 s | 3.5 s | 0 |
+| 1,353 lines that had stalled the version before | 192 s | 4.6 s | 4, after 1.4 to 2.8 s each |
+| 500 invented lines, Ollama quit partway | 96 s | 25.3 s | 0 |
+
+In the second run 6 lines were marked untranslated and 1,348 lines came out; the quality wasn't judged. Before, one endless answer took 42 to 80 s. Ollama's process grew to about 10 GB of memory and gave it back at the end.

@@ -1,6 +1,6 @@
 use crate::{ApiError, App, Keeping, R, Seat, auth};
 use afterlight_protocol::*;
-use afterlight_sync::{expected, halted, rebase};
+use afterlight_sync::{counting, expected, halted, rebase};
 use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::STANDARD as B64S};
 use rusqlite::{Connection, OptionalExtension, params, types::ToSql};
@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 
 /// Commands take effect slightly in the future so every client starts on the same instant.
 const LEAD: i64 = 450;
-const COUNTDOWN: i64 = 8000;
+/// Counted down on everyone's screen before a start together.
+const COUNTDOWN: i64 = 5000;
+/// The same between two episodes, long enough to read what comes next.
+const NEXT: i64 = 8000;
 
 pub(crate) fn de<T: DeserializeOwned>(v: Value) -> R<T> {
     serde_json::from_value(v).map_err(|e| ApiError::bad(format!("Invalid request: {e}")))
@@ -61,13 +64,18 @@ pub fn register(app: &App, v: Value) -> R<Value> {
         return Err(ApiError::bad("Use a password of at least 8 characters."));
     }
     let name = need(&a.display_name, 40, "Display name")?;
+    let invited = |c: &Connection| -> R<()> {
+        let empty: bool = c.query_row("SELECT count(*)=0 FROM users", [], |r| r.get(0))?;
+        if if empty { a.code == app.setup_code } else { valid_invite(c, &a.code)?.is_some() } {
+            return Ok(());
+        }
+        Err(ApiError(StatusCode::FORBIDDEN, "That invitation is invalid or has expired. Ask for a new one.".into()))
+    };
+    // Asked first, so a stranger can't make this PC do the slow work of protecting a password.
+    invited(&app.db.lock())?;
     let pass = auth::hash_password(&a.password);
     let c = app.db.lock();
-    let empty: bool = c.query_row("SELECT count(*)=0 FROM users", [], |r| r.get(0))?;
-    let ok = if empty { a.code == app.setup_code } else { valid_invite(&c, &a.code)?.is_some() };
-    if !ok {
-        return Err(ApiError(StatusCode::FORBIDDEN, "That invitation is invalid or has expired. Ask for a new one.".into()));
-    }
+    invited(&c)?;
     let id = auth::random_id();
     let n = c.execute(
         "INSERT OR IGNORE INTO users(id,username,display_name,pass,created) VALUES(?,?,?,?,?)",
@@ -218,9 +226,13 @@ pub fn left_room(app: &App, user: &str, room: &str, dropped: bool) {
     let ev = (|| -> R<Option<Value>> {
         let c = app.db.lock();
         let mut p = playback(&c, room)?;
-        let before = (p.host.clone(), p.holding.len(), p.paused);
+        let before = (p.host.clone(), p.holding.len(), p.paused, p.starters.len());
+        // Whoever is left starts together as planned; there is nobody to wait for any more.
+        if counting(&p, steady_ms()) && p.starters.len() > 1 {
+            p.starters.retain(|u| u != user);
+        }
         if p.holding.iter().any(|u| u == user) {
-            release(&mut p, user);
+            release(&mut p, user, lead(app, room));
         }
         if p.host.as_deref() == Some(user) {
             // Longest-standing, highest-ranked person still in the room takes over.
@@ -238,10 +250,10 @@ pub fn left_room(app: &App, user: &str, room: &str, dropped: bool) {
         }
         let pol: bool = c.query_row("SELECT pause_on_leave FROM rooms WHERE id=?", [room], |r| r.get(0))?;
         if !p.paused && (others.is_empty() || (dropped && pol)) {
-            rebase(&mut p, now_ms());
+            rebase(&mut p, steady_ms());
             p.paused = true;
         }
-        if before == (p.host.clone(), p.holding.len(), p.paused) {
+        if before == (p.host.clone(), p.holding.len(), p.paused, p.starters.len()) {
             return Ok(None);
         }
         put_playback(app, &c, room, &mut p).map(Some)
@@ -253,17 +265,43 @@ pub fn left_room(app: &App, user: &str, room: &str, dropped: bool) {
     app.changed(room, "members");
     start_when_ready(app, room);
 }
-fn release(p: &mut Playback, user: &str) {
+fn release(p: &mut Playback, user: &str, lead: i64) {
     p.holding.retain(|u| u != user);
     if p.holding.is_empty() {
-        p.at = now_ms() + LEAD;
+        p.at = steady_ms() + lead;
     }
+}
+/// How far ahead a command has to be scheduled so that it reaches the most distant person in time.
+fn lead(app: &App, room: &str) -> i64 {
+    let l = app.live.lock();
+    let far = l.conns.values().flatten().filter(|c| c.room.as_deref() == Some(room)).filter_map(|c| c.net.as_ref());
+    let worst = far.filter_map(|n| Some(n.rtt? / 2.0 + n.jitter.unwrap_or(0.0) * 2.0)).fold(0.0, f64::max);
+    LEAD.max(worst.min(1700.0) as i64 + 300)
+}
+/// Someone who was going to start with the others no longer can. The countdown stops and the room waits
+/// again, unless it was started by hand: then the others go on and this person joins them later.
+/// Returns whether that changed anything.
+fn drop_out(p: &mut Playback, user: &str) -> bool {
+    if !counting(p, steady_ms()) || !p.starters.iter().any(|u| u == user) {
+        return false;
+    }
+    p.starters.retain(|u| u != user);
+    if !p.by_hand || p.starters.is_empty() {
+        p.starters.clear();
+        (p.lobby, p.paused, p.by_hand) = (true, true, false);
+        p.at = 0;
+    }
+    true
 }
 /// Smart pause: a buffering participant holds the room until they recover.
 pub fn hold(app: &App, room: &str, user: &str, buffering: bool) {
     let ev = (|| -> R<Option<Value>> {
+        let lead = lead(app, room);
         let c = app.db.lock();
         let mut p = playback(&c, room)?;
+        if buffering && counting(&p, steady_ms()) {
+            return Ok(None); // `fell_behind` deals with a start that is still ahead
+        }
         let has = p.holding.iter().any(|u| u == user);
         if buffering == has {
             return Ok(None);
@@ -273,12 +311,24 @@ pub fn hold(app: &App, room: &str, user: &str, buffering: bool) {
             if !on || p.paused || p.media.is_none() {
                 return Ok(None);
             }
-            rebase(&mut p, now_ms());
+            rebase(&mut p, steady_ms());
             p.holding.push(user.into());
         } else {
-            release(&mut p, user);
+            release(&mut p, user, lead);
         }
         put_playback(app, &c, room, &mut p).map(Some)
+    })();
+    if let Ok(Some(e)) = ev {
+        app.broadcast(room, e);
+    }
+}
+
+/// Someone who had been ready isn't any more. That matters only while a countdown runs.
+pub fn fell_behind(app: &App, room: &str, user: &str) {
+    let ev = (|| -> R<Option<Value>> {
+        let c = app.db.lock();
+        let mut p = playback(&c, room)?;
+        if drop_out(&mut p, user) { put_playback(app, &c, room, &mut p).map(Some) } else { Ok(None) }
     })();
     if let Ok(Some(e)) = ev {
         app.broadcast(room, e);
@@ -311,13 +361,8 @@ fn rules(c: &Connection, room: &str) -> R<Rules> {
 }
 /// A film that waits for everyone starts here, the moment the last person is ready.
 pub fn start_when_ready(app: &App, room: &str) {
-    let here = in_room(app, room, "");
-    let ready = {
-        let l = app.live.lock();
-        !here.is_empty()
-            && here.iter().all(|u| l.seats.get(&(room.to_string(), u.clone())).is_some_and(|s| s.ready == Ready::Ready))
-    };
-    if !ready {
+    let here = ready_now(app, room);
+    if here.is_empty() || here.len() != in_room(app, room, "").len() {
         return;
     }
     let ev = (|| -> R<Option<Value>> {
@@ -326,19 +371,29 @@ pub fn start_when_ready(app: &App, room: &str) {
         if !p.lobby || p.media.is_none() {
             return Ok(None);
         }
-        begin(&mut p, here.len());
+        begin(&mut p, here, lead(app, room), false);
         put_playback(app, &c, room, &mut p).map(Some)
     })();
     if let Ok(Some(e)) = ev {
         app.broadcast(room, e);
     }
 }
-/// A short countdown when there is someone to count down with.
-fn begin(p: &mut Playback, people: usize) {
-    p.at = (now_ms() + if people > 1 { 3000 } else { LEAD }).max(p.at);
-    p.lobby = false;
-    p.paused = false;
+/// Sets the one moment at which everyone in `starters` begins, with a countdown when there is someone to
+/// count down with. Until then every player, the host's included, waits on the first frame.
+fn begin(p: &mut Playback, mut starters: Vec<String>, lead: i64, by_hand: bool) {
+    starters.sort();
+    let wait = if starters.len() > 1 { COUNTDOWN.max(lead) } else { lead };
+    p.at = (steady_ms() + wait).max(p.at);
+    (p.lobby, p.paused, p.by_hand) = (false, false, by_hand);
+    p.starters = starters;
     p.holding.clear();
+}
+/// People in the room whose player has the film open and buffered.
+fn ready_now(app: &App, room: &str) -> Vec<String> {
+    let mut v = in_room(app, room, "");
+    let l = app.live.lock();
+    v.retain(|u| l.seats.get(&(room.to_string(), u.clone())).is_some_and(|s| s.ready == Ready::Ready));
+    v
 }
 
 /// Why a file isn't being handed out right now.
@@ -447,7 +502,7 @@ pub fn sources(c: &Connection, media: &str) -> R<Vec<String>> {
 
 fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limit: u32) -> R<Vec<Media>> {
     let mut q = c.prepare(&format!("SELECT m.id,m.room,m.hash,m.size,m.name,m.kind,m.title,m.season,m.episode,m.year,m.info,m.uploader,m.created,m.intro_a,m.intro_b,m.credits,
-        (SELECT avg(stars) FROM ratings WHERE media=m.id),(SELECT stars FROM ratings WHERE media=m.id AND user=?1) FROM media m WHERE {cond} ORDER BY m.created DESC LIMIT {limit}"))?;
+        (SELECT avg(stars) FROM ratings WHERE media=m.id),(SELECT stars FROM ratings WHERE media=m.id AND user=?1),m.credits_end,m.intro_sure,m.credits_sure,m.intro_hand,m.credits_hand FROM media m WHERE {cond} ORDER BY m.created DESC LIMIT {limit}"))?;
     let rows = q
         .query_map([user, arg], |r| {
             Ok(Media {
@@ -469,12 +524,19 @@ fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limi
                 subs: vec![],
                 intro: r.get::<_, Option<f64>>(13)?.zip(r.get(14)?),
                 credits: r.get(15)?,
+                marks: Marks {
+                    credits_end: r.get(18)?,
+                    intro_sure: r.get(19)?,
+                    credits_sure: r.get(20)?,
+                    intro_by_hand: r.get(21)?,
+                    credits_by_hand: r.get(22)?,
+                },
                 rating: r.get(16)?,
                 my_rating: r.get(17)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut bq = c.prepare_cached("SELECT id,lang,format,origin,detail,flagged,cues,by_user,rev,pieces,shift,confidence FROM subs WHERE media=? ORDER BY created")?;
+    let mut bq = c.prepare_cached("SELECT id,lang,format,origin,detail,flagged,cues,by_user,rev,pieces,shift,confidence,part FROM subs WHERE media=? ORDER BY created")?;
     rows.into_iter()
         .map(|mut m| {
             m.all_sources = sources(c, &m.id)?;
@@ -494,6 +556,7 @@ fn media_rows(app: &App, c: &Connection, user: &str, cond: &str, arg: &str, limi
                         pieces: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
                         shift: r.get(10)?,
                         confidence: r.get(11)?,
+                        part: r.get(12)?,
                     })
                 })?
                 .collect::<Result<_, _>>()?;
@@ -585,6 +648,8 @@ fn load(app: &App, room: &str, p: &mut Playback, media: String, host: &str, at: 
         host: Some(stay),
         holding: vec![],
         lobby: wait,
+        starters: if wait { vec![] } else { in_room(app, room, "") },
+        by_hand: !wait,
     };
 }
 
@@ -790,7 +855,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 (perms(&c, &a.room)?, playback(&c, &a.room)?, queue(&c, &a.room)?, rules(&c, &a.room)?);
             js(c.query_row("SELECT name,description,artwork,temporary,pass IS NOT NULL,member_limit,autoplay,smart_pause,pause_on_leave FROM rooms WHERE id=?", [&a.room], |r| Ok(Room {
                 id: a.room.clone(), name: r.get(0)?, description: r.get(1)?, artwork: r.get(2)?, temporary: r.get(3)?, has_password: r.get(4)?, member_limit: r.get(5)?, autoplay: r.get(6)?, smart_pause: r.get(7)?, pause_on_leave: r.get(8)?,
-                perms, my_role, rules, members, playback, queue, server_time: now_ms() }))?)
+                perms, my_role, rules, members, playback, queue, server_time: steady_ms() }))?)
         }
         "room.update" => {
             #[derive(Deserialize)]
@@ -1011,6 +1076,17 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 manifest: String,
             }
             let a: A = de(v)?;
+            // A whole series at once is fine; filling the host's disk isn't.
+            if !app.limiter.lock().allow(&format!("media:{me}"), 600.0, 1.0) {
+                return Err(ApiError(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "That's a lot of files at once. Try again in a minute.".into(),
+                ));
+            }
+            let about = serde_json::to_string(&a.info).unwrap();
+            if about.len() > 100_000 {
+                return Err(ApiError::bad("That file describes itself at too great a length."));
+            }
             let man = B64S.decode(&a.manifest).map_err(|_| ApiError::bad("Damaged manifest."))?;
             if a.hash.len() != 64
                 || !a.hash.bytes().all(|b| b.is_ascii_hexdigit())
@@ -1036,7 +1112,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 let c = app.db.lock();
                 allow(&c, &a.room, me, |p| p.upload, "share files")?;
                 c.execute("INSERT INTO media(id,room,hash,size,name,kind,title,season,episode,year,info,uploader,created,thumb,manifest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(room,hash) DO NOTHING",
-                    params![auth::random_id(), a.room, a.hash, a.size as i64, name, kind, need(&a.title, 200, "Title")?, a.season, a.episode, a.year, serde_json::to_string(&a.info).unwrap(), me, now_ms(), thumb, man])?;
+                    params![auth::random_id(), a.room, a.hash, a.size as i64, name, kind, need(&a.title, 200, "Title")?, a.season, a.episode, a.year, about, me, now_ms(), thumb, man])?;
                 c.execute("INSERT OR IGNORE INTO sources VALUES(?,?)", [&a.hash, me])?;
                 activity(&c, &a.room, me, &format!("shared {name}"))?;
                 c.query_row("SELECT id FROM media WHERE room=? AND hash=?", [&a.room, &a.hash], |r| r.get::<_, String>(0))?
@@ -1118,12 +1194,44 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 year: Option<u32>,
                 intro: Option<(f64, f64)>,
                 credits: Option<f64>,
+                credits_end: Option<f64>,
             }
-            let a: A = de(v)?;
+            let mut a: A = de(v)?;
+            let good = |x: &f64| x.is_finite() && (0.0..=1e6).contains(x);
+            if a.intro.iter().any(|x| !good(&x.0) || !good(&x.1) || x.1 <= x.0)
+                || a.credits.iter().chain(&a.credits_end).any(|x| !good(x))
+            {
+                return Err(ApiError::bad("Those times don't fit together."));
+            }
             let room = {
                 let c = app.db.lock();
                 let room = media_room(&c, &a.id)?;
                 allow(&c, &room, me, |p| p.upload, "edit details")?;
+                // The form shows whole seconds. What comes back the same was not touched, and stays exact.
+                let old = media_rows(app, &c, me, "m.id=?2", &a.id, 1)?
+                    .into_iter()
+                    .next()
+                    .ok_or(ApiError::bad("That file was removed."))?;
+                let near = |x: f64, y: f64| (x - y).abs() < 1.0;
+                let intro_same = match (a.intro, old.intro) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => near(x.0, y.0) && near(x.1, y.1),
+                    _ => false,
+                };
+                let same = |x: Option<f64>, y: Option<f64>| x == y || x.zip(y).is_some_and(|(x, y)| near(x, y));
+                // An older app doesn't know about the end of the credits, and so doesn't send one.
+                let credits_same =
+                    same(a.credits, old.credits) && (a.credits_end.is_none() || same(a.credits_end, old.marks.credits_end));
+                if intro_same {
+                    a.intro = old.intro;
+                }
+                if credits_same {
+                    (a.credits, a.credits_end) = (old.credits, old.marks.credits_end);
+                }
+                c.execute(
+                    "UPDATE media SET credits_end=?2, intro_hand=intro_hand OR ?3, intro_sure=iif(?3,NULL,intro_sure), credits_hand=credits_hand OR ?4, credits_sure=iif(?4,NULL,credits_sure) WHERE id=?1",
+                    params![a.id, a.credits_end.filter(|e| a.credits.is_some_and(|c| *e > c)), !intro_same, !credits_same],
+                )?;
                 c.execute(
                     "UPDATE media SET title=?,season=?,episode=?,year=?,intro_a=?,intro_b=?,credits=? WHERE id=?",
                     params![
@@ -1141,6 +1249,51 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             };
             app.changed(&room, "media");
             ok()
+        }
+        // Found by the PC of whoever shared the file. What a person set stays.
+        "media.marks" => {
+            #[derive(Deserialize)]
+            struct Found {
+                from: f64,
+                to: f64,
+                sure: u32,
+            }
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                intro: Option<Found>,
+                credits: Option<Found>,
+            }
+            let a: A = de(v)?;
+            let (room, n) = {
+                let c = app.db.lock();
+                let room = media_room(&c, &a.id)?;
+                role(&c, &room, me)?;
+                let (by, info): (String, String) =
+                    c.query_row("SELECT uploader,info FROM media WHERE id=?", [&a.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                if by != me {
+                    return Err(ApiError(StatusCode::FORBIDDEN, "Only whoever shared the file can do that.".into()));
+                }
+                let long = serde_json::from_str::<MediaInfo>(&info).unwrap_or_default().duration;
+                let ok = |f: &Found| f.from >= 0.0 && f.to > f.from + 5.0 && f.to <= long + 1.0 && f.sure <= 100;
+                if a.intro.iter().chain(&a.credits).any(|f| !ok(f)) {
+                    return Err(ApiError::bad("Those times don't fit together."));
+                }
+                let mut n = 0;
+                if let Some(f) = &a.intro {
+                    n += c.execute("UPDATE media SET intro_a=?2,intro_b=?3,intro_sure=?4 WHERE id=?1 AND intro_hand=0 AND coalesce(intro_sure,0)<=?4 AND (intro_a IS NOT ?2 OR intro_b IS NOT ?3 OR intro_sure IS NOT ?4)", params![a.id, f.from, f.to, f.sure])?;
+                }
+                if let Some(f) = &a.credits {
+                    // Whatever comes after is worth staying for.
+                    let after = (f.to < long - 12.0).then_some(f.to);
+                    n += c.execute("UPDATE media SET credits=?2,credits_end=?3,credits_sure=?4 WHERE id=?1 AND credits_hand=0 AND coalesce(credits_sure,0)<=?4 AND (credits IS NOT ?2 OR credits_end IS NOT ?3 OR credits_sure IS NOT ?4)", params![a.id, f.from, after, f.sure])?;
+                }
+                (room, n)
+            };
+            if n > 0 {
+                app.changed(&room, "media");
+            }
+            js(json!({"changed": n > 0}))
         }
         "media.remove" => {
             let a: IdArg = de(v)?;
@@ -1412,7 +1565,16 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let mut out = vec![];
             for (u, room, net, watch, progress) in l {
                 let media = room.as_ref().and_then(|r| playback(&c, r).ok()).and_then(|p| p.media);
-                out.push(json!({"user": user(app, &c, &u)?, "room": room, "media": media, "net": net, "watch": watch, "progress": progress}));
+                let film = media.as_ref().and_then(|m| {
+                    c.query_row("SELECT title,hash,size,info FROM media WHERE id=?", [m], |r| {
+                        let i: MediaInfo = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default();
+                        let kbps = (r.get::<_, i64>(2)? as f64 * 8.0 / 1000.0 / i.duration.max(1.0)).round();
+                        let height = i.height.max(i.width * 9 / 16);
+                        Ok(json!({"title": r.get::<_, String>(0)?, "hash": r.get::<_, String>(1)?, "height": height, "kbps": kbps}))
+                    })
+                    .ok()
+                });
+                out.push(json!({"user": user(app, &c, &u)?, "room": room, "media": media, "film": film, "net": net, "watch": watch, "progress": progress}));
             }
             js(out)
         }
@@ -1472,8 +1634,10 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 #[serde(default)]
                 shift: f64,
                 confidence: Option<u32>,
+                part: Option<f64>,
             }
             let a: A = de(v)?;
+            let part = a.part.filter(|p| p.is_finite()).map(|p| p.clamp(0.0, 1.0));
             if a.body.len() > 4_000_000
                 || a.body.trim().is_empty()
                 || !["srt", "ass"].contains(&a.format.as_str())
@@ -1500,7 +1664,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 let twin: Option<String> = c
                     .query_row("SELECT id FROM subs WHERE media=? AND hash=? AND lang=?", [&a.media, &hash, &lang], |r| r.get(0))
                     .optional()?;
-                if let Some(t) = twin {
+                if let Some(t) = twin.filter(|t| a.replace.as_ref() != Some(t)) {
                     return js(json!({"id": t, "same": true}));
                 }
                 let old: Option<(String, String)> = match &a.replace {
@@ -1519,8 +1683,8 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         if made(&a.origin) != made(&was) || !(made(&was) || by == me || r >= Role::Moderator) {
                             return Err(ApiError::denied("replace subtitles that someone else added"));
                         }
-                        c.execute("UPDATE subs SET lang=?,format=?,origin=?,detail=?,flagged=?,cues=?,body=?,hash=?,by_user=?,pieces=?,shift=?,confidence=?,rev=rev+1 WHERE id=?",
-                            params![lang, a.format, a.origin, detail, a.flagged, a.cues, a.body, hash, me, pieces, shift, sure, x])?;
+                        c.execute("UPDATE subs SET lang=?,format=?,origin=?,detail=?,flagged=?,cues=?,body=?,hash=?,by_user=?,pieces=?,shift=?,confidence=?,part=?,rev=rev+1 WHERE id=?",
+                            params![lang, a.format, a.origin, detail, a.flagged, a.cues, a.body, hash, me, pieces, shift, sure, part, x])?;
                         (room, x)
                     }
                     _ => {
@@ -1528,14 +1692,14 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         if n >= 40 {
                             return Err(ApiError::bad("This video already has 40 subtitle tracks. Remove one first."));
                         }
-                        c.execute("INSERT INTO subs(id,media,lang,format,origin,detail,flagged,cues,body,created,hash,by_user,pieces,shift,confidence) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                            params![id, a.media, lang, a.format, a.origin, detail, a.flagged, a.cues, a.body, now_ms(), hash, me, pieces, shift, sure])?;
+                        c.execute("INSERT INTO subs(id,media,lang,format,origin,detail,flagged,cues,body,created,hash,by_user,pieces,shift,confidence,part) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            params![id, a.media, lang, a.format, a.origin, detail, a.flagged, a.cues, a.body, now_ms(), hash, me, pieces, shift, sure, part])?;
                         (room, id)
                     }
                 }
             };
             app.changed(&room, "media");
-            js(json!({"id": id}))
+            js(json!({"id": id, "part": part}))
         }
         // Timing for the whole room. Only what is sent changes; an empty list of pieces is the original timing.
         "sub.time" => {
@@ -1613,7 +1777,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 if a.expect_rev.is_some_and(|r| r != p.rev) {
                     return js(p);
                 }
-                let (now, wait) = (now_ms(), rules(&c, &a.room)?.wait_ready);
+                let (now, wait, lead) = (steady_ms(), rules(&c, &a.room)?.wait_ready, lead(app, &a.room));
                 match a.action.as_str() {
                     "load" => {
                         need(|p| p.play, "start playback")?;
@@ -1622,7 +1786,7 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                             return Err(ApiError::hidden());
                         }
                         let title: String = c.query_row("SELECT title FROM media WHERE id=?", [&m], |r| r.get(0))?;
-                        load(app, &a.room, &mut p, m, me, now + if wait { 0 } else { 2500 }, wait);
+                        load(app, &a.room, &mut p, m, me, now + if wait { 0 } else { COUNTDOWN }, wait);
                         p.position = a.position.unwrap_or(0.0).max(0.0);
                         activity(&c, &a.room, me, &format!("started {title}"))?;
                     }
@@ -1634,10 +1798,15 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         if p.lobby {
                             // Started by hand: whoever isn't ready joins at the right place when they are.
                             p.at = now;
-                            begin(&mut p, in_room(app, &a.room, "").len());
+                            begin(&mut p, ready_now(app, &a.room), lead, true);
+                        } else if p.paused && !p.starters.is_empty() {
+                            // The countdown was stopped; it runs again from the top.
+                            p.at = now;
+                            let hand = p.by_hand;
+                            begin(&mut p, ready_now(app, &a.room), lead, hand);
                         } else if p.paused {
                             p.paused = false;
-                            p.at = now + LEAD;
+                            p.at = now + lead;
                         }
                         p.holding.clear();
                     }
@@ -1645,6 +1814,10 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         need(|p| p.pause, "pause")?;
                         p.lobby = false;
                         if !p.paused {
+                            // Remembered only while it hasn't begun, so that Play counts down again.
+                            if !counting(&p, now) {
+                                p.starters.clear();
+                            }
                             rebase(&mut p, now);
                             if let Some(x) = a.position
                                 && (x - p.position).abs() < 1.0
@@ -1659,8 +1832,14 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                         need(|p| p.seek, "seek")?;
                         let x = a.position.filter(|x| x.is_finite()).ok_or_else(|| ApiError::bad("Missing position."))?;
                         p.position = x.max(0.0);
+                        p.at = if p.paused {
+                            now
+                        } else if counting(&p, now) {
+                            p.at.max(now + lead)
+                        } else {
+                            now + lead
+                        };
                         p.holding.clear();
-                        p.at = now + if p.paused { 0 } else { LEAD };
                     }
                     "speed" => {
                         need(|p| p.play, "change speed")?;
@@ -1707,11 +1886,11 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                                 m,
                                 me,
                                 now + if ended {
-                                    COUNTDOWN
+                                    NEXT
                                 } else if wait {
                                     0
                                 } else {
-                                    2500
+                                    COUNTDOWN
                                 },
                                 wait,
                             );
@@ -1774,6 +1953,16 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let (t, img) = (text(&a.text, 4000, "Messages")?, picture(a.image, 2_000_000)?);
             if t.is_empty() && img.is_none() && a.attachment.is_none() {
                 return Err(ApiError::bad("Write something first."));
+            }
+            let short = |x: &Option<String>| x.as_ref().is_none_or(|x| x.len() <= 64);
+            if !short(&a.reply_to) || !short(&a.media) || !short(&a.attachment) {
+                return Err(ApiError::bad("Invalid request."));
+            }
+            if img.is_some() && !app.limiter.lock().allow(&format!("pictures:{me}"), 20.0, 0.2) {
+                return Err(ApiError(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "That's a lot of pictures at once. Try again in a minute.".into(),
+                ));
             }
             let id = auth::random_id();
             let m = {
@@ -2020,13 +2209,22 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 seconds: f64,
                 position: f64,
                 completed: bool,
+                /// Watched alone, outside the room; versions before 0.5 don't say.
+                #[serde(default)]
+                solo: bool,
+                /// When it was watched, for time spent away from the host.
+                at: Option<i64>,
             }
             let a: A = de(v)?;
-            let c = app.db.lock();
+            if !a.seconds.is_finite() || !a.position.is_finite() {
+                return Err(ApiError::bad("That time isn't valid."));
+            }
+            let mut g = app.db.lock();
+            let c = g.transaction()?;
             let room = media_room(&c, &a.media)?;
             role(&c, &room, me)?;
             let s = a.seconds.clamp(0.0, 120.0);
-            let tog = if in_room(app, &room, me).is_empty() { 0.0 } else { s };
+            let tog = if a.solo || in_room(app, &room, me).is_empty() { 0.0 } else { s };
             let before: bool = c
                 .query_row("SELECT completed FROM history WHERE user=? AND room=? AND media=?", [me, &room, &a.media], |r| {
                     r.get(0)
@@ -2034,7 +2232,23 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 .optional()?
                 .unwrap_or(false);
             c.execute("INSERT INTO history VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8) ON CONFLICT(user,room,media) DO UPDATE SET seconds=seconds+?4,together=together+?5,position=?6,completed=max(completed,?7),last=?8", params![me, room, a.media, s, tog, a.position, a.completed, now_ms()])?;
-            drop(c);
+            let now = now_ms();
+            let at = if a.solo { a.at.unwrap_or(now).clamp(now - 400 * 86_400_000, now) } else { now };
+            crate::together::record(
+                &c,
+                &crate::together::Report {
+                    user: me,
+                    room: &room,
+                    media: &a.media,
+                    solo: a.solo,
+                    at,
+                    seconds: s,
+                    position: a.position.max(0.0),
+                    completed: a.completed,
+                },
+            )?;
+            c.commit()?;
+            drop(g);
             if a.completed && !before {
                 app.send(me, &json!({"t":"finished","media":a.media,"room":room}));
             }
@@ -2047,9 +2261,15 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
                 "duration": serde_json::from_str::<MediaInfo>(&r.get::<_, String>(6)?).unwrap_or_default().duration, "seconds": r.get::<_, f64>(7)?, "together": r.get::<_, f64>(8)?, "position": r.get::<_, f64>(9)?, "completed": r.get::<_, bool>(10)?, "last": r.get::<_, i64>(11)?, "first": r.get::<_, i64>(12)?})))?.collect::<Result<Vec<_>, _>>()?)
         }
         "history.clear" => {
-            app.db.lock().execute("DELETE FROM history WHERE user=?", [me])?;
+            let mut g = app.db.lock();
+            let c = g.transaction()?;
+            c.execute("DELETE FROM history WHERE user=?", [me])?;
+            crate::together::forget_all(&c, me)?;
+            c.commit()?;
             ok()
         }
+        "lib.wrapped" => crate::wrapped::wrapped(app, me, v),
+        m if m.starts_with("group.") => crate::together::call(app, me, m, v),
         m if m.starts_with("lib.") => crate::library::call(app, me, m, v),
         _ => Err(ApiError(StatusCode::NOT_FOUND, format!("Unknown method {method}."))),
     }
@@ -2083,6 +2303,7 @@ mod tests {
     use std::sync::Arc;
     fn app() -> App {
         Arc::new(Inner {
+            door: tokio::sync::Semaphore::new(3),
             addrs: Default::default(),
             db: parking_lot::Mutex::new(db::open(None).unwrap()),
             live: Default::default(),
@@ -2124,6 +2345,229 @@ mod tests {
         assert!(login(&a, json!({"username": "member", "password": "wrong password"})).is_err());
         assert!(login(&a, json!({"username": "MEMBER", "password": "long enough"})).is_ok(), "usernames ignore case");
     }
+    fn title(a: &App, id: &str, kind: &str, series: bool, doc: Value) {
+        a.db.lock()
+            .execute(
+                "INSERT INTO titles(id,kind,series,title,norm,norm_original,genres,doc,source,fetched) VALUES(?,?,?,?,'','',?,?,'local',1)",
+                params![id, kind, series, doc["card"]["title"].as_str(), doc["card"]["genres"].to_string(), doc.to_string()],
+            )
+            .unwrap();
+        a.db.lock().execute("INSERT INTO title_ids VALUES(?1,?1)", [id]).unwrap();
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn watched(a: &App, who: &str, room: &str, media: &str, at: i64, from: f64, minutes: f64, done: bool) {
+        let (c, n) = (a.db.lock(), (minutes * 2.0) as i64);
+        for i in 1..=n {
+            let r = crate::together::Report {
+                user: who,
+                room,
+                media,
+                solo: false,
+                at: at + i * 30_000,
+                seconds: 30.0,
+                position: from + i as f64 * 30.0,
+                completed: done && i == n,
+            };
+            crate::together::record(&c, &r).unwrap();
+        }
+    }
+    /// Reports from several people arrive interleaved, as they do in a room.
+    fn evening(a: &App, who: &[&str], room: &str, media: &str, at: i64, minutes: i64, done: bool) {
+        for i in 0..minutes {
+            for (k, u) in who.iter().enumerate() {
+                watched(a, u, room, media, at + i * 60_000 + k as i64, i as f64 * 60.0, 1.0, done && i == minutes - 1);
+            }
+        }
+    }
+    const HOUR: i64 = 3_600_000;
+
+    #[test]
+    fn sittings_are_counted_once() {
+        let (a, own, m, room) = setup();
+        let id = media(&a, &own, &room, 'a', 6000.0);
+        let t0 = now_ms() - 40 * HOUR;
+        let list = |u: &str| call(&a, u, "group.list", json!({})).unwrap();
+        evening(&a, &[&own, &m], &room, &id, t0, 20, false);
+        // One of them drops out for an hour and comes back: still the same evening.
+        watched(&a, &m, &room, &id, t0 + 80 * 60_000, 1200.0, 5.0, false);
+        let l = list(&own);
+        assert_eq!(l["total"], 1, "{l}");
+        assert_eq!(l["items"][0]["people"].as_array().unwrap().len(), 2);
+        assert!((l["items"][0]["seconds"].as_f64().unwrap() - 1200.0).abs() < 5.0, "{l}");
+        // The same person playing on a second PC doesn't double their time.
+        for i in 0..20 {
+            for late in [0, 9_000] {
+                watched(&a, &own, &room, &id, t0 + 90 * 60_000 + i * 30_000 + late, 1500.0 + i as f64 * 30.0, 0.5, false);
+            }
+        }
+        let s = list(&own)["items"][0]["seconds"].as_f64().unwrap();
+        assert!((1790.0..1845.0).contains(&s), "{s}");
+        // Finished, then started again the same night: a rewatch, so a second record, and a straggling report stays in the first.
+        evening(&a, &[&own, &m], &room, &id, t0 + 102 * 60_000, 100, true);
+        let again = t0 + 203 * 60_000;
+        watched(&a, &own, &room, &id, again, 0.0, 1.0, false);
+        watched(&a, &m, &room, &id, again + 1000, 5970.0, 0.5, true);
+        for i in 1..5 {
+            watched(&a, &m, &room, &id, again + i * 60_000, i as f64 * 60.0, 1.0, false);
+            watched(&a, &own, &room, &id, again + i * 60_000, i as f64 * 60.0, 1.0, false);
+        }
+        let l = list(&m);
+        assert_eq!(l["total"], 2, "{l}");
+        assert_eq!(l["items"][0]["people"][0]["completed"], false, "{l}");
+        // The next day is another evening.
+        evening(&a, &[&own, &m], &room, &id, t0 + 27 * HOUR, 5, false);
+        assert_eq!(list(&own)["total"], 3);
+        // Watching the same film in the same room at different times isn't watching together.
+        let b = media(&a, &own, &room, 'b', 6000.0);
+        watched(&a, &own, &room, &b, t0, 0.0, 20.0, false);
+        watched(&a, &m, &room, &b, t0 + HOUR, 0.0, 20.0, false);
+        assert_eq!(list(&own)["total"], 3);
+        // Records outlive the file and the room.
+        call(&a, &own, "media.remove", json!({"id": id})).unwrap();
+        a.db.lock().execute("DELETE FROM rooms WHERE id=?", [&room]).unwrap();
+        assert_eq!(list(&own)["total"], 3);
+    }
+
+    #[test]
+    fn group_history_keeps_what_people_keep_private() {
+        let (a, own, m, room) = setup();
+        let code = call(&a, &own, "invite.create", json!({"room": room})).unwrap()["code"].as_str().unwrap().to_string();
+        let absent = reg(&a, "absent", &code).unwrap();
+        call(&a, &absent, "room.join", json!({"code": code})).unwrap();
+        let far = reg(&a, "outsider", &code).unwrap();
+        a.db.lock().execute("DELETE FROM members WHERE user=?", [&far]).unwrap();
+        let id = media(&a, &own, &room, 'a', 600.0);
+        title(
+            &a,
+            "t1",
+            "movie",
+            false,
+            json!({"card": {"key": "t1", "kind": "movie", "series": false, "title": "Film", "genres": ["Drama"]}}),
+        );
+        a.db.lock().execute("INSERT INTO media_titles VALUES(?,'t1',1)", [&id]).unwrap();
+        evening(&a, &[&own, &m], &room, &id, now_ms() - 5 * HOUR, 10, true);
+        let play = call(&a, &own, "group.list", json!({})).unwrap()["items"][0].clone();
+        let pid = play["id"].clone();
+        assert_eq!((&play["average"], &play["card"]["title"]), (&json!(null), &json!("Film")), "nothing rates itself");
+        let lib: i64 = a.db.lock().query_row("SELECT count(*) FROM library", [], |r| r.get(0)).unwrap();
+        assert_eq!(lib, 0, "watching never writes a rating");
+
+        let save = |u: &str, v: Value| crate::library::save(&a, u, "t1", &v).unwrap();
+        save(&own, json!({"rating": 9, "review": "Loved it", "visibility": "friends"}));
+        save(&m, json!({"rating": 3, "review": "My secret", "visibility": "private"}));
+        let g = call(&a, &own, "group.get", json!({"id": pid})).unwrap();
+        assert!(!g.to_string().contains("secret") && g["play"]["average"] == 9.0, "{g}");
+        let g = call(&a, &m, "group.get", json!({"id": pid})).unwrap();
+        assert!(g.to_string().contains("secret") && g["play"]["average"] == 6.0, "{g}");
+        save(&m, json!({"visibility": "friends"}));
+        let s = call(&a, &own, "group.stats", json!({})).unwrap();
+        assert_eq!(
+            (&s["best"][0]["average"], &s["split"][0]["gap"], &s["between"][0]["gap"]),
+            (&json!(6.0), &json!(6), &json!(6.0))
+        );
+        assert_eq!((&s["spread"][2], &s["spread"][8], &s["sessions"]), (&json!(1), &json!(1), &json!(1)));
+
+        // Someone in the room who wasn't there, and someone outside it, learn nothing.
+        for u in [&absent, &far] {
+            assert_eq!(call(&a, u, "group.list", json!({})).unwrap()["all"], 0);
+            assert_eq!(call(&a, u, "group.stats", json!({})).unwrap()["sessions"], 0);
+            assert_eq!(call(&a, u, "group.get", json!({"id": pid})).unwrap_err().0, StatusCode::NOT_FOUND);
+            assert_eq!(call(&a, u, "group.leave", json!({"id": pid})).unwrap_err().0, StatusCode::NOT_FOUND);
+        }
+        // Filters.
+        let n = |v: Value| call(&a, &own, "group.list", v).unwrap()["total"].clone();
+        assert_eq!((n(json!({"genre": "Drama"})), n(json!({"genre": "Horror"}))), (json!(1), json!(0)));
+        assert_eq!((n(json!({"kind": "movie"})), n(json!({"kind": "tv"}))), (json!(1), json!(0)));
+        assert_eq!((n(json!({"user": m})), n(json!({"user": absent}))), (json!(1), json!(0)));
+        assert_eq!((n(json!({"from": now_ms() - HOUR})), n(json!({"to": now_ms() - HOUR, "q": "fil"}))), (json!(0), json!(1)));
+
+        // Taking yourself out leaves no trace of you for the others, and doesn't touch your own time.
+        call(&a, &m, "group.leave", json!({"id": pid})).unwrap();
+        assert_eq!(n(json!({})), 0);
+        call(&a, &m, "group.privacy", json!({"hidden": true})).unwrap();
+        evening(&a, &[&own, &m], &room, &id, now_ms() - 30 * HOUR, 10, true);
+        assert_eq!(n(json!({})), 0);
+        let edges = |y: i64| (0..13).map(|i| now_ms() + (i - 12 + y) * 720 * HOUR + 1).collect::<Vec<_>>();
+        let w = call(&a, &m, "lib.wrapped", json!({"year": 2026, "edges": edges(0)})).unwrap();
+        assert!(w["seconds"].as_f64().unwrap() > 1190.0 && w["together"]["seconds"] == 0.0, "{w}");
+        assert!(call(&a, &m, "lib.wrapped", json!({"year": 2026, "edges": [1, 2]})).is_err());
+        call(&a, &m, "history.clear", json!({})).unwrap();
+        assert_eq!(call(&a, &m, "lib.wrapped", json!({"year": 2026, "edges": edges(0)})).unwrap()["seconds"], 0.0);
+    }
+
+    #[test]
+    fn a_year_adds_up() {
+        let (a, own, m, room) = setup();
+        let y = 1_704_067_200_000i64; // 1 January 2024, UTC
+        let days = [0i64, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366];
+        let edges: Vec<i64> = days.iter().map(|d| y + d * 24 * HOUR).collect();
+        let person = |n: &str, r: &str| json!({"name": n, "role": r, "photo": null});
+        for (t, dir) in [("t1", "Ann"), ("t2", "Ann")] {
+            title(
+                &a,
+                t,
+                "movie",
+                false,
+                json!({"card": {"key": t, "kind": "movie", "series": false, "title": t, "genres": ["Drama"]}, "cast": [person("Sam", "x")], "makers": [person(dir, "Director")]}),
+            );
+        }
+        title(
+            &a,
+            "s1",
+            "anime",
+            true,
+            json!({"card": {"key": "s1", "kind": "anime", "series": true, "title": "s1", "genres": ["Action"]}}),
+        );
+        let (f1, f2, e1, e2, none) = (
+            media(&a, &own, &room, 'a', 3600.0),
+            media(&a, &own, &room, 'b', 3600.0),
+            media(&a, &own, &room, 'c', 1200.0),
+            media(&a, &own, &room, 'd', 1200.0),
+            media(&a, &own, &room, 'e', 1200.0),
+        );
+        for (id, t) in [(&f1, "t1"), (&f2, "t2"), (&e1, "s1"), (&e2, "s1")] {
+            a.db.lock().execute("INSERT INTO media_titles VALUES(?,?,1)", [id.as_str(), t]).unwrap();
+        }
+        a.db.lock().execute("UPDATE media SET season=1,episode=unicode(hash)-98 WHERE id IN (?,?)", [&e1, &e2]).unwrap();
+        // March: two films back to back. April: two episodes, one of them twice. December 2023 and 2025 stay out.
+        let march = edges[2] + 20 * HOUR;
+        evening(&a, &[&own, &m], &room, &f1, march, 60, true);
+        evening(&a, &[&own, &m], &room, &f2, march + 70 * 60_000, 60, true);
+        for (e, d) in [(&e1, 1), (&e2, 2), (&e1, 3)] {
+            watched(&a, &own, &room, e, edges[3] + d * 24 * HOUR, 0.0, 20.0, true);
+        }
+        watched(&a, &own, &room, &none, edges[5], 0.0, 10.0, false);
+        watched(&a, &own, &room, &f1, y - 5 * HOUR, 0.0, 60.0, true);
+        watched(&a, &own, &room, &f1, edges[12] + HOUR, 0.0, 60.0, true);
+        // The rating window logged the first film the same evening: not a second viewing.
+        crate::library::save(&a, &own, "t1", &json!({"rating": 9, "watched": true, "day": "2024-03-01"})).unwrap();
+        crate::library::save(&a, &m, "t1", &json!({"rating": 4})).unwrap();
+        // An old running total that crosses the new year can't be placed, and says so.
+        a.db.lock()
+            .execute_batch(&format!(
+                "INSERT INTO plays VALUES('old','{room}','R','x',NULL,'Old','movie',NULL,NULL,0,1,1,{},{}); INSERT INTO seats VALUES('old','{own}',500,0,0,0,{0},{1},0);",
+                y - 9 * HOUR,
+                y + 9 * HOUR
+            ))
+            .unwrap();
+        let w = call(&a, &own, "lib.wrapped", json!({"year": 2024, "edges": edges})).unwrap();
+        let secs = w["seconds"].as_f64().unwrap();
+        assert!((secs - (7200.0 + 3600.0 + 600.0)).abs() < 5.0, "{w}");
+        assert_eq!((&w["films"], &w["tv"], &w["anime"], &w["unmatched"]), (&json!(2), &json!(0), &json!(2), &json!(1)), "{w}");
+        assert_eq!(w["rewatches"], 2, "the film was seen the year before, one episode twice: {w}");
+        assert_eq!((&w["busiest"], &w["undated"]), (&json!(2), &json!(500.0)), "{w}");
+        assert!((w["longest"]["seconds"].as_f64().unwrap() - 7200.0).abs() < 5.0 && w["longest"]["plays"] == 2, "{w}");
+        assert_eq!((&w["directors"][0], &w["cast"][0]["count"]), (&json!({"name": "Ann", "count": 2}), &json!(2)));
+        assert_eq!(w["best"][0]["rating"], 9);
+        let t = &w["together"];
+        assert!((t["seconds"].as_f64().unwrap() - 7200.0).abs() < 150.0, "{t}");
+        assert_eq!(
+            (&t["sessions"], &t["friends"][0]["user"]["id"], &t["split"]["gap"]),
+            (&json!(2), &json!(m), &json!(5)),
+            "{t}"
+        );
+        assert_eq!(call(&a, &m, "lib.wrapped", json!({"year": 2024, "edges": edges})).unwrap()["films"], 2);
+    }
     #[test]
     fn roles_are_enforced() {
         let (a, own, m, room) = setup();
@@ -2155,6 +2599,53 @@ mod tests {
         call(&a, &own, "member.role", json!({"room": room, "user": m, "role": "owner"})).unwrap();
         assert!(call(&a, &own, "room.delete", json!({"room": room})).is_err(), "ownership moved");
         call(&a, &m, "room.delete", json!({"room": room})).unwrap();
+    }
+    #[test]
+    fn found_openings_never_overrule_a_person() {
+        let (a, own, m, room) = setup();
+        let id = media(&a, &own, &room, 'a', 1400.0);
+        let see = || -> Media { serde_json::from_value(call(&a, &m, "media.get", json!({"id": id})).unwrap()).unwrap() };
+        let found = |who: &str, from: f64, to: f64, sure: u32| {
+            let f = json!({"from": from, "to": to, "sure": sure});
+            call(&a, who, "media.marks", json!({"id": id, "intro": f, "credits": {"from": 1290.0, "to": 1380.0, "sure": sure}}))
+        };
+        let edit = |v: Value| {
+            let mut x = json!({"id": id, "title": "A", "season": 1, "episode": 1, "year": null, "intro": null, "credits": null});
+            v.as_object().unwrap().iter().for_each(|(k, y)| x[k] = y.clone());
+            call(&a, &m, "media.update", x)
+        };
+        assert_eq!(found(&own, 60.4, 150.2, 82).unwrap()["changed"], true);
+        assert_eq!((see().intro, see().marks.intro_sure, see().marks.credits_end), (Some((60.4, 150.2)), Some(82), Some(1380.0)));
+        assert_eq!(found(&own, 10.0, 90.0, 62).unwrap()["changed"], false, "less sure than before");
+        assert_eq!(found(&own, 60.4, 150.2, 82).unwrap()["changed"], false, "nothing new");
+        // Only from whoever has the file, and only what makes sense.
+        assert_eq!(found(&m, 60.0, 150.0, 99).unwrap_err().0, StatusCode::FORBIDDEN);
+        for (x, y) in [(150.0, 60.0), (-5.0, 60.0), (1390.0, 1500.0), (60.0, 61.0)] {
+            assert!(found(&own, x, y, 99).is_err());
+        }
+        // Editing the title keeps the exact times. The form knows only whole seconds, an older app no end of credits.
+        edit(json!({"title": "B", "intro": [60.0, 150.0], "credits": 1290.0})).unwrap();
+        assert_eq!(
+            (see().title.as_str(), see().intro, see().marks.intro_sure, see().marks.credits_end),
+            ("B", Some((60.4, 150.2)), Some(82), Some(1380.0))
+        );
+        // Corrected, and then removed, by a person.
+        edit(json!({"intro": [70.0, 150.0], "credits": 1290.0})).unwrap();
+        assert_eq!((see().intro, see().marks.intro_sure, see().marks.intro_by_hand), (Some((70.0, 150.0)), None, true));
+        found(&own, 60.0, 150.0, 99).unwrap();
+        assert_eq!(see().intro, Some((70.0, 150.0)));
+        edit(json!({"credits": null})).unwrap();
+        found(&own, 60.0, 150.0, 99).unwrap();
+        assert_eq!((see().intro, see().credits, see().marks.credits_end), (None, None, None), "no means no");
+        for bad in [json!({"intro": [90.0, 20.0]}), json!({"intro": [-1.0, 20.0]}), json!({"credits": 1e9})] {
+            assert!(edit(bad).is_err());
+        }
+        let code = {
+            let r2 = call(&a, &own, "room.create", json!({"name": "S"})).unwrap()["id"].as_str().unwrap().to_string();
+            call(&a, &own, "invite.create", json!({"room": r2})).unwrap()["code"].as_str().unwrap().to_string()
+        };
+        let out = reg(&a, "outsider", &code).unwrap();
+        assert_eq!(found(&out, 60.0, 150.0, 99).unwrap_err().0, StatusCode::NOT_FOUND);
     }
     #[test]
     fn shared_subtitles() {
@@ -2270,6 +2761,82 @@ mod tests {
         let r: Room = serde_json::from_value(call(&a, &own, "room.get", json!({"room": room})).unwrap()).unwrap();
         assert!(r.members.iter().find(|u| u.user.id == m).unwrap().lost.is_some(), "shown as having dropped");
     }
+    /// One start for everyone: nobody begins early, whatever happens during the countdown.
+    #[test]
+    fn a_countdown_holds_everyone_until_the_same_moment() {
+        let (a, own, m, room) = setup();
+        let x = media(&a, &own, &room, 'a', 60.0);
+        let pb = || playback(&a.db.lock(), &room).unwrap();
+        let play = |v: Value| {
+            let mut q = json!({"room": room});
+            v.as_object().unwrap().iter().for_each(|(k, x)| q[k] = x.clone());
+            call(&a, &own, "play", q).unwrap();
+        };
+        let lost = |who: &str| {
+            seat(&a, who, &room, Ready::Buffering);
+            fell_behind(&a, &room, who);
+            hold(&a, &room, who, true);
+        };
+        let both = || {
+            play(json!({"action": "load", "media": x, "position": 12.0}));
+            seat(&a, &own, &room, Ready::Ready);
+            seat(&a, &m, &room, Ready::Ready);
+        };
+        sit(&a, &own, &room);
+        sit(&a, &m, &room);
+        both();
+        let p = pb();
+        let mut all = vec![own.clone(), m.clone()];
+        all.sort();
+        assert_eq!((p.starters.clone(), p.position), (all, 12.0));
+        assert!((4500..=5100).contains(&(p.at - steady_ms())));
+        // Pressing play again, or changing the speed, neither restarts nor shortens it.
+        play(json!({"action": "play"}));
+        play(json!({"action": "speed", "speed": 1.25}));
+        assert_eq!((pb().at, pb().position), (p.at, 12.0));
+        play(json!({"action": "seek", "position": 20.0}));
+        assert_eq!((pb().at, pb().position), (p.at, 20.0));
+        // Stopped by hand it stays stopped; play counts down again from the top.
+        play(json!({"action": "pause"}));
+        seat(&a, &m, &room, Ready::Ready);
+        assert!(pb().paused && !pb().lobby);
+        play(json!({"action": "play"}));
+        assert!(pb().at - steady_ms() > 4500 && pb().starters.len() == 2 && pb().position == 20.0);
+        // Someone falls behind: back to waiting, and a new countdown for all once they recover.
+        lost(&m);
+        assert!(pb().lobby && pb().paused && pb().starters.is_empty() && pb().holding.is_empty());
+        seat(&a, &m, &room, Ready::Ready);
+        assert!(!pb().lobby && pb().at - steady_ms() > 4500 && pb().starters.len() == 2);
+        // Started by hand: only those who are ready count down, and one of them dropping out doesn't stop it.
+        play(json!({"action": "load", "media": x}));
+        seat(&a, &own, &room, Ready::Ready);
+        play(json!({"action": "play"}));
+        assert_eq!(pb().starters, vec![own.clone()], "whoever isn't ready joins later");
+        both();
+        play(json!({"action": "pause"}));
+        play(json!({"action": "load", "media": x}));
+        for s in a.live.lock().seats.values_mut() {
+            (s.ready, s.primed) = (Ready::Ready, true);
+        }
+        play(json!({"action": "play"}));
+        let p = pb();
+        assert_eq!(p.starters.len(), 2);
+        lost(&m);
+        assert_eq!((pb().at, pb().starters, pb().lobby, pb().paused), (p.at, vec![own.clone()], false, false));
+        // Once it has begun, a late arrival or a departure moves nothing for the others.
+        a.db.lock()
+            .execute("UPDATE rooms SET playback=json_set(playback,'$.at',?) WHERE id=?", params![steady_ms() - 5000, room])
+            .unwrap();
+        let at = pb().at;
+        entered_room(&a, &m, &room);
+        seat(&a, &m, &room, Ready::Ready);
+        assert_eq!((pb().at, pb().paused), (at, false));
+        // A distant friend gets the command in time too.
+        a.live.lock().conns.get_mut(&m).unwrap()[0].net =
+            Some(Net { rtt: Some(1200.0), jitter: Some(100.0), ..Default::default() });
+        play(json!({"action": "seek", "position": 30.0}));
+        assert!(pb().at - steady_ms() > 1000);
+    }
     #[test]
     fn keeping_a_copy_needs_a_yes() {
         let (a, own, m, room) = setup();
@@ -2375,6 +2942,23 @@ mod tests {
         assert!(r.holding.is_empty() && r.at > now_ms() && (r.position - h.position).abs() < 1e-9);
         call(&a, &own, "media.remove", json!({"id": y})).unwrap();
         assert_eq!(playback(&a.db.lock(), &room).unwrap().media, None, "removing the playing file stops it");
+    }
+    #[test]
+    fn nobody_fills_the_disk() {
+        let (a, own, m, room) = setup();
+        let send = |text: &str, more: Value| {
+            let mut v = json!({"room": room, "text": text});
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            call(&a, &m, "chat.send", v)
+        };
+        assert_eq!(send("hi", json!({"media": "x".repeat(5000)})).unwrap_err().0, StatusCode::BAD_REQUEST);
+        let pic = json!({"image": "data:image/png;base64,AAAA"});
+        let sent = (0..40).filter(|_| send("", pic.clone()).is_ok()).count();
+        assert!((20..=21).contains(&sent), "{sent} pictures at once");
+        assert!(send("words still go through", json!({})).is_ok());
+        let long = json!({"room": room, "hash": "a".repeat(64), "size": 10, "name": "a.mkv", "kind": "video", "title": "A", "manifest": B64S.encode([0u8; 32]),
+            "info": {"duration": 9.0, "vcodec": "x".repeat(200_000)}});
+        assert_eq!(call(&a, &own, "media.add", long).unwrap_err().0, StatusCode::BAD_REQUEST);
     }
     #[test]
     fn hostile_input() {

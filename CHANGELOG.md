@@ -1,5 +1,81 @@
 # Changelog
 
+## 0.5.0-beta, 25 December 2026
+**Starting together**
+- Fixed: a friend could still see the countdown while the film was already running for others. The number on screen was worked out from each PC's own clock, which may be seconds wrong, while the film followed the host's. Everyone, the host included, now waits on the first frame and sees the same countdown by the room's clock.
+- *Start now* counts down for everyone who is ready. Whoever isn't joins the running film.
+- If someone stops being ready during the countdown, it stops and starts again when they are back. Pausing, seeking or changing the speed can no longer set the film off early.
+- Commands are scheduled further ahead when a friend is far away.
+
+**Smaller pictures for slow connections**
+- When a friend's line can't carry the original, your PC makes a smaller version for them while you watch: 4K, 1440p, 1080p, 720p, 480p or 360p, never larger than the film. It follows their connection up and down without a break, and stays in time with everyone.
+- *How I'm watching* in the player: automatic, the original, or a size. Each person has their own.
+- On NVIDIA, Intel or AMD graphics when they work, otherwise on the processor. Friends at the same quality share one. *Settings*, *Transfers*: how many at once, or never.
+- *Settings*, *Hosting* shows each friend's picture, bitrate, connection and method, what goes out, and how busy the processor and graphics card are.
+
+**Subtitles while they are being made**
+- You no longer wait for the whole film. Speech is recognized in pieces and translated a few lines at a time, starting with the scene being watched, and everyone in the room sees each line as soon as it is ready, in Arabic, English or both. Jump ahead, and that scene comes next.
+- *Subtitles* shows how much has been heard and translated, and how long the rest will take. *Pause* frees the memory of both models at once; *Resume* goes on from there. So does low-resource mode, a crash, or closing the app.
+- When the speech model and the translator don't fit in memory together, they take turns: short ones at first, so the first lines come soon.
+- Long films no longer need half a gigabyte of memory for their soundtrack.
+
+**Openings found by themselves**
+- After you share two or more episodes of a season, your PC compares their sound, finds the opening and the credits, and everyone in the room gets *Skip intro* and *Skip credits*, or *Next episode*. A scene before the opening doesn't confuse it, and a scene after the credits is not skipped.
+- It works in the background, keeps what it heard, and stops for low-resource mode. When it is less than sure the button says *Skip intro?*, and when it isn't sure at all there is none. Nothing is ever skipped by itself.
+- *Edit details* shows how sure it is. Times you set, or clear, are never replaced, and those you had already set stay. *Settings*, *Transfers* turns it off.
+
+**Picture in picture**
+- The film moves into a small window of its own that floats over everything, or not if you unpin it. Move it by the picture, resize it by its edges, and it comes back where you left it, on the same screen.
+- Play, pause, position, volume, mute, *Skip intro* and your keys work there, with the same permissions as in the player. `I` opens it and brings you back; a double click fills the screen.
+- It is the same picture, not a second one: the film doesn't stop, nothing is decoded twice, and everyone stays in time.
+
+**Invitations you can click**
+- An `afterlight://` link in a browser or a chat opens Afterlight, or the window that is already open, and asks before joining. Until you say yes, nothing is contacted. Damaged links are refused; expired and revoked ones say so.
+- The installer registers the links. The portable version does it itself when no other copy has them, and *Settings*, *About* can turn that off.
+- Pasting a link or a room code works as before.
+
+**An MSI as well**
+- For people who manage PCs or prefer one. For you only and without an administrator, or for everyone with `ALLUSERS=1`; silent with `/qn`. It takes the place of a copy from the normal installer and the other way round, so there are never two. Rooms and settings always stay.
+- The normal installer speaks the app's eleven languages. The MSI speaks English.
+
+**Safer and lighter**
+- Someone without an account can no longer keep a host's PC busy with large requests or endless sign-in tries.
+- A file that calls itself a film but only points to other files on the PC is never opened by FFmpeg.
+- Before an update changes your data, a copy stays beside it, so you can go back to the version before.
+
+**Your language**
+- The whole app now speaks العربية, Español, Français, Deutsch, Türkçe, 日本語, 한국어, 简体中文, Português and Русский as well as English. It starts in the language Windows uses; *Settings*, *Appearance* and the first screen change it.
+- In Arabic everything runs from right to left. The film's own controls don't, because time doesn't.
+- Dates, numbers, sizes and plurals follow the language. Film titles, chat and reviews stay as they were written.
+- In a small window, a room's buttons no longer slide out of sight.
+
+**Watched together**
+- *Ratings*, *Watched together* keeps every evening you shared with friends: what, when, how long, who was there, and what each of you gave it, with reviews. Filter by friend, year, genre and kind, open an evening again, and see your group's favorites, where you disagreed, and whose taste is closest to yours.
+- Dropping out and coming back is one evening. Watching it again is a new one. Nothing is rated for you.
+- Only the people who were there can see an evening, and each rating keeps its own setting. *Take me out of this record* removes you from one, and *Settings*, *Ratings* keeps you out of all of them.
+- What you watched before this version is carried over as one record per film, marked as approximate.
+
+**Afterlight Wrapped**
+- Your year so far, or any earlier one: hours really spent watching, films and episodes finished, genres, actors and directors, your most active month, your longest session, what you watched again, and who you watched with.
+- Save it as pictures or export the numbers. Both are made on your PC and go nowhere by themselves. The page also says what it can't know.
+
+**Subtitles found online**
+- *Subtitles*, *Find online* searches OpenSubtitles and SubDL in up to six languages and puts what fits your copy first. You see the lines before anything is added, and nothing already there is replaced unless you choose it.
+- Optional. Each needs a free key of your own, under *Settings*, *Subtitles*. Without one, nothing is ever sent.
+
+**Updates**
+- Afterlight looks for new versions on GitHub every day, week or month, or only when asked. *Settings*, *About* shows what's new, downloads it, and installs it now or when you close the app.
+- A download is installed only if its signature is the owner's. Never during a film, never an older version, and your data stays where it is. The first signed release has to be installed by hand.
+
+**Translation no longer appears to freeze**
+- Gemma sometimes kept writing without end. Each time cost about a minute with nothing moving, and asking again could end the same way. Such answers are now stopped within seconds, their finished lines are kept, and the rest is asked for in smaller groups. This was seen with Windows Firewall on and off: the firewall was not the cause, and no exception is needed.
+- Finished lines are saved as they arrive. A translation goes on from there after an error, after Ollama restarts, and after Afterlight is closed and opened again.
+- If Ollama closes, Afterlight opens it again on Windows and reconnects. *Cancel* takes effect at once.
+- Errors say what happened: Ollama closed, not answering, out of memory, a crashed model, or one still loading.
+
+**Settings, Subtitles, Translator status**
+- Shows the connection, the model, graphics card use, progress and the last problem. *Test translation connection* translates one line.
+
 ## 0.4.0-beta, 24 December 2026
 **Four ways to watch**
 - Stream now, download and watch, download while watching, or use an existing local file. Mixed in one room, and changeable while watching.

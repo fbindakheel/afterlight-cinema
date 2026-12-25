@@ -34,8 +34,33 @@ jobs:
       - run: cargo test --locked
       - name: Page switching in a real browser
         run: cargo build --locked -p afterlight-devbridge && node tests/ui/navigation.mjs shots
+      - name: An open app at rest stays quiet
+        run: node tests/ui/idle.mjs
+      - name: Evenings together and the year in review
+        run: pip install --quiet pillow && python3 tests/make_media.py /tmp/media && node tests/ui/together.mjs /tmp/media shots
+      - name: Every page in every language, nothing cut off
+        run: |
+          NTH=1 node tests/ui/languages.mjs /tmp/media shots ar ru tr fr pt & one=$!
+          NTH=2 node tests/ui/languages.mjs /tmp/media shots de es ja ko zh & two=$!
+          wait $one; wait $two
       - name: Four people, four ways to watch, in a real browser
-        run: pip install --quiet pillow && python3 tests/make_media.py /tmp/media && node tests/ui/watch.mjs /tmp/media shots
+        run: node tests/ui/watch.mjs /tmp/media shots
+      - name: Smaller pictures for a slow connection
+        run: node tests/ui/quality.mjs shots
+      - name: Updates found, refused when altered, and postponed
+        run: node tests/ui/update.mjs shots
+      - name: Finding subtitles online, seen before they are added
+        run: node tests/ui/find.mjs /tmp/media shots
+      - name: Invitations clicked, damaged, revoked and opened from Discord
+        run: node tests/ui/invite.mjs shots
+      - name: Openings found by sound, skipped by the room, corrected by a person
+        run: node tests/ui/skip.mjs shots
+      - name: Subtitles that appear while they are being made
+        run: node tests/ui/live.mjs shots
+      - name: Into the small window and back
+        run: node tests/ui/pip.mjs /tmp/media shots
+      - name: The translator working, running away, out of memory and closed
+        run: node tests/ui/translator.mjs shots
       - name: Ratings, by three people in a real browser
         run: node tests/ui/ratings.mjs /tmp/media shots
       - name: Subtitles matched, shared, corrected and replaced between four separate apps
@@ -51,3 +76,29 @@ jobs:
         env: { AFTERLIGHT_TEST_LIVE: "1" }
       - name: Known vulnerabilities in Rust dependencies
         run: cargo install cargo-audit --locked && cargo audit
+  speech:
+    # The real speech model, in its smallest size, on a synthetic voice: from sound to lines in both languages.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: System libraries (retried, because package mirrors sometimes stall)
+        run: |
+          for i in 1 2 3; do
+            timeout 200 sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=3 update &&
+            timeout 500 sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=5 install -y --no-install-recommends ffmpeg libmpv2 espeak-ng && exit 0
+          done; exit 1
+      - name: The same versions the app installs
+        run: pip install faster-whisper==1.2.1 ctranslate2==4.9.4 av==19.1.0 onnxruntime==1.29.0 tokenizers==0.23.3 huggingface_hub==2.8.0
+      - name: Cutting and joining, without a model
+        run: python3 tests/subtitle_worker.py
+      - name: Speech becomes English and Arabic subtitles
+        run: |
+          SAID=$(sed -n 's/.*const SAID: &str = "\(.*\)";/\1/p' crates/engine/tests/party.rs); espeak-ng -v en-us -s 140 -w /tmp/said.wav "$SAID. $SAID."
+          python3 -c 'from huggingface_hub import snapshot_download as d; d("Systran/faster-whisper-base", local_dir="/tmp/whisper"); open("/tmp/whisper/.complete","w").write("1")'
+          cargo test --locked -p afterlight-engine --test party speech_becomes -- --nocapture
+        env: { AFTERLIGHT_TEST_WHISPER: /tmp/whisper, AFTERLIGHT_TEST_SPEECH: /tmp/said.wav }

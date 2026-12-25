@@ -149,6 +149,8 @@ impl Order {
 /// What one person is taking from this PC.
 pub struct Upload {
     pub name: String,
+    /// Picture height, when a lower quality is being sent.
+    pub height: Option<u32>,
     pub hash: String,
     pub need: usize,
     pub keep: bool,
@@ -499,10 +501,15 @@ pub struct Transfers {
     pub asked: Mutex<HashMap<String, String>>,
     /// First piece of a film, timed before anything is chosen, by hash.
     pub probes: Mutex<HashMap<String, Probe>>,
+    /// Permission to stream, by hash, for lower qualities.
+    tickets: Mutex<HashMap<String, (Instant, Value)>>,
     /// Skips direct routes; used to exercise the relay in tests.
     pub relay_only: AtomicBool,
 }
 impl Transfers {
+    pub fn forget_sources(&self) {
+        self.tickets.lock().clear();
+    }
     /// After a network change every path has to prove itself again.
     pub fn forget_routes(&self) {
         self.routes.lock().clear();
@@ -1515,7 +1522,7 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn file_stream(
+    pub(crate) fn file_stream(
         self: &Arc<Self>,
         f: File,
         a: u64,
@@ -1526,6 +1533,7 @@ impl Engine {
         need: usize,
         keep: bool,
         home: bool,
+        height: Option<u32>,
     ) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
         // The home network has room of its own. Limits and turns are for the line to the internet.
         struct Live(Arc<Engine>, (String, String), Option<usize>);
@@ -1540,7 +1548,8 @@ impl Engine {
                 }
             }
         }
-        let (need, key, t) = (need.min(LATER), (who.clone(), hash.clone()), &self.transfers);
+        let part = height.map_or(hash.clone(), |h| format!("{hash}@{h}"));
+        let (need, key, t) = (need.min(LATER), (who.clone(), part), &self.transfers);
         if !home {
             t.order.busy[need].fetch_add(1, SeqCst);
         }
@@ -1549,6 +1558,7 @@ impl Engine {
             l.retain(|_, u| u.live > 0 || u.meter.0.elapsed().as_secs() < 12);
             let u = l.entry(key.clone()).or_insert_with(|| Upload {
                 name,
+                height,
                 hash,
                 need,
                 keep,
@@ -1596,6 +1606,60 @@ impl Engine {
             Some((r, (pos + n as u64, f, live, mine)))
         })
     }
+    /// Fetches `info` or a piece of a lower quality from the PC that shared the film. Only that one is asked: what
+    /// it makes can't be checked against the original's hash, so it has to come from whoever is trusted for it.
+    pub(crate) async fn quality_fetch(self: &Arc<Self>, m: &Media, part: &str, need: usize) -> Result<Bytes> {
+        let link = self.link()?;
+        let kept = self.transfers.tickets.lock().get(&m.hash).filter(|x| x.0.elapsed().as_secs() < 20).map(|x| x.1.clone());
+        let v = match kept {
+            Some(v) => v,
+            None => {
+                let v = link.call("source.list", json!({"id": m.id, "keep": false})).await?;
+                if let Some(n) = v["note"].as_str() {
+                    bail!("{n}");
+                }
+                self.transfers.tickets.lock().insert(m.hash.clone(), (Instant::now(), v.clone()));
+                v
+            }
+        };
+        let sources: Vec<Source> = serde_json::from_value(v["sources"].clone())?;
+        let s = sources.iter().find(|s| s.user == m.uploader).ok_or_else(|| anyhow!("Whoever shared this film is offline."))?;
+        let (route, _) = self.route(&link, s, m, &v).await;
+        let r = match &*route {
+            Route::Direct(c, addr) => c
+                .get(format!("https://{addr}/q/{}/{part}", m.hash))
+                .header("x-afterlight-ticket", v["ticket"].as_str().unwrap_or("")),
+            Route::Relay => link
+                .http
+                .get(format!("https://{}/relay/{}/{}", link.addr(), m.id, s.user))
+                .bearer_auth(&link.token)
+                .header("x-afterlight-keep", "0")
+                // An older version knows nothing of parts and would send the film itself: let it send little.
+                .header("range", "bytes=0-0")
+                .header("x-afterlight-part", part),
+        }
+        .header("x-afterlight-need", need.to_string())
+        .send()
+        .await;
+        let r = r.and_then(|r| r.error_for_status()).inspect_err(|e| {
+            if e.is_connect() || e.is_timeout() {
+                self.transfers.routes.lock().remove(&s.user);
+            }
+        })?;
+        let (mut body, mut got, t) = (r.bytes_stream(), bytes::BytesMut::new(), Instant::now());
+        while let Some(b) = body.next().await {
+            let b = b?;
+            self.transfers.down.take(b.len()).await;
+            got.extend_from_slice(&b);
+            if got.len() > 64 << 20 {
+                bail!("too much");
+            }
+        }
+        if let Some(l) = self.low(&m.hash) {
+            l.judge.lock().learn(got.len(), t.elapsed().as_secs_f64());
+        }
+        Ok(got.freeze())
+    }
     pub fn person_limit(&self, kbps: u32) {
         self.transfers.person_kbps.store(kbps as u64, SeqCst);
         for t in self.transfers.person.lock().values() {
@@ -1614,7 +1678,7 @@ impl Engine {
                     u.meter = (Instant::now(), u.bytes, if u.meter.2 == 0.0 { now } else { u.meter.2 * 0.5 + now * 0.5 });
                 }
                 let speed = if dt > 4.0 && u.live == 0 { 0.0 } else { u.meter.2 };
-                json!({"who": k.0, "name": u.name, "hash": u.hash, "keep": u.keep, "speed": speed, "sent": u.bytes, "urgent": u.need < LATER})
+                json!({"who": k.0, "name": u.name, "hash": u.hash, "height": u.height, "keep": u.keep, "speed": speed, "sent": u.bytes, "urgent": u.need < LATER})
             })
             .collect()
     }
@@ -1635,6 +1699,24 @@ impl Engine {
         let (hash, id) = (v["hash"].as_str().unwrap_or(""), v["id"].as_str().unwrap_or(""));
         let (f, t) = self.authorize(v["ticket"].as_str().unwrap_or(""), hash).ok_or_else(|| anyhow!("not shared"))?;
         let (a, b) = parse_range(v["range"].as_str().unwrap_or("bytes=0-"), f.size).ok_or_else(|| anyhow!("bad range"))?;
+        if let Some(part) = v["part"].as_str().filter(|p| !p.is_empty()) {
+            let send = |b: reqwest::Body| {
+                link.http.post(format!("https://{}/relay-up/{id}", link.addr())).bearer_auth(&link.token).body(b).send()
+            };
+            let need = v["need"].as_u64().unwrap_or(1) as usize;
+            match self.quality_part(&f, part).await {
+                Ok(crate::quality::Part::Info(v)) => send(v.to_string().into()).await?,
+                Ok(crate::quality::Part::Piece(p, h)) => {
+                    let (fh, n) = (File::open(&p)?, std::fs::metadata(&p)?.len());
+                    let name = f.path.file_name().unwrap_or_default().to_string_lossy().into();
+                    let s = self.file_stream(fh, 0, n - 1, t.user, name, t.hash, need, false, false, Some(h));
+                    send(reqwest::Body::wrap_stream(s)).await?
+                }
+                // An empty answer says no at once, instead of leaving the friend to wait.
+                Err(_) => send("".into()).await?,
+            };
+            return Ok(());
+        }
         let body = self.file_stream(
             File::open(&f.path)?,
             a,
@@ -1645,6 +1727,7 @@ impl Engine {
             v["need"].as_u64().unwrap_or(1) as usize,
             t.keep,
             false,
+            None,
         );
         link.http
             .post(format!("https://{}/relay-up/{id}", link.addr()))
@@ -1683,12 +1766,46 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
         let Ok(fh) = File::open(&f.path) else { return StatusCode::GONE.into_response() };
         let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(SOON);
         let name = f.path.file_name().unwrap_or_default().to_string_lossy().into();
-        let s =
-            e.file_stream(fh, a, b, t.user, name, t.hash, need, t.keep, crate::address_kind(from.ip()) == "lan").map(move |x| {
+        let s = e.file_stream(fh, a, b, t.user, name, t.hash, need, t.keep, crate::address_kind(from.ip()) == "lan", None).map(
+            move |x| {
                 let _ = &permit;
                 x
-            });
+            },
+        );
         respond(partial, a, b, f.size, Body::from_stream(s))
+    }
+    /// The same film at a lower quality, piece by piece.
+    async fn part(
+        State(S(e, sem)): State<S>,
+        P((hash, part)): P<(String, String)>,
+        ConnectInfo(from): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
+        let head = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let Some((f, t)) = e.authorize(head("x-afterlight-ticket"), &hash) else { return StatusCode::NOT_FOUND.into_response() };
+        let Ok(permit) = sem.try_acquire_owned() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+        match e.quality_part(&f, &part).await {
+            Ok(crate::quality::Part::Info(v)) => axum::Json(v).into_response(),
+            Ok(crate::quality::Part::Piece(p, height)) => {
+                let Ok(fh) = File::open(&p) else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+                let n = fh.metadata().map_or(0, |m| m.len());
+                if n == 0 {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                let (need, name) = (head("x-afterlight-need").parse().unwrap_or(SOON), f.path.file_name().unwrap_or_default());
+                let home = crate::address_kind(from.ip()) == "lan";
+                let name = name.to_string_lossy().into();
+                let s = e.file_stream(fh, 0, n - 1, t.user, name, t.hash, need, false, home, Some(height)).map(move |x| {
+                    let _ = &permit;
+                    x
+                });
+                respond(false, 0, n - 1, n, Body::from_stream(s))
+            }
+            Err(x) => {
+                tracing::info!("lower quality, {part}: {x}");
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        }
     }
     let (cfg, fp) = afterlight_server::identity(Some(&eng.dirs.data), "peer")?;
     let l = std::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
@@ -1698,13 +1815,13 @@ pub async fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<(u16, String, ax
     let app = Router::new()
         .route("/ping", get(|| async { "ok" }))
         .route("/f/{hash}", get(file))
+        .route("/q/{hash}/{*part}", get(part))
         .with_state(S(eng, Arc::new(Semaphore::new(64))));
     let h = axum_server::Handle::new();
-    tokio::spawn(
-        axum_server::from_tcp_rustls(l, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(cfg)))
-            .handle(h.clone())
-            .serve(app.into_make_service_with_connect_info::<SocketAddr>()),
-    );
+    let mut srv =
+        axum_server::from_tcp_rustls(l, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(cfg))).handle(h.clone());
+    afterlight_server::hang_up_on_silence(srv.http_builder());
+    tokio::spawn(srv.serve(app.into_make_service_with_connect_info::<SocketAddr>()));
     Ok((port, fp, h))
 }
 fn respond(partial: bool, a: u64, b: u64, size: u64, body: Body) -> Response {
@@ -1779,9 +1896,23 @@ pub async fn serve_loopback(eng: Arc<Engine>) -> Result<u16> {
         });
         respond(p, a, b, size, Body::from_stream(s))
     }
+    /// The playlist of a film watched at a lower quality, and its pieces.
+    async fn low(State(e): State<Arc<Engine>>, P((secret, hash, file)): P<(String, String, String)>) -> Response {
+        let Some(l) = e.low(&hash).filter(|_| secret == e.secret) else { return StatusCode::NOT_FOUND.into_response() };
+        if file == "film.m3u8" {
+            return ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], l.playlist()).into_response();
+        }
+        let Some(n) = file.strip_suffix(".ts").and_then(|n| n.parse().ok()).filter(|n| *n < l.pieces()) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        match e.low_piece(&l, n).await {
+            Ok(b) => ([(header::CONTENT_TYPE, "video/mp2t")], b).into_response(),
+            Err(_) => StatusCode::GONE.into_response(),
+        }
+    }
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = l.local_addr()?.port();
-    let app = Router::new().route("/v/{secret}/{hash}", get(view)).with_state(eng);
+    let app = Router::new().route("/v/{secret}/{hash}", get(view)).route("/q/{secret}/{hash}/{file}", get(low)).with_state(eng);
     tokio::spawn(async move {
         let _ = axum::serve(l, app).await;
     });

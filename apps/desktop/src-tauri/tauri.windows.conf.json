@@ -2,6 +2,8 @@
   "bundle": {
     "targets": ["nsis"],
     "resources": { "lib/libmpv-2.dll": "libmpv-2.dll", "lib/ffmpeg/": "./", "lib/uv.exe": "uv.exe", "lib/licenses/": "licenses/", "../../../services/licenses/": "licenses/", "../../../THIRD_PARTY_NOTICES.txt": "licenses/Libraries.txt", "../../../services/subtitle-worker/worker.py": "subtitle-worker/worker.py" },
-    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }, "nsis": { "installMode": "currentUser", "compression": "lzma", "installerIcon": "icons/icon.ico", "headerImage": "icons/installer-header.bmp", "sidebarImage": "icons/installer-side.bmp" } }
+    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }, "nsis": { "installMode": "currentUser", "compression": "lzma", "installerIcon": "icons/icon.ico", "headerImage": "icons/installer-header.bmp", "sidebarImage": "icons/installer-side.bmp", "installerHooks": "installer/hooks.nsh",
+      "languages": ["English", "Arabic", "SpanishInternational", "French", "German", "Turkish", "Japanese", "Korean", "SimpChinese", "PortugueseBR", "Russian"] },
+      "wix": {"upgradeCode": "b6bcfac0-bada-5f62-a6c5-ebb5e75fc394", "template": "installer/main.wxs", "bannerPath": "icons/msi-banner.bmp", "dialogImagePath": "icons/msi-side.bmp"} }
   }
 }

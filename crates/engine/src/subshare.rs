@@ -333,6 +333,7 @@ impl Engine {
         Ok(r)
     }
     async fn hear(&self, path: &Path, m: &Media, cancel: &Arc<AtomicBool>, mut say: impl FnMut(f64)) -> Result<Vec<u8>> {
+        crate::media::own_content(path)?;
         // In surround sound, dialogue has the center speaker nearly to itself.
         let front = m.info.audio.first().is_some_and(|a| a.channels >= 6);
         let mut c = command(&self.tool("ffmpeg"))

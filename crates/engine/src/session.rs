@@ -42,6 +42,8 @@ pub struct Session {
     primed: bool,
     /// Times the film stopped for want of data, lately.
     stalls: Vec<Instant>,
+    /// The original can't keep up, so an automatic choice takes something smaller for the rest of this film.
+    small: bool,
     stage: &'static str,
     note: Option<String>,
     /// How much later this person's own copy runs than the room's film.
@@ -57,6 +59,11 @@ pub struct Session {
     seek_at: Option<Instant>,
 }
 impl Session {
+    /// Has the player open the film again at the room's place, from wherever is best now.
+    fn reopen(&mut self) {
+        (self.opened, self.primed, self.ready, self.error) = (false, false, false, None);
+        self.stalls.clear();
+    }
     /// Whether the player depends on the connection right now.
     pub fn how_is_remote(&self) -> bool {
         self.opened && !halted(&self.playback) && matches!(self.how, Some(How::Stream | How::Progressive))
@@ -67,6 +74,8 @@ pub struct Playing {
     pub player: Mutex<Option<Arc<Player>>>,
     pub volume: Mutex<(f64, f64, bool)>,
     pub wid: Mutex<Option<i64>>,
+    /// The lower-quality version being watched, if that's what is playing.
+    pub low: Mutex<Option<Arc<crate::quality::Low>>>,
     last: Mutex<Value>,
 }
 impl Default for Playing {
@@ -76,6 +85,7 @@ impl Default for Playing {
             player: Default::default(),
             volume: Mutex::new((100.0, 1.0, false)),
             wid: Default::default(),
+            low: Default::default(),
             last: Default::default(),
         }
     }
@@ -215,6 +225,7 @@ impl Engine {
     fn close_player(&self) {
         // Frees the decoder, video memory and native window: idle rooms cost nothing.
         let p = self.play.player.lock().take();
+        *self.play.low.lock() = None;
         if let Some(p) = p {
             p.quit();
             self.emit(json!({"t":"player","media":null}));
@@ -270,7 +281,7 @@ impl Engine {
             let mut left = x.pending;
             while left >= 1.0 {
                 let n = left.min(120.0);
-                let v = json!({"media": m.id, "seconds": n, "position": x.position, "completed": x.completed});
+                let v = json!({"media": m.id, "seconds": n, "position": x.position, "completed": x.completed, "solo": true, "at": x.last});
                 if l.call("history.add", v).await.is_err() {
                     break;
                 }
@@ -520,6 +531,20 @@ impl Engine {
                 wait(stage, v["error"].as_str().map(String::from), Some(how))
             }
             _ => {
+                if how == How::Stream && !t.as_ref().is_some_and(|t| *t.kind.lock() == crate::transfer::Kind::Download) {
+                    *self.play.low.lock() = None;
+                    if let Some(l) = self.lower(m).await {
+                        *self.play.low.lock() = Some(l);
+                        let url = format!(
+                            "http://127.0.0.1:{}/q/{}/{}/film.m3u8",
+                            self.loopback_port.load(std::sync::atomic::Ordering::SeqCst),
+                            self.secret,
+                            m.hash
+                        );
+                        self.idle_streams(None);
+                        return Ok(Some((url, how, crate::quality::BASE)));
+                    }
+                }
                 // While the host thinks about it, the film can already be streamed.
                 let kept = t.as_ref().is_some_and(|t| *t.kind.lock() == crate::transfer::Kind::Download);
                 if how == How::Progressive && !kept && self.barred(How::Stream, m).is_some() {
@@ -539,6 +564,93 @@ impl Engine {
                 Ok(Some((self.loopback(&m.hash), how, 0.0)))
             }
         }
+    }
+    /// How much of the player's length isn't the film's. A smaller version starts later on the clock, not in length.
+    fn late(&self, shift: f64) -> f64 {
+        if self.play.low.lock().is_some() { 0.0 } else { shift }
+    }
+    /// The lower-quality version to stream instead of the original, when that is wanted and to be had.
+    async fn lower(self: &Arc<Self>, m: &Media) -> Option<Arc<crate::quality::Low>> {
+        let want = self.store.settings().quality;
+        if want == "original" {
+            return None;
+        }
+        let pick: Option<u32> = want.parse().ok();
+        let known = || self.transfers.probes.lock().get(&m.hash).and_then(|p| p.speed);
+        if pick.is_none() && known().is_none() {
+            self.probe(m, false);
+            for _ in 0..35 {
+                if known().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let small = self.play.s.lock().small;
+        // This person's own limit counts as well as the line.
+        let cap = match self.store.settings().down_limit_kbps {
+            0 => f64::MAX,
+            k => f64::from(k) * 125.0,
+        };
+        let speed = match known().unwrap_or(0.0) {
+            0.0 if cap < f64::MAX => cap,
+            x => x.min(cap),
+        };
+        // Films vary around their average, so the original needs some room above it.
+        let enough = speed == 0.0 || speed > m.size as f64 / m.info.duration.max(1.0) * 1.4;
+        if pick.is_none() && enough && !small {
+            return None;
+        }
+        let (rungs, gpu) = self.quality_offer(m).await;
+        // Asked for more than the smaller versions have: that is the original.
+        if rungs.is_empty() || pick.is_some_and(|p| rungs.iter().all(|r| r.height < p)) {
+            return None;
+        }
+        let rate = m.size as f64 / m.info.duration.max(1.0);
+        let judge = crate::quality::Judge::starting_at(if small { speed.min(rate * 0.8) } else { speed });
+        Some(Arc::new(crate::quality::Low { media: m.clone(), rungs, pick: Mutex::new(pick), judge: Mutex::new(judge), gpu }))
+    }
+    /// Changes the quality of streams, now and from here on. `auto`, `original` or a height.
+    pub fn watch_quality(self: &Arc<Self>, q: &str) -> Result<Value> {
+        if q != "auto" && q != "original" && !q.parse::<u32>().is_ok_and(|h| (100..=4320).contains(&h)) {
+            bail!("That quality isn't available.");
+        }
+        let mut st = self.store.settings();
+        st.quality = q.into();
+        self.store.save_settings(&st)?;
+        self.emit(json!({"t":"settings"}));
+        let low = self.play.low.lock().clone();
+        let mut s = self.play.s.lock();
+        let streaming = s.opened && s.how == Some(How::Stream);
+        match (&low, q.parse::<u32>().ok()) {
+            // Another size of the same thing: the next pieces simply have it.
+            (Some(l), pick) if q != "original" && pick.is_none_or(|p| l.rungs.iter().any(|r| r.height >= p)) => {
+                *l.pick.lock() = pick
+            }
+            _ if streaming && (low.is_some() || q != "auto") => {
+                s.small = false;
+                s.reopen();
+            }
+            _ => {}
+        }
+        drop(s);
+        self.tick.notify_one();
+        Ok(json!({}))
+    }
+    /// What can be chosen for the current film.
+    pub async fn watch_qualities(self: &Arc<Self>) -> Result<Value> {
+        let m = self.play.s.lock().media.clone().ok_or_else(|| anyhow!("There is nothing to watch yet."))?;
+        // A film that is all here already gains nothing from being sent again, smaller.
+        let mine = self.store.file(&m.hash).is_some() || self.link().is_ok_and(|l| l.me() == m.uploader);
+        let (rungs, gpu) = if mine { (vec![], false) } else { self.quality_offer(&m).await };
+        let own = (m.size as f64 * 8.0 / m.info.duration.max(1.0) / 1000.0).round();
+        let mut v = json!({"rungs": rungs, "gpu": gpu, "original": {"height": crate::quality::named_height(&m.info), "kbps": own}, "want": self.store.settings().quality, "now": null, "whole": mine});
+        if let Some(l) = self.low(&m.hash) {
+            let j = l.judge.lock();
+            v["now"] = json!(j.now);
+            v["speed"] = json!(j.speed);
+        }
+        Ok(v)
     }
     pub fn on_playback(self: &Arc<Self>, room: &str, p: Playback) {
         let mut s = self.play.s.lock();
@@ -658,6 +770,13 @@ impl Engine {
             let (ahead, behind) = if src.starts_with("http://") { ("150MiB", "50MiB") } else { ("48MiB", "16MiB") };
             p.set("demuxer-max-bytes", ahead)?;
             p.set("demuxer-max-back-bytes", behind)?;
+            // Pieces of a lower quality are made and chosen shortly before they are needed.
+            let low = self.play.low.lock().is_some();
+            p.set("rebase-start-time", if low { "no" } else { "yes" })?;
+            p.set("cache-secs", if low { 26 } else { 3600 })?;
+            p.set("network-timeout", if low { 0 } else { 60 })?;
+            // Only for the playlist this app writes itself, whose pieces are checked to be nothing but video.
+            p.set("access-references", if low { "yes" } else { "no" })?;
             p.set("start", format!("{:.3}", (expected(&pb, clock()) + shift).max(0.0)))?;
             p.cmd(&["loadfile", &src, "replace"])?;
             self.apply_volume();
@@ -671,10 +790,13 @@ impl Engine {
         let pos = p.num("time-pos").unwrap_or(0.0) - shift;
         let stalled = p.flag("paused-for-cache");
         let eof = p.flag("eof-reached");
-        let dur = p.num("duration").map_or(0.0, |d| d - shift);
+        let dur = p.num("duration").map_or(0.0, |d| d - self.late(shift));
         if let Some(t) = self.playing_hash().and_then(|h| self.transfers.map.lock().get(&h).cloned()) {
             let steady = !stalled && self.play.s.lock().seek_at.is_none();
             t.buffered(if steady { p.num("demuxer-cache-duration").unwrap_or(0.0) } else { 0.0 });
+        }
+        if let Some(l) = self.play.low.lock().clone() {
+            l.judge.lock().buffered = p.num("demuxer-cache-duration").unwrap_or(0.0);
         }
         // Starting on an empty buffer would only stop again a second later.
         let filled = self.play.s.lock().primed || {
@@ -686,7 +808,7 @@ impl Engine {
                 || s.loading_since.is_some_and(|t| t.elapsed() > Duration::from_secs(25))
         };
 
-        let (mut next, mut state) = (TICK, Ready::Ready);
+        let (mut next, mut state, mut switch) = (TICK, Ready::Ready, false);
         {
             let mut s = self.play.s.lock();
             s.drift = pos - want;
@@ -700,6 +822,12 @@ impl Engine {
                 s.stalls.push(Instant::now());
                 // Each stop buys a longer head start for the next stretch, up to a quarter of a minute.
                 p.set("cache-pause-wait", (2 + 3 * s.stalls.len()).min(15))?;
+                switch = s.stalls.len() >= 2 && s.how == Some(How::Stream) && !s.small;
+            }
+            // Not even the beginning arrives in reasonable time.
+            if !s.primed && s.how == Some(How::Stream) && !s.small && s.loading_since.is_some_and(|t| t.elapsed().as_secs() > 12)
+            {
+                switch = true;
             }
             if !s.ready || !s.primed || stalled || s.error.is_some() {
                 let since = *s.buffering_since.get_or_insert_with(Instant::now);
@@ -796,6 +924,15 @@ impl Engine {
                 }
             }
         }
+        if switch && self.play.low.lock().is_none() && self.store.settings().quality == "auto" {
+            let m = self.play.s.lock().media.clone().unwrap();
+            if !self.quality_offer(&m).await.0.is_empty() {
+                let mut s = self.play.s.lock();
+                s.small = true;
+                s.reopen();
+                return Ok(Duration::ZERO);
+            }
+        }
         self.report(state);
         if halted(&pb) && state == Ready::Ready && !detached {
             next = Duration::from_secs(1);
@@ -817,7 +954,8 @@ impl Engine {
         let part = v.as_ref().map_or(1.0, |v| v["done"].as_f64().unwrap_or(0.0) / v["size"].as_f64().unwrap_or(1.0).max(1.0));
         let part = (part * 100.0).floor() / 100.0;
         let on = v.as_ref().filter(|v| v["kind"] == "download" || state == Ready::Downloading);
-        let told = format!("{state:?} {} {:?} {part}", s.stage, s.how);
+        let quality = self.play.low.lock().as_ref().map(|l| l.judge.lock().now).filter(|h| *h > 0);
+        let told = format!("{state:?} {} {:?} {part} {quality:?}", s.stage, s.how);
         let due = s.told_at.is_none_or(|t| t.elapsed() > Duration::from_millis(1500));
         if s.told == told && !(on.is_some() && s.told_at.is_none_or(|t| t.elapsed() > Duration::from_secs(4)))
             || (was == Some(state) && !due)
@@ -828,6 +966,7 @@ impl Engine {
         let watch = Watching {
             how: s.how,
             stage: s.stage.into(),
+            quality,
             speed: on.and_then(|v| v["speed"].as_f64()).unwrap_or(0.0),
             eta: on.and_then(|v| v["eta"].as_f64()),
         };
@@ -841,7 +980,7 @@ impl Engine {
         let get = |k: &str| v.as_ref().map_or(Value::Null, |v| v[k].clone());
         let asked = s.media.as_ref().is_some_and(|m| self.transfers.asked.lock().contains_key(&m.hash));
         json!({"t":"watch","room":s.room,"solo":s.solo,"media":s.loaded,"how":s.how,"stage":s.stage,"note":s.note.clone().or_else(|| s.error.clone()),"asked":asked,
-            "done":get("done"),"size":get("size"),"speed":get("speed"),"eta":get("eta"),"kind":get("kind"),"status":get("status"),"check":s.check,"shift":s.shift,
+            "done":get("done"),"size":get("size"),"speed":get("speed"),"eta":get("eta"),"kind":get("kind"),"status":get("status"),"check":s.check,"shift":s.shift,"quality":self.play.low.lock().as_ref().map(|l| l.judge.lock().now),"want":self.store.settings().quality,
             "struggling":s.stalls.iter().filter(|t| t.elapsed() < Duration::from_secs(300)).count() >= 2})
     }
     /// The interface needs this even when there is no player yet. Sent only when something changed.
@@ -862,8 +1001,13 @@ impl Engine {
         if s.loaded.is_none() || !s.opened {
             return;
         }
+        // By the room's clock. The interface must not work this out from the PC's own, which may be wrong.
+        let starts_in = (!s.solo && !s.detached && !halted(&s.playback) && !s.playback.starters.is_empty())
+            .then(|| self.link().ok().map(|l| s.playback.at as f64 - l.server_now()))
+            .flatten()
+            .filter(|ms| *ms > 0.0);
         let v = self.play.volume.lock();
-        self.emit(json!({"t":"player","media":s.loaded,"position":p.num("time-pos").map(|x| x - s.shift),"duration":p.num("duration").map(|x| x - s.shift),"paused":p.flag("pause"),"ready":s.ready,"buffering":!s.ready || p.flag("paused-for-cache"),
+        self.emit(json!({"t":"player","starts_in":starts_in,"rev":s.playback.rev,"media":s.loaded,"position":p.num("time-pos").map(|x| x - s.shift),"duration":p.num("duration").map(|x| x - self.late(s.shift)),"paused":p.flag("pause"),"ready":s.ready,"buffering":!s.ready || p.flag("paused-for-cache"),
             "cached":p.num("demuxer-cache-time").map(|x| x - s.shift),"drift":s.drift,"detached":s.detached,"error":s.error,"volume":v.0,"muted":v.2,"speed":s.playback.speed,"hwdec":p.get("hwdec-current"),
             "stream": s.media.as_ref().and_then(|m| self.transfers.map.lock().get(&m.hash).map(|t| t.progress())), "at": now_ms()}));
     }

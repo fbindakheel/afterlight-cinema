@@ -5,6 +5,8 @@ pub mod catalog;
 pub mod db;
 pub mod library;
 pub mod rpc;
+pub mod together;
+pub mod wrapped;
 mod ws;
 
 use afterlight_protocol::*;
@@ -98,6 +100,8 @@ pub struct Inner {
     pub(crate) live: Mutex<Live>,
     pub(crate) limiter: Mutex<auth::Limiter>,
     pub(crate) key: SigningKey,
+    /// How many passwords are checked at the same time.
+    pub(crate) door: tokio::sync::Semaphore,
     pub(crate) setup_code: String,
     pub catalog: catalog::Catalog,
     /// Where members can reach this host, as far as its owner allows.
@@ -153,29 +157,41 @@ async fn api(
     ConnectInfo(ip): ConnectInfo<SocketAddr>,
     P(method): P<String>,
     h: HeaderMap,
-    Json(v): Json<Value>,
+    body: Body,
 ) -> R<Json<Value>> {
+    let read = async |body: Body, most: usize| -> R<Value> {
+        let b = axum::body::to_bytes(body, most).await.map_err(|_| ApiError::bad("That's too large to send."))?;
+        serde_json::from_slice(&b).map_err(|_| ApiError::bad("Invalid request."))
+    };
     if matches!(method.as_str(), "register" | "login") {
+        // Whoever isn't signed in gets little room, and little of this PC's time.
+        let v = read(body, 16 * 1024).await?;
         // Per account when signing in, so guessing one password is slow without locking out a household.
         let (key, burst) = if method == "login" {
             (format!("login:{}:{}", ip.ip(), v["username"].as_str().unwrap_or("").to_lowercase()), 8.0)
         } else {
             (format!("register:{}", ip.ip()), 30.0)
         };
-        if !app.limiter.lock().allow(&key, burst, 0.1) {
+        let ok = {
+            let mut l = app.limiter.lock();
+            l.allow(&key, burst, 0.1) && l.allow(&format!("door:{}", ip.ip()), 60.0, 0.5)
+        };
+        if !ok {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into()));
         }
-        return tokio::task::spawn_blocking(
-            move || if method == "register" { rpc::register(&app, v) } else { rpc::login(&app, v) },
-        )
-        .await
-        .unwrap()
-        .map(Json);
+        // Checking a password is slow and takes memory on purpose, so only a few happen at once.
+        let _turn = app.door.acquire().await;
+        let a = app.clone();
+        return tokio::task::spawn_blocking(move || if method == "register" { rpc::register(&a, v) } else { rpc::login(&a, v) })
+            .await
+            .unwrap()
+            .map(Json);
     }
     let user = app.user_of(&h)?;
     if !app.limiter.lock().allow(&user, 120.0, 40.0) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Slow down a little.".into()));
     }
+    let v = read(body, 8 * 1024 * 1024).await?;
     // Anything that may ask a film database first is asynchronous; the rest is quick local work.
     if method.starts_with("cat.") || method == "lib.save" {
         return catalog::call(&app, &user, &method, v).await.map(Json);
@@ -190,6 +206,11 @@ async fn relay_down(State(app): State<App>, P((media, source)): P<(String, Strin
     let need = h.get("x-afterlight-need").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1);
     let (hash, ticket) = rpc::ticket(&app, &user, &media, keep)?.map_err(|h| ApiError(StatusCode::FORBIDDEN, h.note().into()))?;
     let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).unwrap_or("bytes=0-").to_string();
+    // One piece of a lower quality instead of the file's own bytes, such as `720/12`.
+    let part = h.get("x-afterlight-part").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if part.len() > 20 || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/') {
+        return Err(ApiError::bad("Invalid request."));
+    }
     let owns: bool = rpc::sources(&app.db.lock(), &media)?.contains(&source);
     if !owns || !app.online(&source) {
         return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "That source is offline.".into()));
@@ -197,8 +218,8 @@ async fn relay_down(State(app): State<App>, P((media, source)): P<(String, Strin
     let (tx, rx) = oneshot::channel();
     let id = auth::random_id();
     app.live.lock().relays.insert(id.clone(), (source.clone(), tx));
-    app.send(&source, &json!({"t":"relay","id":id,"ticket":ticket,"hash":hash,"range":range,"need":need}));
-    match tokio::time::timeout(Duration::from_secs(12), rx).await {
+    app.send(&source, &json!({"t":"relay","id":id,"ticket":ticket,"hash":hash,"range":range,"need":need,"part":part}));
+    match tokio::time::timeout(Duration::from_secs(if part.is_empty() { 12 } else { 45 }), rx).await {
         Ok(Ok(body)) => Ok((StatusCode::PARTIAL_CONTENT, body).into_response()),
         _ => {
             app.live.lock().relays.remove(&id);
@@ -339,6 +360,11 @@ pub fn write_private(p: &Path, b: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Closes connections that never finish asking. Longer than our own apps keep an idle one.
+pub fn hang_up_on_silence(b: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>) {
+    b.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(Duration::from_secs(120));
+}
+
 pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
     if let Some(d) = dir {
         std::fs::create_dir_all(d)?;
@@ -361,6 +387,7 @@ pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
         live: Default::default(),
         limiter: Default::default(),
         key,
+        door: tokio::sync::Semaphore::new(3),
         setup_code: auth::invite_code(),
         catalog: Default::default(),
         addrs: Default::default(),
@@ -377,9 +404,10 @@ pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
     let handle = axum_server::Handle::new();
-    let srv = axum_server::from_tcp_rustls(listener, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(tls)))
-        .handle(handle.clone())
-        .serve(router.into_make_service_with_connect_info::<SocketAddr>());
+    let mut srv = axum_server::from_tcp_rustls(listener, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(tls)))
+        .handle(handle.clone());
+    hang_up_on_silence(srv.http_builder());
+    let srv = srv.serve(router.into_make_service_with_connect_info::<SocketAddr>());
     let t1 = tokio::spawn(async move {
         if let Err(e) = srv.await {
             tracing::error!("server stopped: {e}");

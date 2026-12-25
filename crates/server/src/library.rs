@@ -207,10 +207,10 @@ pub(crate) fn save(app: &App, me: &str, title: &str, v: &Value) -> R<Mine> {
     Ok(mine)
 }
 
-fn card(doc: &str) -> Card {
+pub(crate) fn card(doc: &str) -> Card {
     serde_json::from_str::<TitleInfo>(doc).map(|t| t.card).unwrap_or_default()
 }
-fn brief(mut k: Card) -> Card {
+pub(crate) fn brief(mut k: Card) -> Card {
     k.overview.clear();
     k
 }

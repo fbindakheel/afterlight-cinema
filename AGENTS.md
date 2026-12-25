@@ -12,8 +12,8 @@ Rust engine and server, Tauri 2 shell, React and TypeScript interface, libmpv fo
 |---|---|
 | `apps/desktop/src` | Interface. Pages in `features/`, shared parts in `components/`, engine calls in `lib/bridge.ts` |
 | `apps/desktop/src-tauri` | Thin Windows shell: IPC, the window, the video surface |
-| `crates/engine` | Everything on a user's PC. `lib.rs` dispatches calls; `session` playback, `transfer` streaming and downloads, `paths` and `net` connections, `check` own-copy comparison, `subgen`, `subs`, `timing`, `subshare` subtitles |
-| `crates/server` | The host: accounts, rooms, permissions, chat, ratings. Calls in `rpc.rs`, migrations in `db.rs` |
+| `crates/engine` | Everything on a user's PC. `lib.rs` dispatches calls; `session` playback, `transfer` streaming and downloads, `quality` smaller versions, `paths` and `net` connections, `check` own-copy comparison, `subgen`, `ollama`, `subs`, `timing`, `subshare`, `find` subtitles; `live` making them piece by piece; `intro` openings and credits |
+| `crates/server` | The host: accounts, rooms, permissions, chat, ratings. Calls in `rpc.rs`, evenings in `together.rs`, the year in `wrapped.rs`, migrations in `db.rs` |
 | `crates/protocol` | Types sent over the network. `cargo test` regenerates `packages/shared-types`; never edit those by hand |
 | `crates/synchronization` | Pure timing maths, no I/O |
 | `crates/devbridge` | Test harness: the real engine over local HTTP, so the interface runs in a browser. Never shipped |
@@ -36,6 +36,8 @@ cargo run -p afterlight-devbridge -- 7400 /tmp/person-a apps/desktop/dist
 ```
 For a second person, use another port and another profile folder, and give that profile its own `host_port` and `peer_port` in settings. Never point a test at `%LOCALAPPDATA%\app.afterlight.cinema`: that is the owner's real data.
 
+The MSI: add `--bundles nsis,msi` and a plain version number, as `.github/workflows/windows.yml` does. Its life is tested by `tests/windows_msi.mjs`, on Windows only.
+
 Windows app: `bash scripts/fetch-runtime.sh`, then `cd apps/desktop && npm ci && npx tauri build`.
 
 ## Check it
@@ -49,8 +51,19 @@ Then the interface tests for what you touched. They need Linux with Google Chrom
 |---|---|
 | Any page | `node tests/ui/navigation.mjs /tmp/shots` |
 | Playback, streaming, downloads, rooms | `node tests/ui/watch.mjs /tmp/media /tmp/shots` |
+| Smaller versions, hosting page | `node tests/ui/quality.mjs /tmp/shots` |
+| Updates | `node tests/ui/update.mjs /tmp/shots` |
 | Ratings | `node tests/ui/ratings.mjs /tmp/media /tmp/shots` |
+| Watched together, Wrapped | `node tests/ui/together.mjs /tmp/media /tmp/shots` |
+| Interface text or layout | `npm run locales`, `node tests/ui/languages.mjs /tmp/media /tmp/shots [language ...]` |
+| Events, or anything that asks the engine by itself | `node tests/ui/idle.mjs` |
+| Invitation links | `node tests/ui/invite.mjs /tmp/shots` |
+| The small window | `node tests/ui/pip.mjs /tmp/media /tmp/shots`; its looks only on Windows |
+| Making subtitles | `node tests/ui/live.mjs /tmp/shots`; the worker: `python3 tests/subtitle_worker.py` with its packages |
+| Openings and Skip buttons | `node tests/ui/skip.mjs /tmp/shots` |
+| Subtitles found online | `node tests/ui/find.mjs /tmp/media /tmp/shots` |
 | Subtitles | `node tests/ui/subtitles.mjs` (its film: see `CONTRIBUTING.md`) |
+| Translation | `node tests/ui/translator.mjs /tmp/shots`; with real models, `tests/translate_film.mjs` |
 
 On Windows, run what you can and open a pull request: CI runs all of these. Report which checks you ran and which you didn't.
 
@@ -59,7 +72,7 @@ On Windows, run what you can and open a pull request: CI runs all of these. Repo
 - Publish a release, push a tag, or push to `main`. Pushing a `v*` tag starts a release.
 - Force-push, rewrite history, or delete branches, tags or releases.
 - Choose a license, make the app cost money, or add cloud accounts, a paid service, telemetry, or a relay or TURN server.
-- Add automatic updates. They need a signing key that only the owner may hold.
+- Create, ask for or handle the key that signs updates. Only the owner may hold it: see `CONTRIBUTING.md`.
 - Bundle GPL or non-commercial components. Check the license of every new dependency, then run `python3 scripts/notices.py`.
 
 **Never**
@@ -73,10 +86,11 @@ On Windows, run what you can and open a pull request: CI runs all of these. Repo
 - Change the database only by adding a migration to the end of the list in `db.rs`. Never edit an old one: people have already run it.
 - Remember that friends may run an older version. New fields in `crates/protocol` need a default.
 - Keep films off any path the user didn't agree to, and check received data against its hash before playing or saving it.
+- Put interface text in `tr()` or `tn()`, and add it to every file in `apps/desktop/src/locales`. Use `ms`, `pe`, `start` and `end`, not left and right.
 - Write interface text plainly: say what happened and what to do.
 
 ## Easy to break
-- **The video window.** libmpv draws in a separate window that shows through a transparent WebView. Styles that make a page's background transparent, or change when the player opens and closes, can show the desktop through the app or leave the film behind it.
+- **The video window.** While the small window is open, it sits behind that one instead (`pip.rs`, `surface.rs`). libmpv draws in a separate window that shows through a transparent WebView. Styles that make a page's background transparent, or change when the player opens and closes, can show the desktop through the app or leave the film behind it.
 - **Playback has one authority.** The server's anchor decides the position. Never send raw positions between players.
 - **One transfer core** serves streaming, downloading and both at once. Don't add a second path, and don't hold its lock while scheduling.
 - **libmpv is never unloaded** once loaded; unloading it crashed the app.

@@ -17,7 +17,7 @@ const person = async (name, port) => {
 const rpc = async (port, m, p = {}) => { const r = await fetch(`http://127.0.0.1:${port}/rpc/${m}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(p) }); const v = await r.json(); if (!r.ok) throw new Error(`${m}: ${v.error}`); return v; };
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--disable-features=WebRtcHideLocalIpsWithMdns"] });
 const errors = []; let a0;
-const page = async (port, size = { width: 1440, height: 900 }) => { const c = await browser.newContext({ viewport: size, permissions: ["microphone", "clipboard-read", "clipboard-write"] }); const p = await c.newPage(); p.on("pageerror", (e) => errors.push(`${port}: ${e.message}`)); p.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(`${port}: ${m.text()}`)); await p.goto(`http://127.0.0.1:${port}/`); return p; };
+const page = async (port, size = { width: 1440, height: 900 }) => { const c = await browser.newContext({ viewport: size, permissions: ["microphone", "clipboard-read", "clipboard-write"] }); const p = await c.newPage(); p.on("pageerror", (e) => errors.push(`${port}: ${e.message}`)); p.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(`${port}: ${m.text()}`)); if (port === 7012) await p.addInitScript(() => { const now = Date.now.bind(Date); Date.now = () => now() - 5000; }); await p.goto(`http://127.0.0.1:${port}/`); return p; };
 const shot = (p, n) => p.screenshot({ path: join(shots, `${n}.png`) });
 const step = (s) => console.log("•", s);
 try {
@@ -36,7 +36,7 @@ try {
   step("everyone is asked, nobody is sent anywhere without choosing"); await a.getByRole("button", { name: "Play The Salt Road for everyone" }).click({ force: true });
   for (const p of [b, c, d]) await p.getByRole("heading", { name: "Choose how to watch" }).waitFor({ timeout: 10000 });
   await a.getByText(/Starts when everyone is ready/).waitFor(); assert.equal(await a.getByRole("heading", { name: "Choose how to watch" }).count(), 0, "the host already has the film");
-  await b.getByText(/measured, and this movie needs/).waitFor({ timeout: 15000 }); await b.waitForTimeout(400); await shot(b, "01-choose");
+  await b.getByText(/The film needs about/).waitFor({ timeout: 15000 }); await b.waitForTimeout(400); await shot(b, "01-choose");
   await b.setViewportSize({ width: 980, height: 620 }); await b.waitForTimeout(300); await shot(b, "02-choose-smallest-window"); assert.ok(await b.getByRole("button", { name: "Choose a file" }).isVisible()); await b.setViewportSize({ width: 1440, height: 900 });
   step("stream"); await b.getByRole("button", { name: "Stream now" }).click(); await b.getByText(/Starts when everyone is ready/).waitFor();
   step("own copy, first the wrong one"); d.once("dialog", (x) => x.accept(join(media, "Low.Tide.2019.720p.mp4"))); await d.getByRole("button", { name: "Choose a file" }).click(); await d.getByText(/another cut, another episode or another film|doesn't match/).waitFor({ timeout: 20000 }); await shot(d, "03-wrong-file");
@@ -45,6 +45,10 @@ try {
   await a.getByRole("button", { name: "Allow", exact: true }).last().click(); await a.getByText(/Downloading [1-9]\d?%/).last().waitFor({ timeout: 30000 }); await a.waitForTimeout(2500); await shot(a, "05-lobby-downloading"); await shot(c, "06-lobby-from-the-downloader");
   await a.getByText("Waiting for 1").waitFor();
   step("starts together by itself"); await rpc(7013, "settings.set", { down_limit_kbps: 0 }); await Promise.all(all.map((p) => p.getByText("Starting together").waitFor({ timeout: 40000 }))); await shot(a, "07-countdown");
+  // Omar's browser clock is five seconds slow, which used to leave his countdown on screen over a film that had begun.
+  const looks = []; for (let i = 0; i < 60; i++) { looks.push(await Promise.all(all.map((p, k) => Promise.all([p.evaluate(() => document.querySelector("[role=timer]")?.textContent ?? ""), rpc(7011 + k, "player.tracks").then((x) => x.line.at ?? 0)])))); if (looks.at(-1).every(([n, at]) => !n && at > 0.3)) break; await a.waitForTimeout(100); }
+  const early = looks.filter((l) => l.some(([n]) => +n > 1) && l.some(([, at]) => at > 0.15)); assert.deepEqual(early, [], "no film moves while anyone still counts"); assert.ok(looks.every((l) => { const n = l.map(([x]) => +x); return Math.max(...n) - Math.min(...n) <= 1; }), JSON.stringify(looks)); assert.ok(looks.at(-1).every(([n]) => !n), "every countdown ended");
+  console.log("  countdowns:", looks.map((l) => l.map(([n]) => n || "-").join("")).join(" "));
   for (const p of all) { await p.mouse.move(500, 400); await p.getByRole("button", { name: "Pause", exact: true }).waitFor({ timeout: 15000 }); }
   await a.waitForTimeout(3000); const at = await Promise.all([7011, 7012, 7013, 7014].map(async (p) => (await rpc(p, "player.tracks")).line.at)); console.log("  places:", at.map((x) => x.toFixed(2)).join(" ")); assert.ok(Math.max(...at) - Math.min(...at) < 0.4);
   step("who watches how"); await a.mouse.move(520, 410); await a.getByRole("button", { name: /ready$|Everyone's ready/ }).click(); await a.getByText(/Streaming/).first().waitFor(); await a.getByText(/Own copy/).first().waitFor(); await a.waitForTimeout(300); await shot(a, "08-player-people"); await a.keyboard.press("Escape");

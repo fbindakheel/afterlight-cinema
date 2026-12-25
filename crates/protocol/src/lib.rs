@@ -11,6 +11,14 @@ pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// The same clock, but it never jumps: a PC correcting its time in the middle of a film moves nothing.
+/// Everything about *when* the room plays uses this one.
+pub fn steady_ms() -> i64 {
+    static START: std::sync::OnceLock<(std::time::Instant, i64)> = std::sync::OnceLock::new();
+    let (t, wall) = START.get_or_init(|| (std::time::Instant::now(), now_ms()));
+    wall + t.elapsed().as_millis() as i64
+}
+
 macro_rules! wire { ($($i:item)*) => { $(
     #[derive(Debug, Clone, Serialize, Deserialize, TS)]
     #[ts(export, export_to = "../../../packages/shared-types/")]
@@ -104,6 +112,8 @@ wire! {
         pub stage: String,
         /// Bytes per second and seconds left, while downloading.
         pub speed: f64, pub eta: Option<f64>,
+        /// Picture height, when they stream a lower quality than the original.
+        pub quality: Option<u32>,
     }
     /// How someone's PC reaches the host, as measured there. No addresses, so nobody learns where others live.
     #[derive(Default, PartialEq)]
@@ -153,6 +163,18 @@ wire! {
         pub members: Vec<Member>, pub playback: Playback, pub queue: Vec<String>,
         #[ts(type = "number")] pub server_time: i64,
     }
+    /// Where the times for the opening and the credits come from.
+    #[derive(Default, PartialEq)]
+    #[serde(default)]
+    pub struct Marks {
+        /// How sure the search was, in percent. Nothing when a person set the times.
+        pub intro_sure: Option<u32>, pub credits_sure: Option<u32>,
+        /// Set when something follows the credits.
+        pub credits_end: Option<f64>,
+        /// A person decided, also when they decided there is none. A search never changes that.
+        pub intro_by_hand: bool, pub credits_by_hand: bool,
+    }
+    #[derive(Default)]
     pub struct Media {
         pub id: String, pub room: String, pub hash: String,
         #[ts(type = "number")] pub size: u64,
@@ -165,6 +187,7 @@ wire! {
         pub all_sources: Vec<String>,
         pub subs: Vec<SubMeta>,
         pub intro: Option<(f64, f64)>, pub credits: Option<f64>,
+        #[serde(default)] pub marks: Marks,
         pub rating: Option<f64>, pub my_rating: Option<u32>,
     }
     #[derive(Default)]
@@ -193,6 +216,8 @@ wire! {
         pub pieces: Vec<Piece>, pub shift: f64,
         /// How certain an automatic match was, out of 100. Absent when nobody matched it.
         pub confidence: Option<u32>,
+        /// How much of the film it covers, from 0 to 1, while it is still being made. Absent when it is complete.
+        #[serde(default)] pub part: Option<f64>,
     }
     /// The authoritative playback anchor: at server time `at`, the position was `position`.
     pub struct Playback {
@@ -204,6 +229,10 @@ wire! {
         pub holding: Vec<String>,
         /// Chosen but not started: it begins by itself once everyone in the room is ready.
         #[serde(default)] pub lobby: bool,
+        /// Who starts together at `at`, after a countdown they all see. Everyone else joins when they can.
+        #[serde(default)] pub starters: Vec<String>,
+        /// Somebody pressed Start now, so people who aren't ready no longer hold it up.
+        #[serde(default)] pub by_hand: bool,
     }
     pub struct Message {
         pub id: String, pub room: String, pub author: User, pub text: String,
@@ -320,6 +349,8 @@ impl Default for Playback {
             host: None,
             holding: vec![],
             lobby: false,
+            starters: vec![],
+            by_hand: false,
         }
     }
 }
@@ -328,9 +359,29 @@ impl InviteLink {
     pub fn encode(&self) -> String {
         format!("afterlight://join/{}", B64.encode(serde_json::to_vec(self).unwrap()))
     }
+    /// Reads a link that anybody may have written: pasted, clicked in a browser, or wrapped in a web page's address.
+    /// Only a complete and harmless one comes back.
     pub fn decode(s: &str) -> Option<InviteLink> {
-        let raw = s.trim().trim_start_matches("afterlight://join/").trim_end_matches('/');
-        serde_json::from_slice(&B64.decode(raw).ok()?).ok()
+        let s = s.trim().trim_matches(['<', '>', '"']);
+        if s.len() > 4096 {
+            return None;
+        }
+        let head = "afterlight://join/";
+        let raw = match s.get(..head.len()) {
+            Some(h) if h.eq_ignore_ascii_case(head) => &s[head.len()..],
+            _ if s.starts_with("https://") => s.split_once("/join/#")?.1,
+            _ => s,
+        };
+        let l: InviteLink = serde_json::from_slice(&B64.decode(raw.trim_end_matches('/')).ok()?).ok()?;
+        let addr = |a: &String| {
+            let port = a.rsplit_once(':').and_then(|(h, p)| (!h.is_empty()).then(|| p.parse::<u16>().ok())?);
+            a.len() <= 260
+                && port.is_some_and(|p| p > 0)
+                && a.bytes().all(|b| b.is_ascii_alphanumeric() || b".:-_[]%".contains(&b))
+        };
+        let plain = |s: &str, most| (1..=most).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        let ok = (1..=16).contains(&l.h.len()) && l.h.iter().all(addr) && plain(&l.f, 128) && plain(&l.c, 32);
+        ok.then_some(l)
     }
 }
 
@@ -342,6 +393,59 @@ mod tests {
         let l = InviteLink { h: vec!["100.64.0.1:47800".into()], f: "ab".into(), c: "K7QM-2XPA".into() };
         let d = InviteLink::decode(&l.encode()).unwrap();
         assert_eq!((d.h, d.f, d.c), (l.h, l.f, l.c));
-        assert!(InviteLink::decode("afterlight://join/%%%").is_none());
+        let raw = l_encoded(&["100.64.0.1:47800", "[fd7a::1]:47800", "pc.example.ts.net:47800"], "ab", "K7QM-2XPA");
+        for s in [
+            raw.clone(),
+            format!("  {raw}/ "),
+            format!("<{raw}>"),
+            raw.replace("afterlight", "AfterLight"),
+            raw.replace("afterlight://join/", "https://example.github.io/afterlight-cinema/join/#"),
+            raw.replace("afterlight://join/", ""),
+        ] {
+            assert_eq!(InviteLink::decode(&s).unwrap().h.len(), 3, "{s}");
+        }
+    }
+    fn l_encoded(h: &[&str], f: &str, c: &str) -> String {
+        InviteLink { h: h.iter().map(|s| s.to_string()).collect(), f: f.into(), c: c.into() }.encode()
+    }
+    #[test]
+    fn a_link_from_a_stranger_can_do_nothing_but_invite() {
+        let bad = |s: &str| assert!(InviteLink::decode(s).is_none(), "{s}");
+        for s in [
+            "",
+            "afterlight://join/",
+            "afterlight://join/%%%",
+            "afterlight://join/../../x",
+            "afterlight://run/calc.exe",
+            "afterlight:",
+            "https://example.com/other#abc",
+            "file:///c:/windows/system32/calc.exe",
+            "--flag",
+            "أهلا",
+            "afterlight://jo\u{301}in/abc",
+        ] {
+            bad(s);
+        }
+        let ok = "100.64.0.1:47800";
+        for h in [
+            "",
+            "nowhere",
+            "host:0",
+            "host:99999",
+            ":80",
+            "a b:80",
+            "\\\\server\\share:80",
+            "x\"&calc:80",
+            "http://x/:80",
+            "a@b:80",
+        ] {
+            bad(&l_encoded(&[h], "ab", "K7QM-2XPA"));
+        }
+        bad(&l_encoded(&[], "ab", "K7QM-2XPA"));
+        bad(&l_encoded(&[ok; 17], "ab", "K7QM-2XPA"));
+        bad(&l_encoded(&[ok], "", "K7QM-2XPA"));
+        bad(&l_encoded(&[ok], "../ab", "K7QM-2XPA"));
+        bad(&l_encoded(&[ok], "ab", "'; DROP TABLE rooms"));
+        bad(&format!("afterlight://join/{}", "A".repeat(5000)));
     }
 }

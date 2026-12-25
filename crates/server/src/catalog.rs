@@ -59,6 +59,21 @@ fn trouble(m: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_GATEWAY, m.into())
 }
 
+/// For the few public web services the app talks to, with ordinary certificate checks. Rooms use pinned ones.
+#[allow(deprecated)] // the same provider the server uses
+pub fn web() -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(6))
+        .user_agent(concat!("AfterlightCinema/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("static client settings")
+}
+
 impl Catalog {
     pub fn set_token(&self, t: Option<String>) {
         *self.token.lock() = t.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
@@ -66,22 +81,8 @@ impl Catalog {
     pub fn has_token(&self) -> bool {
         self.token.lock().is_some()
     }
-    #[allow(deprecated)] // the same provider the server uses
     fn http(&self) -> reqwest::Client {
-        self.http
-            .get_or_init(|| {
-                let _ = rustls::crypto::ring::default_provider().install_default();
-                let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-                let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
-                reqwest::Client::builder()
-                    .use_preconfigured_tls(tls)
-                    .timeout(Duration::from_secs(12))
-                    .connect_timeout(Duration::from_secs(6))
-                    .user_agent(concat!("AfterlightCinema/", env!("CARGO_PKG_VERSION")))
-                    .build()
-                    .expect("static client settings")
-            })
-            .clone()
+        self.http.get_or_init(web).clone()
     }
     /// Asks TMDB whether a key works, before it is kept.
     pub async fn check_token(&self, t: &str) -> anyhow::Result<()> {
@@ -745,6 +746,7 @@ async fn link_of(app: &App, me: &str, media: &str) -> R<(Option<Card>, Vec<Card>
     };
     let c = app.db.lock();
     c.execute("INSERT OR REPLACE INTO media_titles VALUES(?,?,?)", params![media, id, now_ms()])?;
+    c.execute("UPDATE plays SET title=? WHERE media=?", params![id, media])?;
     Ok(match id {
         Some(t) => (Some(stored(&c, &t)?.0.card), vec![]),
         None => (None, cards),
@@ -925,6 +927,7 @@ pub(crate) async fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value
             let room = {
                 let c = app.db.lock();
                 c.execute("INSERT OR REPLACE INTO media_titles VALUES(?,?,?)", params![a.media, id, now_ms()])?;
+                c.execute("UPDATE plays SET title=? WHERE media=?", params![id, a.media])?;
                 media_room(&c, &a.media)?
             };
             app.changed(&room, "art");
@@ -954,7 +957,7 @@ pub(crate) fn cleanup(app: &App) {
     let _ = c.execute("DELETE FROM catalog_cache WHERE at<?", [now - 30 * DAY]);
     let _ =
         c.execute("DELETE FROM catalog_cache WHERE url NOT IN (SELECT url FROM catalog_cache ORDER BY at DESC LIMIT 2000)", []);
-    let _ = c.execute("DELETE FROM titles WHERE fetched<? AND source<>'local' AND id NOT IN (SELECT title FROM library) AND id NOT IN (SELECT title FROM media_titles WHERE title IS NOT NULL)", [now - 180 * DAY]);
+    let _ = c.execute("DELETE FROM titles WHERE fetched<? AND source<>'local' AND id NOT IN (SELECT title FROM library) AND id NOT IN (SELECT title FROM media_titles WHERE title IS NOT NULL) AND id NOT IN (SELECT title FROM plays WHERE title IS NOT NULL)", [now - 180 * DAY]);
 }
 
 #[cfg(test)]
@@ -1019,6 +1022,7 @@ mod tests {
             return;
         }
         let a: App = Arc::new(Inner {
+            door: tokio::sync::Semaphore::new(3),
             addrs: Default::default(),
             db: Mutex::new(db::open(None).unwrap()),
             live: Default::default(),
@@ -1057,6 +1061,7 @@ mod tests {
     async fn ratings_from_search_to_statistics() {
         sources().await;
         let a: App = Arc::new(Inner {
+            door: tokio::sync::Semaphore::new(3),
             addrs: Default::default(),
             db: Mutex::new(db::open(None).unwrap()),
             live: Default::default(),

@@ -11,4 +11,12 @@ holding: Array<string>,
 /**
  * Chosen but not started: it begins by itself once everyone in the room is ready.
  */
-lobby: boolean, };
+lobby: boolean, 
+/**
+ * Who starts together at `at`, after a countdown they all see. Everyone else joins when they can.
+ */
+starters: Array<string>, 
+/**
+ * Somebody pressed Start now, so people who aren't ready no longer hold it up.
+ */
+by_hand: boolean, };
