@@ -318,9 +318,9 @@ impl Engine {
     }
 }
 async fn chapters(ffprobe: &Path, p: &Path) -> Vec<(f64, f64, String)> {
-    let mut c = tools::film(ffprobe);
-    c.args(["-v", "error", "-of", "json", "-show_chapters"]).arg(p);
-    let o = tools::run(&mut c, tools::Trust::Reader, std::time::Duration::from_secs(60)).await;
+    let Ok(mut c) = tools::film(ffprobe, p) else { return vec![] };
+    c.args(["-v", "error", "-of", "json", "-show_chapters"]).input();
+    let o = c.run(tools::Trust::Reader, std::time::Duration::from_secs(60)).await;
     let v: Value = o.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
     let t = |x: &Value| x.as_str().and_then(|s| s.parse::<f64>().ok()).filter(|x| x.is_finite());
     let one = |c: &Value| Some((t(&c["start_time"])?, t(&c["end_time"])?, c["tags"]["title"].as_str()?.to_string()));

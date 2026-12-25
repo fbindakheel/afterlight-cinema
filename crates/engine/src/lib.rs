@@ -1,6 +1,8 @@
 //! The Afterlight desktop engine. The Tauri shell and the test bridge are thin layers over
 //! [`Engine::dispatch`] (requests) and [`Engine::subscribe`] (events).
 pub mod check;
+#[cfg(windows)]
+pub mod container;
 pub mod doors;
 pub mod find;
 mod intro;

@@ -80,9 +80,9 @@ pub fn normalize_lang(s: &str) -> String {
 
 pub async fn probe(ffprobe: &Path, p: &Path) -> Result<MediaInfo> {
     own_content(p)?;
-    let mut c = tools::film(ffprobe);
-    c.args(["-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters"]).arg(p);
-    let o = match tools::run(&mut c, Trust::Reader, SOON).await {
+    let mut c = tools::film(ffprobe, p)?;
+    c.args(["-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters"]).input();
+    let o = match c.run(Trust::Reader, SOON).await {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("FFprobe is missing from the installation."),
         r => r.context("This file couldn't be read as media.")?,
     };
@@ -143,9 +143,9 @@ pub async fn probe(ffprobe: &Path, p: &Path) -> Result<MediaInfo> {
 
 /// When a file's first moment is, which players and FFmpeg count as zero. Never below that.
 pub async fn starts_at(ffprobe: &Path, p: &Path) -> f64 {
-    let mut c = tools::film(ffprobe);
-    c.args(["-v", "error", "-of", "csv=p=0", "-show_entries", "format=start_time"]).arg(p);
-    let o = tools::run(&mut c, Trust::Reader, SOON).await;
+    let Ok(mut c) = tools::film(ffprobe, p) else { return 0.0 };
+    c.args(["-v", "error", "-of", "csv=p=0", "-show_entries", "format=start_time"]).input();
+    let o = c.run(Trust::Reader, SOON).await;
     o.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).map_or(0.0, |s: f64| s.max(0.0))
 }
 
@@ -190,12 +190,12 @@ pub fn kind(p: &Path, i: &Option<MediaInfo>) -> &'static str {
 pub async fn thumbnail(ffmpeg: &Path, p: &Path, dur: f64, image: bool, width: u32) -> Option<Vec<u8>> {
     own_content(p).ok()?;
     let scale = format!("scale='min({width},iw)':-2");
-    let mut c = tools::film(ffmpeg);
-    c.args(["-v", "error"]);
+    let mut c = tools::film(ffmpeg, p).ok()?;
+    c.args(["-v", "error", "-nostdin"]);
     if !image {
         c.args(["-ss", &format!("{:.2}", (dur * 0.2).min(600.0))]);
     }
-    c.arg("-i").arg(p).args([
+    c.input().args([
         "-vf",
         &if image { scale } else { format!("thumbnail=24,{scale}") },
         "-frames:v",
@@ -207,7 +207,7 @@ pub async fn thumbnail(ffmpeg: &Path, p: &Path, dur: f64, image: bool, width: u3
         "mjpeg",
         "pipe:1",
     ]);
-    let o = tools::run(&mut c, Trust::Reader, std::time::Duration::from_secs(40)).await.ok()?;
+    let o = c.run(Trust::Reader, std::time::Duration::from_secs(40)).await.ok()?;
     (o.status.success() && o.stdout.len() > 500).then_some(o.stdout)
 }
 

@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -338,16 +337,17 @@ impl Engine {
         crate::media::own_content(path)?;
         // In surround sound, dialogue has the center speaker nearly to itself.
         let front = m.info.audio.first().is_some_and(|a| a.channels >= 6);
-        let mut c = tools::film(&self.tool("ffmpeg"));
-        c.args(["-v", "error", "-i"])
-            .arg(path)
+        let mut c = tools::film(&self.tool("ffmpeg"), path)?;
+        c.args(["-v", "error", "-nostdin"])
+            .input()
             .args(["-map", "0:a:0", "-vn", "-sn", "-dn"])
             .args(if front { ["-af", "pan=mono|c0=FC"] } else { ["-ac", "1"] })
-            .args(["-ar", "16000", "-f", "s16le", "pipe:1"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut c = tools::spawn(&mut c, tools::Trust::Reader).context("The audio tool couldn't start.")?;
+            .args(["-ar", "16000", "-f", "s16le", "pipe:1"]);
+        let mut c = c.spawn(None, tools::Trust::Reader).context("The audio tool couldn't start.")?;
         let out = tokio::io::BufReader::with_capacity(1 << 16, c.stdout.take().unwrap());
+        // Nobody reads what it complains about, but it must not wait for a reader either.
+        let mut err = c.stderr.take().unwrap();
+        tokio::spawn(async move { tokio::io::copy(&mut err, &mut tokio::io::sink()).await });
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let (stop, long) = (cancel.clone(), m.info.duration.max(1.0));
         let work = tokio::task::spawn_blocking(move || {
@@ -360,7 +360,7 @@ impl Engine {
             say(p.min(1.0));
         }
         let r = work.await??;
-        let _ = c.start_kill();
+        c.end();
         let _ = c.wait().await;
         match r {
             None => bail!("Cancelled."),

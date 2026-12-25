@@ -285,7 +285,7 @@ pub(crate) fn is_fault(e: &anyhow::Error) -> bool {
 pub(crate) struct Helper {
     pipe: tokio::process::ChildStdin,
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
-    _child: tools::Kid,
+    _child: Box<dyn Send + Sync>,
 }
 impl Helper {
     pub async fn send(&mut self, v: &Value) -> Result<()> {
@@ -502,19 +502,26 @@ impl Engine {
         let py = self
             .python()
             .ok_or_else(|| anyhow!("The subtitle engine isn't installed yet. Install it in Settings, under Subtitles."))?;
-        let mut c = tools::command(&py);
-        c.arg("-I")
-            .arg("-u")
-            .arg(self.dirs.resources.join("subtitle-worker/worker.py"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .env("PYTHONUTF8", "1");
-        let mut child = tools::spawn(&mut c, tools::Trust::Helper).context("The subtitle engine couldn't start.")?;
-        let mut h = Helper {
-            pipe: child.stdin.take().unwrap(),
-            lines: BufReader::new(child.stdout.take().unwrap()).lines(),
-            _child: child,
+        let script = self.dirs.resources.join("subtitle-worker");
+        let args = ["-I", "-u", "-B"].map(Into::into).into_iter().chain([script.join("worker.py").into_os_string()]);
+        let (args, env) = (args.collect::<Vec<std::ffi::OsString>>(), [("PYTHONUTF8".into(), "1".into())]);
+        let mut h = if req["cmd"] == "download" {
+            // Fetches a model from the internet and writes it to disk. It sees nothing of any film.
+            let mut c = tools::command(&py);
+            c.args(&args).envs(env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+            let mut child = tools::spawn(&mut c, tools::Trust::Helper).context("The subtitle engine couldn't start.")?;
+            Helper {
+                pipe: child.stdin.take().unwrap(),
+                lines: BufReader::new(child.stdout.take().unwrap()).lines(),
+                _child: Box::new(child),
+            }
+        } else {
+            let (ai, work) = (self.ai_dir(), self.dirs.cache.join("subs"));
+            std::fs::create_dir_all(&work)?;
+            let k = tokio::task::spawn_blocking(move || tools::talk(&py, &args, &env, &[&ai, &script, &work]))
+                .await?
+                .context("The subtitle engine couldn't start.")?;
+            Helper { pipe: k.stdin, lines: BufReader::new(k.stdout).lines(), _child: Box::new(k.kid) }
         };
         h.send(&req).await?;
         Ok(h)
@@ -653,13 +660,12 @@ impl Engine {
             j.check()?;
             let ass = t.codec == "ass" || t.codec == "ssa";
             let out = work.join(format!("track{}.{}", t.index, if ass { "ass" } else { "srt" }));
-            let mut c = tools::film(&self.tool("ffmpeg"));
-            c.args(["-v", "error", "-y", "-i"])
-                .arg(&path)
-                .args(["-map", &format!("0:{}", t.index), "-c:s", if ass { "copy" } else { "srt" }])
-                .arg(&out);
+            let mut c = tools::film(&self.tool("ffmpeg"), &path)?;
+            c.args(["-v", "error", "-nostdin"]).input();
+            c.args(["-map", &format!("0:{}", t.index), "-c:s", if ass { "copy" } else { "srt" }]);
+            c.args(["-f", if ass { "ass" } else { "srt" }, "fd:"]);
             // Reads the whole film, which on a slow disk takes a while.
-            let o = tools::run(&mut c, tools::Trust::Maker, Duration::from_secs(3600)).await?;
+            let o = c.write(&out, tools::Trust::Reader, Duration::from_secs(3600)).await?;
             if !o.status.success() {
                 continue;
             }
@@ -1080,9 +1086,9 @@ impl Engine {
             "srt" | "vtt" => ("srt", subs::to_srt(&subs::parse(&subs::decode(&raw)))),
             _ => {
                 crate::media::own_content(f)?;
-                let mut c = tools::film(&self.tool("ffmpeg"));
-                c.args(["-v", "error", "-i"]).arg(f).args(["-f", "srt", "pipe:1"]);
-                let o = tools::run(&mut c, tools::Trust::Reader, Duration::from_secs(60)).await?;
+                let mut c = tools::film(&self.tool("ffmpeg"), f)?;
+                c.args(["-v", "error", "-nostdin"]).input().args(["-f", "srt", "pipe:1"]);
+                let o = c.run(tools::Trust::Reader, Duration::from_secs(60)).await?;
                 if !o.status.success() {
                     bail!("That subtitle format isn't supported.");
                 }

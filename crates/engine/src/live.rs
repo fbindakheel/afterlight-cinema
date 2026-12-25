@@ -521,18 +521,16 @@ impl Live<'_> {
             let (from, to, last) = (self.border(i), self.border(i + 1), i + 1 >= self.parts());
             let start = (from - EDGE).max(0.0);
             let wav = self.work.join(format!("part{i}.wav"));
-            let mut c = tools::film(&self.e.tool("ffmpeg"));
-            c.args(["-v", "error", "-y", "-ss", &format!("{start:.3}")]);
+            let mut c = tools::film(&self.e.tool("ffmpeg"), self.film)?;
+            c.args(["-v", "error", "-nostdin", "-ss", &format!("{start:.3}")]);
             if !last {
                 c.args(["-t", &format!("{:.3}", to + EDGE - start)]);
             }
-            c.arg("-i")
-                .arg(self.film)
+            c.input()
                 .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000"])
                 // Keeps the film's own times when the sound starts late or has holes.
-                .args(["-af", "aresample=async=1:first_pts=0", "-c:a", "pcm_s16le"])
-                .arg(&wav);
-            let o = tools::run(&mut c, tools::Trust::Maker, Duration::from_secs(1800));
+                .args(["-af", "aresample=async=1:first_pts=0", "-c:a", "pcm_s16le", "-f", "wav", "fd:"]);
+            let o = c.write(&wav, tools::Trust::Reader, Duration::from_secs(1800));
             tokio::pin!(o);
             let o = loop {
                 tokio::select! {

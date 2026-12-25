@@ -149,13 +149,12 @@ impl Print {
 
 pub(crate) async fn hear(tool: &Path, p: &Path, track: usize, from: f64, long: f64) -> Result<Vec<u32>> {
     crate::media::own_content(p)?;
-    let mut c = tools::film(tool);
-    c.args(["-v", "error", "-ss", &format!("{:.3}", from.max(0.0)), "-t", &format!("{long:.3}"), "-i"])
-        .arg(p)
+    let mut c = tools::film(tool, p)?;
+    c.args(["-v", "error", "-nostdin", "-ss", &format!("{:.3}", from.max(0.0)), "-t", &format!("{long:.3}")])
+        .input()
         .args(["-map", &format!("0:a:{track}"), "-vn", "-sn", "-dn", "-ac", "1"])
         .args(["-ar", &RATE.to_string(), "-f", "s16le", "pipe:1"]);
-    let o =
-        tools::run(&mut c, tools::Trust::Reader, Duration::from_secs(120)).await.context("Reading the sound took too long.")?;
+    let o = c.run(tools::Trust::Reader, Duration::from_secs(120)).await.context("Reading the sound took too long.")?;
     let pcm: Vec<i16> = o.stdout.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
     Ok(tokio::task::spawn_blocking(move || sketch(&pcm)).await?)
 }

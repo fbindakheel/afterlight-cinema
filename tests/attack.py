@@ -90,7 +90,7 @@ def scan(at, first=1, last=65535):
     return hit
 
 
-def code(key, later=0):
+def phone(key, later=0):
     """What an authenticator app shows for this key."""
     k = key.replace(" ", ""); d = hmac.new(base64.b32decode(k + "=" * (-len(k) % 8)), struct.pack(">Q", int(time.time()) // 30 + later), "sha1").digest(); o = d[19] & 15
     return f"{(struct.unpack('>I', d[o:o + 4])[0] & 0x7fffffff) % 10**6:06}"
@@ -165,7 +165,7 @@ def main():
     print("\n── 2. A device on the same network, once the host opened it")
     n = next(x for x in host.rpc("host.status")["networks"] if x["ip"] == HOME); host.rpc("net.open", key=n["key"], on=True); time.sleep(1)
     check(not near.run(opens, HOME, PORT) and host.rpc("security.status")["needs_two"], "a host whose account has only a password opens nothing, even when told to")
-    host.api("two.confirm", code=code(host.api("two.begin", password=PASS)["key"])); until("open", lambda: near.run(opens, HOME, PORT))
+    host.api("two.confirm", code=phone(host.api("two.begin", password=PASS)["key"])); until("open", lambda: near.run(opens, HOME, PORT))
     p = near.run(scan, HOME); check(set(p) == {PORT, PEER}, "only the two ports that are needed are open there", p); check(outside.run(scan, OUT, 7000, 8000) == [] and tail.run(scan, TAIL, 7000, 8000) == [], "and still none to the internet or Tailscale")
     def stranger(at):
         try: return call(at, "server.info", {})[0]

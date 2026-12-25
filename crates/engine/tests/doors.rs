@@ -17,6 +17,7 @@ async fn closed_until_opened_and_closed_for_good() {
     let port = a.store.settings().host_port;
     let me: IpAddr = [127, 0, 0, 1].into();
     assert!(answers(me, port));
+    // On a PC with Tailscale this holds as well: it opens by itself only once the host's account is safe enough.
     // Every other address of this machine, IPv6 too, stays silent.
     let ips: Vec<IpAddr> = if_addrs::get_if_addrs().unwrap().iter().map(|i| i.ip()).filter(|i| !i.is_loopback()).collect();
     for ip in &ips {
@@ -29,6 +30,8 @@ async fn closed_until_opened_and_closed_for_good() {
     assert_eq!(link["closed"], true, "the person is told that this link can't work yet");
     // One network opened by name opens there and nowhere else; closing it takes effect at once.
     let nets = st["networks"].as_array().unwrap().clone();
+    // From here on about home networks only.
+    go(&a, "net.open", json!({"key": "tailscale", "on": false})).await;
     if let Some(n) = nets.iter().find(|n| n["kind"] == "private") {
         let ip: IpAddr = n["ip"].as_str().unwrap().parse().unwrap();
         go(&a, "net.open", json!({"key": n["key"], "on": true})).await;

@@ -1,15 +1,21 @@
 //! Starting other programs. Films come from other people, and what reads them is large and complicated, so each of
-//! these programs gets only what its task needs: only film formats, no network, no children, a limit on memory, a low
-//! place in Windows' order of trust where it writes no files, and an end when Afterlight ends or it takes too long.
-//! None of this makes a broken decoder harmless. It can still read what this person can read.
+//! these programs gets only what its task needs: the film as an open file instead of a path, only film formats, no
+//! children, a limit on memory, and an end when Afterlight ends or it takes too long. On Windows it also runs in a box
+//! without network and without this person's files: see `container.rs`.
 use std::{
+    ffi::{OsStr, OsString},
+    fs::File,
     io,
     ops::{Deref, DerefMut},
     path::Path,
     process::{Output, Stdio},
     time::Duration,
 };
-use tokio::process::{Child, Command};
+use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+
+/// One program is started at a time. Otherwise it could be handed the open files and pipes meant for another.
+#[cfg(windows)]
+pub(crate) static STARTING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// Formats a film, a soundtrack, a subtitle file or a picture comes in. Not among them is everything that points to
 /// other files or addresses (HLS, DASH, playlists, SDP) or holds a script (AviSynth).
@@ -33,11 +39,137 @@ pub fn command(p: &Path) -> Command {
     c.stdin(Stdio::null()).kill_on_drop(true);
     c
 }
-/// FFmpeg or FFprobe, held to reading one file. What follows is about that file.
-pub fn film(p: &Path) -> Command {
-    let mut c = command(p);
-    c.args(["-protocol_whitelist", "file,pipe", "-format_whitelist", FORMATS]);
-    c
+/// FFmpeg or FFprobe, held to reading one file. It gets that file already open and can't open any other by itself.
+pub struct Film {
+    tool: std::path::PathBuf,
+    args: Vec<OsString>,
+    from: File,
+}
+pub fn film(tool: &Path, file: &Path) -> io::Result<Film> {
+    let mut f = Film { tool: tool.into(), args: vec![], from: File::open(file)? };
+    f.args(["-protocol_whitelist", "fd", "-format_whitelist", FORMATS]);
+    Ok(f)
+}
+/// FFmpeg without any file, to see what it can do on this PC under the same conditions.
+pub fn no_film(tool: &Path) -> io::Result<Film> {
+    Ok(Film { tool: tool.into(), args: vec![], from: File::open(if cfg!(windows) { "NUL" } else { "/dev/null" })? })
+}
+impl Film {
+    pub fn arg(&mut self, a: impl AsRef<OsStr>) -> &mut Self {
+        self.args.push(a.as_ref().into());
+        self
+    }
+    pub fn args<S: AsRef<OsStr>>(&mut self, l: impl IntoIterator<Item = S>) -> &mut Self {
+        self.args.extend(l.into_iter().map(|a| a.as_ref().to_os_string()));
+        self
+    }
+    /// Where the file belongs in the command.
+    pub fn input(&mut self) -> &mut Self {
+        self.args(["-i", "fd:"])
+    }
+    /// Starts it, with its answer in a pipe, or in a file that is written from its beginning. For that file the
+    /// command ends in `fd:`.
+    pub fn spawn(&self, to: Option<&File>, t: Trust) -> io::Result<FilmKid> {
+        // Films are read from their start, also when the same command runs twice. What has no start is no film.
+        let _ = io::Seek::seek(&mut &self.from, io::SeekFrom::Start(0));
+        #[cfg(windows)]
+        {
+            use crate::container::{Input, Start, may_read, start};
+            // The program itself has to be readable in there. It is in Afterlight's own folder.
+            if let Some(Err(e)) = self.tool.parent().map(may_read) {
+                tracing::debug!("letting the box read its program: {e}");
+            }
+            let mut k = start(Start {
+                tool: &self.tool,
+                args: &self.args,
+                env: &[],
+                input: Input::File(&self.from),
+                output: to,
+                trust: t,
+            })?;
+            let std = |f: File| std::os::windows::io::OwnedHandle::from(f);
+            let stdout = k.stdout.take().map(|f| ChildStdout::from_std(std(f).into())).transpose()?;
+            let stderr = k.stderr.take().map(|f| ChildStderr::from_std(std(f).into())).transpose()?;
+            Ok(FilmKid { stdout, stderr, kid: k })
+        }
+        #[cfg(not(windows))]
+        {
+            let mut c = command(&self.tool);
+            c.args(&self.args).stdin(self.from.try_clone()?).stderr(Stdio::piped());
+            c.stdout(match to {
+                Some(f) => f.try_clone()?.into(),
+                None => Stdio::piped(),
+            });
+            let mut kid = spawn(&mut c, t)?;
+            Ok(FilmKid { stdout: kid.stdout.take(), stderr: kid.stderr.take(), kid })
+        }
+    }
+    pub async fn run(&self, t: Trust, most: Duration) -> io::Result<Output> {
+        let mut k = self.spawn(None, t)?;
+        let (out, err) = (k.stdout.take().unwrap(), k.stderr.take().unwrap());
+        listen(out, err, most, k.wait()).await
+    }
+    /// The same, with the answer written to a file.
+    pub async fn write(&self, to: &Path, t: Trust, most: Duration) -> io::Result<Output> {
+        let f = File::create(to)?;
+        let mut k = self.spawn(Some(&f), t)?;
+        let err = k.stderr.take().unwrap();
+        listen(tokio::io::empty(), err, most, k.wait()).await
+    }
+}
+/// The subtitle worker while it hears or translates: what it is told and what it answers go through pipes. On Windows
+/// it runs in the same box as FFmpeg. There it can read `folders`, which are Afterlight's own, and nothing else.
+pub struct Talker {
+    pub stdin: tokio::process::ChildStdin,
+    pub stdout: ChildStdout,
+    #[cfg(windows)]
+    pub kid: crate::container::Started,
+    #[cfg(not(windows))]
+    pub kid: Kid,
+}
+pub fn talk(tool: &Path, args: &[OsString], env: &[(OsString, OsString)], folders: &[&Path]) -> io::Result<Talker> {
+    #[cfg(windows)]
+    {
+        use crate::container::{Input, Start, may_read, start};
+        for f in folders {
+            may_read(f)?;
+        }
+        let mut k = start(Start { tool, args, env, input: Input::Pipe, output: None, trust: Trust::Helper })?;
+        let std = |f: Option<File>| std::os::windows::io::OwnedHandle::from(f.unwrap());
+        let stdin = tokio::process::ChildStdin::from_std(std(k.stdin.take()).into())?;
+        let stdout = ChildStdout::from_std(std(k.stdout.take()).into())?;
+        let mut err = ChildStderr::from_std(std(k.stderr.take()).into())?;
+        tokio::spawn(async move { tokio::io::copy(&mut err, &mut tokio::io::sink()).await });
+        Ok(Talker { stdin, stdout, kid: k })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = folders;
+        let mut c = command(tool);
+        c.args(args).envs(env.iter().cloned()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut k = spawn(&mut c, Trust::Helper)?;
+        Ok(Talker { stdin: k.stdin.take().unwrap(), stdout: k.stdout.take().unwrap(), kid: k })
+    }
+}
+/// A program that reads a film, with its limits. They end with it.
+pub struct FilmKid {
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+    #[cfg(windows)]
+    kid: crate::container::Started,
+    #[cfg(not(windows))]
+    kid: Kid,
+}
+impl FilmKid {
+    pub async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        self.kid.wait().await
+    }
+    pub fn end(&mut self) {
+        #[cfg(windows)]
+        self.kid.kill();
+        #[cfg(not(windows))]
+        let _ = self.kid.start_kill();
+    }
 }
 /// One of Windows' own tools, by its full path, so a program with the same name elsewhere is never started instead.
 #[cfg(windows)]
@@ -70,9 +202,13 @@ pub fn spawn(c: &mut Command, t: Trust) -> io::Result<Kid> {
     {
         // No console flash, below-normal priority so games and playback win, and asleep until the limits hold.
         c.creation_flags(0x0800_0000 | 0x0000_4000 | 0x0000_0004);
-        let child = c.spawn()?;
+        let child = {
+            let _one = STARTING.lock();
+            c.spawn()?
+        };
         // An error here drops the child, which ends it.
-        let _job = win::hold(&child, t)?;
+        let p = child.raw_handle().ok_or_else(|| io::Error::other("it ended at once"))?;
+        let _job = win::hold(p, t, t == Trust::Reader)?;
         Ok(Kid { child, _job })
     }
     #[cfg(not(windows))]
@@ -85,7 +221,15 @@ pub fn spawn(c: &mut Command, t: Trust) -> io::Result<Kid> {
 pub async fn run(c: &mut Command, t: Trust, most: Duration) -> io::Result<Output> {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut k = spawn(c, t)?;
-    let (mut out, mut err) = (k.stdout.take().unwrap(), k.stderr.take().unwrap());
+    let (out, err) = (k.stdout.take().unwrap(), k.stderr.take().unwrap());
+    listen(out, err, most, k.wait()).await
+}
+async fn listen(
+    mut out: impl tokio::io::AsyncRead + Unpin,
+    mut err: impl tokio::io::AsyncRead + Unpin,
+    most: Duration,
+    end: impl Future<Output = io::Result<std::process::ExitStatus>>,
+) -> io::Result<Output> {
     let all = async {
         use tokio::io::AsyncReadExt;
         let (mut a, mut b) = (vec![], vec![]);
@@ -103,13 +247,13 @@ pub async fn run(c: &mut Command, t: Trust, most: Duration) -> io::Result<Output
             tokio::io::copy(e.get_mut(), &mut tokio::io::sink()).await.map(|_| ())
         };
         tokio::try_join!(said, why)?;
-        Ok(Output { status: k.wait().await?, stdout: a, stderr: b })
+        Ok(Output { status: end.await?, stdout: a, stderr: b })
     };
     tokio::time::timeout(most, all).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "it took too long"))?
 }
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use super::Trust;
     use std::{ffi::c_void, io, mem::size_of, ptr::null};
     use windows_sys::Win32::{
@@ -136,8 +280,8 @@ mod win {
     fn ok(r: i32) -> io::Result<()> {
         if r == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
-    pub fn hold(child: &tokio::process::Child, t: Trust) -> io::Result<Job> {
-        let p = child.raw_handle().ok_or_else(|| io::Error::other("it ended at once"))? as HANDLE;
+    /// Sets the limits of a program that hasn't begun yet, and lets it begin.
+    pub fn hold(p: HANDLE, t: Trust, lower: bool) -> io::Result<Job> {
         unsafe {
             let j = CreateJobObjectW(null(), null());
             if j.is_null() {
@@ -171,7 +315,7 @@ mod win {
                 ok(SetInformationJobObject(j.0, JobObjectBasicUIRestrictions, (&raw const u).cast(), size))?;
             }
             ok(AssignProcessToJobObject(j.0, p))?;
-            if t == Trust::Reader {
+            if lower {
                 low(p)?;
             }
             if NtResumeProcess(p) < 0 {
@@ -258,12 +402,12 @@ mod tests {
         ] {
             let p = d.path().join(name);
             std::fs::write(&p, body).unwrap();
-            let mut c = film(tool);
-            let o = run(c.args(["-v", "error", "-show_format"]).arg(&p), Trust::Reader, Duration::from_secs(20)).await.unwrap();
+            let mut c = film(tool, &p).unwrap();
+            let o = c.args(["-v", "error", "-show_format"]).input().run(Trust::Reader, Duration::from_secs(20)).await.unwrap();
             assert!(!o.status.success(), "{name}: {}", String::from_utf8_lossy(&o.stdout));
         }
-        let mut c = film(tool);
-        let c = c.args(["-v", "error", "-show_format"]).arg(d.path().join("secret.srt"));
-        assert!(run(c, Trust::Reader, Duration::from_secs(20)).await.unwrap().status.success());
+        let mut c = film(tool, &d.path().join("secret.srt")).unwrap();
+        let c = c.args(["-v", "error", "-show_format"]).input();
+        assert!(c.run(Trust::Reader, Duration::from_secs(20)).await.unwrap().status.success());
     }
 }

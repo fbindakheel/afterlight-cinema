@@ -70,7 +70,8 @@ jobs:
       - run: |
           cp apps/desktop/src-tauri/lib/libmpv-2.dll services/ # Where these tests look for it.
           export PATH="$PWD/apps/desktop/src-tauri/lib/ffmpeg:$PATH"
-          cargo test --locked -p afterlight-engine --no-fail-fast --lib --test hostile_host --test share --test doors
+          export AFTERLIGHT_FFMPEG="$(cygpath -w "$PWD/apps/desktop/src-tauri/lib/ffmpeg/ffmpeg.exe")"
+          cargo test --locked -p afterlight-engine --no-fail-fast --lib --test hostile_host --test share --test doors --test boxed
           cargo test --locked -p afterlight-server
   film:
     runs-on: ubuntu-latest
