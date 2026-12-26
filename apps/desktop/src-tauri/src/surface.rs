@@ -5,6 +5,8 @@
 //! the stacking order. It exists on screen only while the player itself is open: Windows animates the
 //! app when it is minimized or restored, and a full-size film behind a shrinking window would show
 //! around its edges. Those animations are switched off for the moments when the film is on screen.
+//! Below the film lies a plain black window. When the film leaves, the page has said that it is solid again, but
+//! Windows may still show its older, transparent picture for a moment. Then that is black, and not the desktop.
 //!  A child window inside the app does not work: tested on Windows 11, the
 //! desktop showed through instead of the child.
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
@@ -24,6 +26,14 @@ use windows_sys::Win32::{
 
 static APP: AtomicIsize = AtomicIsize::new(0);
 static VIDEO: AtomicIsize = AtomicIsize::new(0);
+static BACKDROP: AtomicIsize = AtomicIsize::new(0);
+/// The film is behind the app itself.
+static BEHIND_APP: AtomicBool = AtomicBool::new(false);
+/// So is the black window, below the film, and `LINGER` longer than the film.
+static BACKED: AtomicBool = AtomicBool::new(false);
+/// How long, in milliseconds, a page can take from being solid to being seen as solid. Far more than was ever measured.
+const LINGER: u32 = 1000;
+const LEFT: usize = 0x3A2;
 /// Something is loaded.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The player is open in the interface, rather than playing on behind another page.
@@ -62,6 +72,25 @@ pub fn create(app: HWND) -> isize {
             module,
             std::ptr::null(),
         );
+        let plain: Vec<u16> = "AfterlightBackdrop\0".encode_utf16().collect();
+        wc.lpfnWndProc = Some(DefWindowProcW);
+        wc.lpszClassName = plain.as_ptr();
+        RegisterClassW(&wc);
+        let backdrop = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            plain.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP | WS_DISABLED,
+            0,
+            0,
+            1280,
+            720,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            module,
+            std::ptr::null(),
+        );
+        BACKDROP.store(backdrop as isize, SeqCst);
         APP.store(app as isize, SeqCst);
         VIDEO.store(video as isize, SeqCst);
         SetWindowSubclass(app, Some(follow), 1, 0);
@@ -119,28 +148,44 @@ fn front() -> HWND {
 }
 
 fn sync() {
-    let (app, video) = (front(), VIDEO.load(SeqCst) as HWND);
+    let at = |a: &AtomicIsize| a.load(SeqCst) as HWND;
+    let (app, video, small) = (at(&APP), at(&VIDEO), PIP.load(SeqCst) != 0);
+    let behind_app = ACTIVE.load(SeqCst) && IN_VIEW.load(SeqCst) && !small;
+    let was = BEHIND_APP.swap(behind_app, SeqCst);
     unsafe {
-        let shown = ACTIVE.load(SeqCst) && (IN_VIEW.load(SeqCst) || PIP.load(SeqCst) != 0);
+        if behind_app {
+            KillTimer(app, LEFT);
+            BACKED.store(true, SeqCst);
+        } else if was {
+            SetTimer(app, LEFT, LINGER, None);
+        }
+        // The film first: when it goes, the black window is already below it.
+        place(video, front(), front(), behind_app || ACTIVE.load(SeqCst) && small);
+        place(at(&BACKDROP), app, if behind_app { video } else { app }, BACKED.load(SeqCst));
+    }
+}
+/// Puts one of our windows exactly behind `front`, below `above` in the stacking order, or hides it.
+unsafe fn place(window: HWND, front: HWND, above: HWND, shown: bool) {
+    unsafe {
         let still = i32::from(shown);
-        DwmSetWindowAttribute(app, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &still as *const i32 as _, 4);
+        DwmSetWindowAttribute(front, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &still as *const i32 as _, 4);
         let mut cloak = 0u32;
-        DwmGetWindowAttribute(app, DWMWA_CLOAKED as u32, &mut cloak as *mut u32 as _, 4);
-        if !shown || cloak != 0 || IsIconic(app) != 0 || IsWindowVisible(app) == 0 {
-            ShowWindow(video, SW_HIDE);
+        DwmGetWindowAttribute(front, DWMWA_CLOAKED as u32, &mut cloak as *mut u32 as _, 4);
+        if !shown || cloak != 0 || IsIconic(front) != 0 || IsWindowVisible(front) == 0 {
+            ShowWindow(window, SW_HIDE);
             return;
         }
         let (mut r, mut p): (RECT, POINT) = (std::mem::zeroed(), std::mem::zeroed());
-        GetClientRect(app, &mut r);
-        ClientToScreen(app, &mut p);
+        GetClientRect(front, &mut r);
+        ClientToScreen(front, &mut p);
         let on_top = |h| GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
-        if on_top(app) != on_top(video) {
+        if on_top(front) != on_top(window) {
             RAISING.store(true, SeqCst);
-            let to = if on_top(app) { HWND_TOPMOST } else { HWND_NOTOPMOST };
-            SetWindowPos(video, to, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE);
+            let to = if on_top(front) { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            SetWindowPos(window, to, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE);
             RAISING.store(false, SeqCst);
         }
-        SetWindowPos(video, app, p.x, p.y, r.right, r.bottom, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        SetWindowPos(window, above, p.x, p.y, r.right, r.bottom, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
     }
 }
 
@@ -180,6 +225,13 @@ unsafe extern "system" fn follow(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize
     if m == WM_SIZING && pip {
         keep_shape(w as u32, unsafe { &mut *(l as *mut RECT) });
     }
+    if m == WM_TIMER && w == LEFT && !pip {
+        unsafe { KillTimer(h, LEFT) };
+        // A film that came back in the meantime keeps it.
+        BACKED.store(BEHIND_APP.load(SeqCst), SeqCst);
+        sync();
+        return 0;
+    }
     let r = unsafe { DefSubclassProc(h, m, w, l) };
     match m {
         // Every move, resize, raise, minimize and restore ends in one of these.
@@ -192,6 +244,7 @@ unsafe extern "system" fn follow(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize
         }
         WM_DESTROY => unsafe {
             DestroyWindow(VIDEO.load(SeqCst) as HWND);
+            DestroyWindow(BACKDROP.load(SeqCst) as HWND);
         },
         _ => {}
     }
