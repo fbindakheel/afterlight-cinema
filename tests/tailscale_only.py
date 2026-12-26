@@ -22,7 +22,7 @@ def inside(ns, f):
     t = threading.Thread(target=run); t.start(); t.join(); return out[0]
 def ask(ip, port=48690):
     """'answers' when the server speaks TLS and HTTP to this caller; otherwise how it refused."""
-    c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE
+    c = ssl.create_default_context(); c.minimum_version = ssl.TLSVersion.TLSv1_2; c.check_hostname = False; c.verify_mode = ssl.CERT_NONE
     s = socket.create_connection((ip, port), 2); s.settimeout(2)
     with c.wrap_socket(s) as t: t.sendall(b"GET /v1/hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); return "answers" if t.recv(20).startswith(b"HTTP/1.1") else "silent"
 def adapter(four, six):

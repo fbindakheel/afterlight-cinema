@@ -2,7 +2,7 @@
 //   node tests/relay.mjs [afterlight-server] [afterlight-devbridge]      Linux, FFmpeg, about a minute and a half
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,7 +11,9 @@ const work = mkdtempSync(join(tmpdir(), "relay-")), port = 48790, at = `127.0.0.
 let bad = 0; const check = (what, ok, seen = "") => { console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `: ${seen}`}`); if (!ok) bad++; };
 const until = async (f, secs = 20) => { const end = Date.now() + secs * 1000; for (;;) { const r = await f(); if (r) return r; if (Date.now() > end) return null; await wait(100); } };
 const totp = (key) => { const b = [...key].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join(""), t = Buffer.alloc(8); t.writeBigInt64BE(BigInt(Math.floor(Date.now() / 30000))); const h = createHmac("sha1", Buffer.from(b.match(/.{8}/g).map((x) => parseInt(x, 2)))).update(t).digest(); return String((h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1e6).padStart(6, "0"); };
-const agent = new https.Agent({ rejectUnauthorized: false, keepAlive: true, maxSockets: 200 });
+/** Trusts this server's own certificate and no other, as the app does. */
+let agent;
+const trust = () => { const pem = `-----BEGIN CERTIFICATE-----\n${readFileSync(join(work, "data/server.crt")).toString("base64")}\n-----END CERTIFICATE-----\n`; agent = new https.Agent({ ca: pem, checkServerIdentity: () => undefined, keepAlive: true, maxSockets: 200 }); };
 /** A viewer without the app, so the test decides what is read and when. Its server is this test's own. */
 const call = (method, path, { token, body, headers = {}, hold } = {}) => new Promise((done, fail) => {
   const q = https.request({ host: "127.0.0.1", port, path, method, agent, headers: { "x-afterlight-wire": "3", ...(token && { authorization: `Bearer ${token}` }), ...(body && { "content-type": "application/json" }), ...headers } }, (r) => { if (hold) { r.pause(); r.on("error", () => {}); done({ status: r.statusCode, r }); return; } const l = []; r.on("data", (d) => l.push(d)); r.on("end", () => done({ status: r.statusCode, body: Buffer.concat(l) })); r.on("error", fail); });
@@ -21,11 +23,11 @@ const api = async (token, m, p = {}) => { const r = await call("POST", `/api/${m
 const rpc = async (m, p = {}) => { const r = await fetch(`http://127.0.0.1:7441/rpc/${m}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(p) }), v = await r.json(); if (!r.ok) throw new Error(`${m}: ${v.error}`); return v; };
 try {
   const film = join(work, "Loud.Noise.2024.mkv"); execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24:d=14,noise=alls=60:allf=t", "-c:v", "mpeg2video", "-b:v", "45M", "-maxrate", "45M", "-bufsize", "20M", film]);
-  const size = statSync(film).size, sum = createHash("sha256").update(readFileSync(film)).digest("hex");
+  const bytes = readFileSync(film), size = bytes.length, sum = createHash("sha256").update(bytes).digest("hex");
   const k = spawn(server, [], { cwd: work, env: { ...process.env, AFTERLIGHT_LISTEN: at, AFTERLIGHT_DATA: join(work, "data"), AFTERLIGHT_ADMIN: "stdio" }, stdio: ["pipe", "pipe", "inherit"] }); kids.push(k);
   let out = "", nth = 0; k.stdout.on("data", (d) => { out += d; });
   const ask = async (what, params) => { const id = ++nth; k.stdin.write(JSON.stringify({ id, do: what, with: params }) + "\n"); const v = await until(() => out.split("\n").filter((l) => l.startsWith("\u001eafterlight ")).map((l) => JSON.parse(l.slice(12))).find((x) => x.id === id), 10); if (!v || v.error) throw new Error(`${what}: ${v?.error}`); return v.ok; };
-  await until(() => out.includes("Listening on"));
+  await until(() => out.includes("Listening on")); trust();
   const proc = (f, re) => Number(re.exec(readFileSync(`/proc/${k.pid}/${f}`, "utf8"))[1]), mb = (what = "VmRSS") => Math.round(proc("status", new RegExp(`${what}:\\s+(\\d+)`)) / 1024), cpu = () => { const f = readFileSync(`/proc/${k.pid}/stat`, "utf8").split(") ")[1].split(" "); return (Number(f[11]) + Number(f[12])) / 100; }, written = () => proc("io", /write_bytes: (\d+)/);
   console.log(`     nobody there: ${mb()} MB`);
   const o = spawn(bridge, ["7441", join(work, "owner"), work], { cwd: work, stdio: ["ignore", "pipe", "ignore"] }); kids.push(o); await new Promise((r) => o.stdout.once("data", r)); await rpc("settings.set", { host_port: 48791, peer_port: 48792 });
