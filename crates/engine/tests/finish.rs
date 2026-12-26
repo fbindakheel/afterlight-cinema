@@ -21,7 +21,10 @@ async fn a_film_can_be_read_while_it_moves_into_place() {
         b.transfer_start(&m.id, Kind::Stream).await.unwrap();
         while b.store.file(&m.hash).is_none() || b.transfers.map.lock().contains_key(&m.hash) {
             let got = web.get(b.loopback(&m.hash)).send().await.unwrap().bytes().await.unwrap();
-            assert!(got.len() as u64 == m.size && blake3::hash(&got).to_hex().as_str() == m.hash, "read something else after {read}");
+            assert!(
+                got.len() as u64 == m.size && blake3::hash(&got).to_hex().as_str() == m.hash,
+                "read something else after {read}"
+            );
             read += 1;
         }
         let old = b.store.file(&m.hash).unwrap();
