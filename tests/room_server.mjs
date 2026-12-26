@@ -2,6 +2,7 @@
 //   node tests/room_server.mjs <afterlight-server> <afterlight-devbridge> [port]
 // Runs on Windows and Linux. Everything is written to a new temporary folder, and only programs it started are stopped.
 import { spawn, spawnSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -38,6 +39,12 @@ async function app(name, p) {
   if (!(await until(() => fetch(`http://127.0.0.1:${p}/rpc/conn.status`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then(() => true, () => false)))) throw new Error("the app didn't start");
   return p;
 }
+/** The code an authenticator app shows for this key. */
+function totp(key, shift = 0) {
+  const bits = [...key].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join(""), t = Buffer.alloc(8); t.writeBigInt64BE(BigInt(Math.floor(Date.now() / 30000) + shift));
+  const h = createHmac("sha1", Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)))).update(t).digest(), o = h[19] & 15;
+  return String((h.readUInt32BE(o) & 0x7fffffff) % 1e6).padStart(6, "0");
+}
 const print = (s) => /fingerprint: ([0-9a-f]{64})/.exec(s.out)?.[1];
 
 try {
@@ -56,19 +63,37 @@ try {
   console.log("2. The app connects, makes a room, and a friend joins it");
   const [a, b] = [await app("owner", port + 11), await app("friend", port + 12)], who = (n) => ({ username: n, display_name: n, password: "a long enough one" });
   const claimed = await rpc(a, "conn.join", { link, ...who("owner") });
-  check("the owner's app joins with the printed link", !claimed.error, claimed.error);
+  check("the owner's app joins with the printed link, and has to turn on two-step sign-in", claimed.needs === "two", JSON.stringify(claimed));
+  const early = await api(a, "room.create", { name: "Too early" });
+  check("nothing works before that", /two-step/i.test(early.error ?? ""), JSON.stringify(early));
+  const made = await api(a, "two.begin", { password: who("owner").password }), on = await api(a, "two.confirm", { code: totp(made.key) });
+  check("two-step sign-in is on, with recovery codes", on.codes?.length === 10, on.error);
+  check("the app is connected right after", !!(await until(async () => (await rpc(a, "conn.status")).current?.up, 8)));
+  const off = await api(a, "two.off", { password: who("owner").password, code: on.codes[0] });
+  check("and the owner can't turn it off again", !!off.error);
   const again = await rpc(b, "conn.join", { link, ...who("thief") });
   check("the setup code works only once", !!again.error);
   const room = await api(a, "room.create", { name: "Friday film" });
   check("a room is made", !!room.id, room.error);
-  const inv = await rpc(a, "invite.link", { room: room.id }), knock = await rpc(b, "conn.join", { link: inv.link, ...who("friend") });
-  check("a friend knocks with an invitation", knock.waiting === true, JSON.stringify(knock));
+  console.log("   Joining by address");
+  const seen = await rpc(b, "conn.look", { text: at });
+  check("the address alone shows the fingerprint to compare", seen.fp === fp && seen.sure === false && !seen.known, JSON.stringify(seen));
+  const cut = async (what, text, want) => { const r = await rpc(b, "conn.look", { text }); check(what, want.test(r.error ?? ""), JSON.stringify(r)); };
+  await cut("a different fingerprint in the invitation is refused", `Address: ${at}\nFingerprint: ${"ab".repeat(32)}`, /different server answers/);
+  await cut("a port where nothing listens is explained", `127.0.0.1:${port + 7}`, /no room is open on that port/);
+  await cut("another program is told apart", `127.0.0.1:${port + 11}`, /Something else answers/);
+  await cut("nonsense is explained", "hello there, friend", /isn't an address/);
+  const inv = await rpc(a, "invite.link", { room: room.id }), knock = await rpc(b, "conn.join", { addr: at, fp: seen.fp, code: inv.code, ...who("friend") });
+  check("a friend knocks with the address and the room code", knock.waiting === true, JSON.stringify(knock));
   const asked = await api(a, "room.knocks", { room: room.id });
   const admit = await api(a, "room.admit", { room: room.id, user: asked[0]?.user?.id ?? "", yes: true });
   check("the owner lets them in", !admit.error, admit.error);
   check("the friend is in the room", !!(await until(async () => { const v = await api(b, "room.get", { room: room.id }); return !v.error; }, 5)));
   const said = await api(b, "chat.send", { room: room.id, text: "ready" });
   check("the friend writes in the chat", !said.error, said.error);
+
+  const list = (await rpc(b, "conn.status")).hosts;
+  check("the friend's app remembers the server", list.length === 1 && list[0].addr === at && list[0].signed, JSON.stringify(list));
 
   console.log("3. Ctrl+C with both still connected");
   const t = Date.now(); ctrlC(s.p); await Promise.race([s.end, wait(60_000)]);
@@ -96,10 +121,33 @@ try {
   if (win) { const m = spawnSync("powershell", ["-NoProfile", "-Command", `[math]::Round((Get-Process -Id ${s.p.pid}).PeakWorkingSet64/1MB)`], { encoding: "utf8" }); console.log(`     memory at most: ${m.stdout.trim()} MB`); }
   ctrlC(s.p); await Promise.race([s.end, wait(60_000)]);
   check("it stopped cleanly again", s.code === 0, s.code);
+
+  console.log("6. Somebody else answers at the same address");
+  const fake = start({ ...env, AFTERLIGHT_DATA: join(work, "fake") }, cwd); await until(() => print(fake));
+  const warned = await until(async () => { const c = (await rpc(b, "conn.status")).current; return c?.other ? c : null; }, 40);
+  check("the friend's app notices and warns", !!warned && warned.up === false);
+  const look = await rpc(b, "conn.look", { text: at });
+  check("a new look says it's not the one from before", look.before?.fp === fp && look.fp === print(fake), JSON.stringify(look));
+  check("the impostor never got a sign-in", !/signin|failed/.test(fake.out + fake.err));
+
+  console.log("7. Run by another program, such as Server Hub");
+  ctrlC(fake.p); await fake.end;
+  const hub = spawn(server, [], { cwd, env: { ...process.env, ...env, AFTERLIGHT_ADMIN: "stdio" }, stdio: "pipe", windowsHide: true }), got = { out: "" }; running.add(hub);
+  hub.stdout.on("data", (d) => { got.out += d; });
+  let nth = 0;
+  const ask = async (what, params) => { const id = ++nth; hub.stdin.write(JSON.stringify({ id, do: what, with: params }) + "\n"); const l = await until(() => got.out.split("\n").find((l) => l.startsWith("\u001eafterlight ") && l.includes(`"id":${id},`) || l.startsWith("\u001eafterlight ") && l.endsWith(`"id":${id}}`)), 10); return l && JSON.parse(l.slice(12)); };
+  const st = await ask("status");
+  check("it answers its status", st?.ok?.claimed === true && st.ok.fingerprint === fp && st.ok.people === 2, JSON.stringify(st));
+  const mate = (await ask("people")).ok.people.find((p) => p.user.username === "friend");
+  await until(async () => (await rpc(b, "conn.status")).current?.up, 20);
+  await ask("block", { user: mate.user.id, on: true });
+  check("someone blocked there is out at once", !!(await until(async () => (await api(b, "chat.list", { room: room.id })).error, 5)));
+  hub.stdin.end();
+  check("it stops by itself when that program is gone", (await Promise.race([new Promise((r) => hub.on("close", r)), wait(15_000)])) === 0);
 } catch (e) { check("the test ran to its end", false, e.stack); } finally {
   for (const p of running) p.kill();
   await wait(500);
-  if (existsSync(work)) rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  if (process.env.KEEP) console.log(work); else if (existsSync(work)) rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 console.log(bad ? `\n${bad} checks failed` : "\nAll checks passed");
 process.exit(bad ? 1 : 0);

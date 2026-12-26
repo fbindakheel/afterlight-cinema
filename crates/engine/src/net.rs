@@ -41,6 +41,10 @@ pub struct Link {
     pub drops: AtomicU32,
     /// Tests make this PC's clock wrong by so many milliseconds.
     skew: i64,
+    /// The host wants two-step sign-in turned on before this account does anything else.
+    pub two: AtomicBool,
+    /// Another server answers where this one was. Nothing is sent to it.
+    pub other: AtomicBool,
     /// The connection is being moved to a better path on purpose.
     moving: Mutex<bool>,
 }
@@ -61,22 +65,7 @@ pub async fn locate(eng: &Engine, http: &reqwest::Client, addrs: &[String]) -> R
     if !old.is_empty() {
         bail!("{OLD_HOST}");
     }
-    // Say what would actually help, as far as this PC can tell.
-    let private = addrs.iter().any(|a| crate::paths::kind_of(a) == "tailscale");
-    let help = match (private, eng.tailscale().await.state.as_str()) {
-        (true, "missing") => {
-            "This host can be reached through Tailscale, which isn't installed on this PC. Install it, ask the host to share their PC with you, then try again."
-        }
-        (true, "login") => "Tailscale is installed but you aren't signed in to it. Sign in, then try again.",
-        (true, "stopped") => "Tailscale is installed but not connected. Open it and connect, then try again.",
-        (true, _) => {
-            "Tailscale is on, but the host's PC didn't answer. Check that their Afterlight is open and hosting, and that they shared their PC with you in Tailscale."
-        }
-        _ => {
-            "Check that their Afterlight is open and hosting. If you aren't on the same network, the easiest fix is Tailscale on both PCs, and then a new invitation."
-        }
-    };
-    bail!("Couldn't reach the host. {help}")
+    Err(eng.no_answer(addrs).await)
 }
 pub async fn post(http: &reqwest::Client, addr: &str, token: Option<&str>, method: &str, v: &Value) -> Result<Value> {
     let mut r = http.post(format!("https://{addr}/api/{method}")).json(v).timeout(Duration::from_secs(30));
@@ -172,6 +161,8 @@ impl Link {
             look: Notify::new(),
             drops: 0.into(),
             skew: eng.skew.load(Ordering::SeqCst),
+            two: false.into(),
+            other: false.into(),
             moving: Default::default(),
         });
         (l.clone(), tokio::spawn(l.run(eng, rx)))
@@ -195,15 +186,26 @@ impl Link {
                 }
             }
             tokio::time::sleep(Duration::from_millis(wait)).await;
-            wait = (wait * 2).min(8000);
+            wait = if self.two.load(Ordering::SeqCst) { 1500 } else { (wait * 2).min(8000) };
             // The host may have moved to another address, e.g. from home Wi-Fi to a private network.
             let addrs = self.host.lock().addrs.clone();
             if let Some(a) = eng.best(&self.http, &addrs, "/api/ping", None).await.first() {
                 *self.addr.lock() = a.addr.clone();
+            } else if !self.host.lock().own {
+                // Nobody with the right certificate. Somebody with another one is worth a warning instead of waiting.
+                let other = crate::knock::peek(&self.addr()).await.is_ok_and(|x| x.0 != self.fp());
+                if other != self.other.swap(other, Ordering::SeqCst) {
+                    eng.emit(json!({"t":"link","up":false}));
+                }
             }
         }
     }
 
+    pub fn needs_two(&self, eng: &Engine, on: bool) {
+        if self.two.swap(on, Ordering::SeqCst) != on {
+            eng.emit(json!({"t":"link","up":false}));
+        }
+    }
     /// Sees whether another address would be clearly better. The current connection stays up meanwhile.
     fn look_around(&self, eng: &Arc<Engine>, found: mpsc::Sender<String>) {
         let (eng, http, addrs, now) = (eng.clone(), self.http.clone(), self.host.lock().addrs.clone(), self.addr());
@@ -277,11 +279,21 @@ impl Link {
             req.headers_mut().insert(afterlight_server::HERE, eng.here.parse()?);
         }
         let conn = Connector::Rustls(Arc::new(tls::config(&self.fp())));
-        let (ws, hello) = tokio::time::timeout(
+        let r = tokio::time::timeout(
             Duration::from_secs(8),
             tokio_tungstenite::connect_async_tls_with_config(req, None, true, Some(conn)),
         )
-        .await??;
+        .await?;
+        let (ws, hello) = match r {
+            // The only thing it refuses someone who is signed in for.
+            Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 403 => {
+                self.needs_two(eng, true);
+                bail!("two-step sign-in comes first");
+            }
+            r => r?,
+        };
+        self.needs_two(eng, false);
+        self.other.store(false, Ordering::SeqCst);
         if afterlight_server::wire_of(hello.headers()) < OLDEST {
             bail!("{OLD_HOST}");
         }

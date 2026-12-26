@@ -18,7 +18,8 @@ use std::{
 /// loopback | lan | tailscale | virtual | public
 pub fn kind_of(addr: &str) -> &'static str {
     let host = addr.rsplit_once(':').map_or(addr, |x| x.0).trim_matches(['[', ']']);
-    let Ok(ip) = host.parse::<IpAddr>() else { return "public" };
+    // Names in a Tailscale network end like this, and only lead somewhere inside it.
+    let Ok(ip) = host.parse::<IpAddr>() else { return if host.ends_with(".ts.net") { "tailscale" } else { "public" } };
     match (address_kind(ip), ip.to_canonical()) {
         // Tailscale hands out exactly these two ranges.
         ("virtual", IpAddr::V4(_)) => "tailscale",
@@ -251,6 +252,7 @@ impl Engine {
     pub async fn watch_network(me: std::sync::Weak<Self>) {
         let mut seen = crate::local_ips();
         let (mut round, mut told, mut settled) = (0u32, (Net::default(), Instant::now()), false);
+        let mut moved = false;
         loop {
             let Some(knob) = me.upgrade().map(|e| e.doors_knob.clone()) else { return };
             let asked = tokio::time::timeout(Duration::from_secs(5), knob.notified()).await.is_ok();
@@ -280,6 +282,11 @@ impl Engine {
                 // About once an hour. It asks the host only when half a day has passed.
                 let _ = l.renew(&e).await;
             }
+            let (direct, relayed) = (e.transfers.direct.swap(0, SeqCst), e.transfers.relayed.swap(0, SeqCst));
+            if direct + relayed > 0 || moved {
+                l.send(json!({"t":"flow","direct":direct,"relayed":relayed}));
+            }
+            moved = direct + relayed > 0;
             if round % 3 != 0 && !told.0.kind.is_empty() {
                 continue;
             }

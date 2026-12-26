@@ -36,7 +36,7 @@ export function Networks({ s, advise }: { s: Status; advise?: boolean }) {
     <Dialog open={!!ask} onClose={() => setAsk(null)} title={ask === "internet" ? tr("Open this PC to the internet?") : tr("Open this PC to a public network?")} note={ask === "internet" ? tr("Strangers and automatic scanners will find the sign-in and try passwords. They can't get in without one, but a mistake in Afterlight would then be open to everyone. Afterlight never changes your router, so you'd have to forward the ports yourself.") : tr("On a public network, such as in a café or a hotel, strangers can reach the sign-in too.")}><div className="flex justify-end gap-2"><Button onClick={() => setAsk(null)}>{tr("Keep it closed")}</Button><Button tone="danger" onClick={() => { if (ask) void open(ask === "internet" ? "internet" : ask.key, true); setAsk(null); }}>{tr("Open it anyway")}</Button></div></Dialog></>;
 }
 
-function Codes({ codes, onClose }: { codes: string[]; onClose: () => void }) {
+export function Codes({ codes, onClose }: { codes: string[]; onClose: () => void }) {
   return <div className="space-y-4 text-sm"><p className="text-soft">{tr("Keep these recovery codes somewhere safe, not on this PC only. Each one works once, if your phone is lost. They won't be shown again.")}</p><ul dir="ltr" className="num grid grid-cols-2 gap-2 rounded-lg bg-white/4 p-4 ring-1 ring-line">{codes.map((c) => <li key={c}>{c}</li>)}</ul><div className="flex justify-end gap-2"><Button icon={Copy} onClick={() => void navigator.clipboard.writeText(codes.join("\n")).then(() => toast(tr("Copied.")))}>{tr("Copy")}</Button><Button tone="solid" onClick={onClose}>{tr("I've saved them")}</Button></div></div>;
 }
 /** Two-step sign-in. Recommended for everyone, above all for whoever hosts. */
@@ -61,7 +61,7 @@ function TwoStep({ halfway }: { halfway?: (on: boolean) => void }) {
       {step !== "begin" && <Field label={tr("Code from the app")} hint={ask ? tr("A recovery code works too.") : undefined}><Input autoFocus={step === "scan"} dir="ltr" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setC(e.target.value)} /></Field>}
       <Button type="submit" tone={step === "off" ? "danger" : "solid"} size="lg" className="w-full" disabled={busy || (ask && !password) || (step !== "begin" && code.trim().length < 6)}>{step === "off" ? tr("Turn off") : tr("Continue")}</Button></form>}</Dialog></>;
 }
-function Qr({ rows }: { rows: string[] }) {
+export function Qr({ rows }: { rows: string[] }) {
   const n = rows.length; if (!n) return null;
   return <svg role="img" aria-label={tr("Code to scan")} viewBox={`-4 -4 ${n + 8} ${n + 8}`} className="mx-auto w-56 rounded-lg bg-white" shapeRendering="crispEdges"><path fill="#000" d={rows.flatMap((r, y) => [...r].map((c, x) => c === "1" ? `M${x} ${y}h1v1h-1z` : "")).join("")} /></svg>;
 }

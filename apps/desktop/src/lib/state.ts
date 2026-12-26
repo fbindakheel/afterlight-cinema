@@ -38,14 +38,14 @@ interface Toast { id: number; text: string; bad: boolean }
 /** What the small window shows: a room, or a film from this PC. */
 export interface Pip { room: string | null; solo: Shelved | null }
 interface S {
-  page: Page; trail: { page: Page; scroll: number }[]; restore: number; prefs: Prefs; up: boolean; player: PlayerTick; watch: WatchState; watching: boolean; solo: Shelved | null; pip: Pip | null; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
+  page: Page; trail: { page: Page; scroll: number }[]; restore: number; prefs: Prefs; up: boolean; player: PlayerTick; watch: WatchState; watching: boolean; twoHold: boolean; solo: Shelved | null; pip: Pip | null; jobs: Record<string, SubJob>; typing: Record<string, number>; toasts: Toast[]; floats: { id: number; kind: string; x: number }[]; dropping: boolean; editing: string | null;
   go: (page: Page) => void; back: () => void; setPrefs: (p: Partial<Prefs>) => void; toast: (text: string, bad?: boolean) => void;
 }
 /** Where the page was before it was loaded again on purpose. */
 const kept = (): Page => { try { const p = sessionStorage.getItem("page"); sessionStorage.removeItem("page"); return p ? JSON.parse(p) as Page : { p: "home" }; } catch { return { p: "home" }; } };
 let n = 0, saver: ReturnType<typeof setTimeout> | undefined;
 export const useApp = create<S>((set, get) => ({
-  page: kept(), trail: [], restore: 0, prefs: defaults, up: false, player: { media: null }, watch: { media: null }, watching: false, solo: null, pip: null, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
+  page: kept(), trail: [], restore: 0, prefs: defaults, up: false, player: { media: null }, watch: { media: null }, watching: false, twoHold: false, solo: null, pip: null, jobs: {}, typing: {}, toasts: [], floats: [], dropping: false, editing: null,
   go: (page) => set((s) => ({ page, watching: false, solo: null, restore: 0, trail: [...s.trail.slice(-19), { page: s.page, scroll: document.querySelector("[data-scroller]")?.scrollTop ?? 0 }] })),
   back: () => set((s) => { const t = s.trail.at(-1); return t ? { page: t.page, restore: t.scroll, trail: s.trail.slice(0, -1), watching: false } : { page: { p: "home" }, restore: 0 }; }),
   setPrefs: (p) => { const prefs = { ...get().prefs, ...p }; set({ prefs }); clearTimeout(saver); saver = setTimeout(() => void rpc("settings.set", { ui: prefs }), 300); },
