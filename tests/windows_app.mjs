@@ -54,9 +54,12 @@ async function small(page, report) {
   rects("$h=[IntPtr](($w | ? { $_[0] -eq 'Afterlight Cinema' })[6]); [void][V]::ShowWindow($h,3);"); await wait(1200);
   // Many times, because the fault this looks for needs two things to happen in the wrong order. The times say which way it was going.
   const way = [], began = Date.now(), f = await filmed("pip-switching", async () => { for (let i = 0; i < 16; i++) { way.push(["out", Date.now()]); p = await open(); way.push(["back", Date.now()]); await p.keyboard.press("Escape").catch(() => {}); await page.getByRole("button", { name: "Back to the room" }).waitFor(); await wait(900); } }), lasted = Date.now() - began;
-  const shows = f.map((x) => { let n = 0; for (let i = 0; i < x.length; i += 3) if (x[i] > 200 && x[i + 1] < 70 && x[i + 2] > 200) n++; return n / (W * H); }), bad = shows.filter((x) => x > 0.15).length; report.pip.frames_with_desktop = bad;
+  const desktop = (x) => { let n = 0; for (let i = 0; i < x.length; i += 3) if (x[i] > 200 && x[i + 1] < 70 && x[i + 2] > 200) n++; return n / (W * H); }, shows = f.map(desktop), bad = shows.filter((x) => x > 0.15).length; report.pip.frames_with_desktop = bad;
   shows.forEach((x, i) => { if (x <= 0.15) return; const t = began + (i / f.length) * lasted, w = way.findLast((w) => w[1] <= t) ?? ["before", began]; console.log(`    frame ${i}: ${Math.round(x * 100)}% desktop, about ${Math.round(t - w[1])} ms after going ${w[0]}`); });
   console.log("    switching", f.length, "frames,", bad, "showing the desktop"); assert.equal(bad, 0, "the desktop flashed through while switching"); step("sixteen times there and back without the desktop showing");
+  // The same fault on purpose, every time: the film leaves 300 ms before the page is solid. A slow PC does that by itself now and then.
+  const early = (await filmed("film-leaves-early", async () => { await wait(500); await page.evaluate(async () => { const view = (on) => window.__TAURI_INTERNALS__.invoke("player_view", { on }); await view(false); await new Promise((r) => setTimeout(r, 300)); await view(true); }); await wait(500); })).map(desktop);
+  console.log("    leaving early", early.length, "frames,", early.filter((x) => x > 0.15).length, "showing the desktop"); assert.ok(early.length > 20, "the screen was filmed"); assert.ok(early.every((x) => x <= 0.15), "the desktop showed when the film left before the page was solid"); step("no desktop even when the film leaves too early");
   p = await open(); assert.deepEqual(by(rects(), P).slice(1, 5), [200, 160, 640, 360], "it comes back where it was"); await p.keyboard.press("Escape").catch(() => {}); await wait(1500); step("it remembers its place");
 }
 const profile = mkdtempSync(join(tmpdir(), "alc-"));
