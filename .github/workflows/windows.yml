@@ -15,7 +15,21 @@ concurrency:
   group: windows-${{ github.ref }}-${{ inputs.from_run }}
   cancel-in-progress: true
 jobs:
+  linux:
+    # The room server for a Linux PC. An older Ubuntu, so that it also starts on systems that aren't new.
+    if: ${{ !inputs.from_run }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - run: cargo build --locked --release -p afterlight-server
+        env: { CARGO_PROFILE_RELEASE_STRIP: "true" }
+      - run: mkdir server && cp target/release/afterlight-server server/afterlight-server-linux-x64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: server-linux, path: server, retention-days: 7 }
   build:
+    needs: linux
     if: ${{ !inputs.from_run }}
     runs-on: windows-latest
     timeout-minutes: 60
@@ -39,6 +53,11 @@ jobs:
         # Public, so it is a variable and not a secret. Without it, the app announces new versions but doesn't install them.
         # The page that makes invitations clickable in Discord. Also optional: see CONTRIBUTING.md.
         env: { AFTERLIGHT_UPDATE_KEY: "${{ vars.AFTERLIGHT_UPDATE_KEY }}", AFTERLIGHT_JOIN_PAGE: "${{ vars.AFTERLIGHT_JOIN_PAGE }}" }
+      - name: The room server, as one file that needs nothing else
+        run: cargo build --locked --release -p afterlight-server --target-dir target/server
+        env: { RUSTFLAGS: "-C target-feature=+crt-static" }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: server-linux, path: release }
       - name: Collect files
         run: bash scripts/package.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -53,6 +72,8 @@ jobs:
         with: { name: later-msi, path: later, retention-days: 7 }
       - name: A second person for the tests (never released)
         run: cargo build --locked --release -p afterlight-devbridge
+      - name: The room server as its owner uses it
+        run: node tests/room_server.mjs release/afterlight-server-windows-x64.exe target/release/afterlight-devbridge.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: friend, path: target/release/afterlight-devbridge.exe, retention-days: 7 }
   limits:

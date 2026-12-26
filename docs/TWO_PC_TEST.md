@@ -5,7 +5,7 @@ For each step note *yes*, *no* or *not tried*. For a *no*, note what the screen 
 
 ## Before you start
 - [ ] Both have Tailscale, are signed in, and A has shared **only this PC** with B: [hosting guide](../HOSTING_GUIDE.md).
-- [ ] Both install the same Afterlight version. Compare the installer's checksum with `SHA256SUMS.txt`: `Get-FileHash .\Afterlight-Cinema-0.6.0-beta-setup.exe`.
+- [ ] Both install the same Afterlight version. Compare the installer's checksum with `SHA256SUMS.txt`: `Get-FileHash .\Afterlight-Cinema-0.7.0-beta-setup.exe`.
 - [ ] Windows Firewall is on, on both PCs. When it asks, allow Afterlight on **private networks only**. If it doesn't ask and your friend can't connect, look under *Windows Security*, *Firewall & network protection*, *Allow an app through firewall*: an answer you gave an older version still counts.
 - [ ] A has a film of a few minutes or more with speech in it, one it has already seen.
 

@@ -18,11 +18,14 @@
 
 - **Security.** No outside person has audited the app. Two-step sign-in was checked against the published examples, not with a phone. Which networks are open was tested with separate networks on Linux and on Windows PCs, not in real homes and cafés. The closed box for FFmpeg and subtitles was tested on Windows 11 with an NVIDIA card, not on Windows 10, nor with Intel or AMD cards.
 
+- **Always-on servers.** Joining over Tailscale between two real PCs, a restart of the server's PC, and a long evening through the relay haven't been tried. Tailscale was stood in for by a network adapter with its address. The relay passed on 2.7 Gbit/s between programs on one Linux machine, not over real lines.
+
 ## Planned, not there yet
 - The player's decoder, libmpv, runs inside the app and not in a closed box like FFmpeg. Why: [decision 49](docs/DECISIONS.md).
 - Push-to-talk works only while Afterlight is the active window.
 
 ## Limits to know about
+- An always-on server accepts only Afterlight 0.7 or newer.
 - From 0.6 on, other PCs reach yours only after you open a network in *Settings*, *Security*. Tailscale opens by itself.
 - 0.6 and older versions don't connect to each other. Everyone in a group updates together.
 - Windows Firewall's entry for Afterlight stays after uninstalling, also the one an older version caused before you updated, because removing it needs an administrator. *Allow an app through firewall* removes it. If you once refused an older version there, that refusal still counts after updating, and friends can't reach you: allow Afterlight on *private networks* in the same place. Not tried with a real refusal.
@@ -30,7 +33,7 @@
 - While switching between the app and the small window, the desktop flashed through once in three runs on a real Windows 11 PC, in an earlier build of 0.6 and with the window not maximized. The cause isn't known.
 - Someone who loses their phone and their recovery codes can't sign in on that host again. They need a new account.
 - There is no way to reset a forgotten password.
-- The MSI can't tell a beta from the version it leads to, because Windows Installer knows only plain numbers. *Settings*, *Apps* shows 0.6.0 for 0.6.0-beta. Its window is in English, and installing for everyone works only from an administrator's prompt.
+- The MSI can't tell a beta from the version it leads to, because Windows Installer knows only plain numbers. *Settings*, *Apps* shows 0.7.0 for 0.7.0-beta. Its window is in English, and installing for everyone works only from an administrator's prompt.
 - When the MSI is installed for everyone, copies that other people on the PC installed for themselves stay until they remove them.
 - Films watched away from the host reach it later as one stretch, dated by when they were last played.
 - Who watched with whom is known from version 0.5 on. Older records show who saw a film in a room, but add nothing to *Who you watched with most*.

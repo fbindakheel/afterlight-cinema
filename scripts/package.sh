@@ -7,6 +7,8 @@ mkdir -p release "$P"
 cp "$R/bundle/nsis/"*"_${V}_x64-setup.exe" "release/$N-setup.exe"
 cp "$R/bundle/msi/"*.msi "release/$N.msi"
 cp "$R/afterlight-cinema.exe" "$P/"
+# 123 Server Hub looks for the room server by exactly these names. The one for Linux was built before this.
+cp target/server/release/afterlight-server.exe release/afterlight-server-windows-x64.exe; [ -s release/afterlight-server-linux-x64 ]
 node -e '
 const fs=require("fs"),path=require("path"),r=require("./apps/desktop/src-tauri/tauri.windows.conf.json").bundle.resources,out=process.argv[1];
 for(const [from,to] of Object.entries(r)){const src=path.join("apps/desktop/src-tauri",from.replace(/\*+.*$/,""));fs.cpSync(src,path.join(out,to),{recursive:true})}' "$P"
@@ -18,4 +20,4 @@ get FFmpeg/FFmpeg "$A"; [ "$A" = "$C" ] || get FFmpeg/FFmpeg "$C"; get mpv-playe
 cp "apps/desktop/src-tauri/lib/licenses/FFmpeg and libmpv.txt" services/licenses/*.txt "$S/"; (cd "$S" && 7z a -tzip -mx=1 "../../release/FFmpeg-and-libmpv-source.zip" . >/dev/null)
 grep -q "download/v$V/$N-setup.exe" README.md && grep -q "download/v$V/$N-portable.zip" README.md && grep -q "download/v$V/$N.msi" README.md || { echo "README.md still links to another version" >&2; exit 1; }
 python scripts/sbom.py "$V" "release/$N-contents.json"
-(cd release && sha256sum -- *.exe *.msi *.zip *.json > SHA256SUMS.txt && cat SHA256SUMS.txt)
+(cd release && sha256sum -- *.exe afterlight-server-linux-x64 *.msi *.zip *.json > SHA256SUMS.txt && cat SHA256SUMS.txt)
