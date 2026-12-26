@@ -919,6 +919,10 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             if !app.limiter.lock().allow(&format!("join:{me}"), 10.0, 0.1) {
                 return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into()));
             }
+            // The app joins right after making an account. The owner's setup code leads to no room: there may be none yet.
+            if a.code == app.setup_code && account::admin(&app.db.lock())? == me {
+                return ok();
+            }
             // The same answer for a wrong code, one that ran out, and one that isn't for this person any more.
             let bad = || ApiError(StatusCode::NOT_FOUND, "That invitation is invalid or has expired. Ask for a new one.".into());
             let waiting = || {

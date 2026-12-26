@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0-beta, not released yet
+**`afterlight-server`, for a PC that is always on or an app like 123 Server Hub**
+- Prints a link that makes you the owner in the app, and only while nobody has an account. Before, there was no way to claim such a server in the app.
+- Invitations name its Tailscale and home network addresses by themselves.
+- Stops cleanly when the system asks for it, not only after Ctrl+C, and leaves a complete database file.
+- Says plainly when the port is taken, the address is wrong, or another server uses the same data.
+
 ## 0.6.0-beta, not released yet
 A release about security. How it was tested and what is left is in [SECURITY_AUDIT.md](SECURITY_AUDIT.md). **Everyone has to update, the host first: 0.6 doesn't connect to 0.5 or older, in either direction.** The app says so on both sides.
 

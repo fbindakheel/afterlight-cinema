@@ -755,6 +755,16 @@ mod tests {
         assert_eq!(network("2a01:1:2:3::9".parse().unwrap()), network("2a01:1:2:3:4:5:6:7".parse().unwrap()));
         assert_eq!(network("::ffff:10.0.0.1".parse().unwrap()), "10.0.0.1");
     }
+    /// The app joins right after making an account, also when a standalone server's setup code made it.
+    #[test]
+    fn the_setup_code_makes_one_owner_and_opens_no_room() {
+        let (a, own, m) = setup();
+        let join = |u: &Who| rpc::call(&a, &u.user, "room.join", json!({"code": "SETUP"}));
+        assert_eq!(join(&own).unwrap(), json!({}));
+        assert!(join(&m).is_err());
+        let v = json!({"username": "thief", "display_name": "T", "password": "long enough", "code": "SETUP"});
+        assert!(rpc::register(&a, &from("10.0.0.9", false), v).is_err());
+    }
     #[test]
     fn sessions_can_be_seen_and_ended() {
         let (a, _, m) = setup();

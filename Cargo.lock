@@ -106,6 +106,7 @@ dependencies = [
  "ed25519-dalek",
  "futures-util",
  "hyper-util",
+ "if-addrs",
  "parking_lot",
  "qrcodegen",
  "rand 0.8.8",

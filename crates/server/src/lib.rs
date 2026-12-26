@@ -475,6 +475,14 @@ impl Running {
     pub fn owner_two(&self) -> bool {
         account::owner_two(&self.app.db.lock())
     }
+    /// Whether nobody has an account here yet, so that whoever has the setup code becomes the owner.
+    pub fn unclaimed(&self) -> bool {
+        self.app.db.lock().query_row("SELECT count(*)=0 FROM users", [], |r| r.get(0)).unwrap_or(false)
+    }
+    /// Puts everything into the one database file, so that a copy of the folder made after stopping is complete.
+    pub fn save(&self) -> Result<()> {
+        Ok(self.app.db.lock().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
+    }
     pub fn drop_connections(&self, user: &str) {
         if let Some(v) = self.app.live.lock().conns.get_mut(user) {
             v.clear();

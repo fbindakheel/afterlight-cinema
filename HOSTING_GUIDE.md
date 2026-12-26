@@ -73,7 +73,18 @@ If something is off, [open an issue](https://github.com/fbindakheel/afterlight-c
 **Windows Firewall:** open *Firewall & network protection*, *Allow an app through firewall*, and check that Afterlight Cinema is allowed on private networks. A refusal given to an older version still counts after updating.
 
 ## Always-on server (optional)
-Run `afterlight-server` with `AFTERLIGHT_DATA` set, and `AFTERLIGHT_ADDRS` to a comma-separated list of addresses friends can use. It listens on `127.0.0.1:47800` unless you name another address. It prints a setup code for the first account. The app has no screen for claiming such a server yet.
+`afterlight-server` (`afterlight-server.exe` on Windows) is the same host without a window. It is one file, takes no arguments, runs as an ordinary user and changes nothing on the PC: opening a firewall is up to you.
+
+| Variable | Meaning | Without it |
+|---|---|---|
+| `AFTERLIGHT_LISTEN` | Address and port, such as `0.0.0.0:47800` | `127.0.0.1:47800`, this PC only |
+| `AFTERLIGHT_DATA` | Folder for the database, certificate and keys. Made if it isn't there; nothing is written elsewhere | `afterlight-data` in the current folder |
+| `AFTERLIGHT_ADDRS` | What invitations name as this host's addresses, separated by commas | This computer's Tailscale and home network addresses |
+
+- It prints `Listening on` once it accepts connections, with the certificate's fingerprint. The fingerprint stays the same as long as the folder does.
+- Until somebody has an account, it also prints a setup code and a link. **Whoever pastes the link under *Join a friend* first becomes the owner**, so keep it to yourself. Then make a room and invite friends as usual.
+- Ctrl+C, or being asked to stop by the system, saves everything and ends with code 0. If it can't start, it says why and ends with code 1.
+- *Settings*, *Security* can't manage such a server from another PC yet.
 
 ## Back up
 `%LOCALAPPDATA%\app.afterlight.cinema\data\server` while Afterlight is closed.
