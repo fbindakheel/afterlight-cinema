@@ -1,6 +1,6 @@
 # Afterlight Cinema: guide for coding agents
 
-Read this first, then only the files your task touches. `README.md` is for users. The code wins over any document: if they disagree, say so and fix the document.
+Read this first, then `TASKS.md` for what is left to do and what the owner has decided, then only the files your task touches. `README.md` is for users. The code wins over any document: if they disagree, say so and fix the document.
 
 ## What it is
 A private Windows app for watching films with friends. One person's PC hosts; friends join with an invitation. No cloud and no running costs. The app does synchronized playback, streaming and downloads between PCs, chat, voice, ratings, and Arabic and English subtitles made on the user's own PC.
@@ -106,7 +106,7 @@ On Windows, run what you can and open a pull request: CI runs all of these. Repo
 1. Create a branch from `main`, one per task. If several agents work at once, give each its own branch and working copy.
 2. Find the cause before changing code. For a bug, write the test that fails first.
 3. Keep the change to what was asked. Mention other problems you find; don't fix them silently.
-4. Update `CHANGELOG.md` when users will notice, and `docs/DECISIONS.md` when you make a choice others might question.
+4. Update `TASKS.md` when a task's state changes, `CHANGELOG.md` when users will notice, and `docs/DECISIONS.md` when you make a choice others might question.
 5. Finish with: what changed, which checks ran and their results, what is untested, and anything the owner must decide.
 
 Releasing is described at the end of `CONTRIBUTING.md`.
