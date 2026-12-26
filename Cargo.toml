@@ -27,7 +27,7 @@ ed25519-dalek = "3"
 futures-util = "0.3"
 if-addrs = "0.13"
 libloading = "0.8"
-parking_lot = "0.12"
+parking_lot = "0.13"
 rand = "0.8"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-manual-roots-no-provider"] }
