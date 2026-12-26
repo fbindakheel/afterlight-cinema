@@ -123,6 +123,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "webpki-roots",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

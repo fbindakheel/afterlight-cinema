@@ -289,6 +289,9 @@ fn stop_asked() -> Result<impl Future<Output = ()>> {
 #[cfg(windows)]
 fn stop_asked() -> Result<impl Future<Output = ()>> {
     use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+    // A program can be started with Ctrl+C switched off, and passes that on to everything it starts. Without this, such a
+    // server could only be ended the hard way.
+    unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 0) };
     let (mut c, mut brk, mut close, mut off) = (ctrl_c()?, ctrl_break()?, ctrl_close()?, ctrl_shutdown()?);
     Ok(async move {
         tokio::select! { _ = c.recv() => {}, _ = brk.recv() => {}, _ = close.recv() => {}, _ = off.recv() => {} }
