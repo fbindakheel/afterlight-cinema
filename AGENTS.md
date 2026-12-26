@@ -84,7 +84,6 @@ On Windows, run what you can and open a pull request: CI runs all of these. Repo
 - Commit keys, passwords, `.env` files, private addresses, databases, logs, films, subtitles of private films, or AI models. The repository is public.
 - Weaken or skip a test to make it pass, or claim something works on hardware it wasn't run on. Put gaps in `KNOWN_ISSUES.md`.
 - Remove or reset users' data or settings.
-- Remove the credit to `Alhariri-1`, who suggested Ratings, from the README, Settings → About or release notes.
 
 **Always**
 - Decide permissions on the server, never only in the interface. Test every new action as someone outside the room.

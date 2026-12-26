@@ -1,5 +1,8 @@
 # Changelog
 
+## Not released yet
+- *Settings*, *About* no longer has the *Community contributions* section.
+
 ## 0.7.0-beta, 26 December 2026
 A release about servers that are always on. Friends join them by address, over Tailscale, and 123 Server Hub can run one for you.
 

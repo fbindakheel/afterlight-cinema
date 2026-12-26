@@ -33,7 +33,6 @@ python3 tests/make_speech_film.py <speech.wav> /tmp/sf && node tests/ui/subtitle
 - Never commit media, subtitles, databases, logs, keys or `.env` files. Test films come from `tests/make_media.py`.
 - Nothing that requires a paid service.
 - After changing dependencies, run `python3 scripts/notices.py` and check that no license conflicts.
-- Credit people for what they did. Alhariri-1 suggested Ratings; keep that in the README, the app and future release notes.
 
 **Languages.** Write interface text in English, inside `tr("...")`, or `tn(n, "{n} film", "{n} films")` when it counts something. `npm run locales` in `apps/desktop` lists what each language lacks.
 To add a language: copy `src/locales/de.json` to a file named after its two-letter code, translate the right-hand sides, keep everything in `{braces}`, and add one line to `languages` in `src/lib/i18n.ts`. Each plural lists the forms its language needs. Then `npm test`, build, and `node tests/ui/languages.mjs /tmp/media /tmp/shots <code>`, which opens every page and reports what is cut off or still in English.

@@ -196,9 +196,6 @@ bash scripts/fetch-runtime.sh          # FFmpeg, libmpv and uv, with checksums
 cd apps/desktop && npm ci && npx tauri build
 ```
 
-## Acknowledgments & Community Contributions
-Special thanks to [Alhariri-1](https://github.com/Alhariri-1) for suggesting the Ratings feature and helping shape the future of Afterlight Cinema.
-
 ## License and credits
 **No license has been chosen, so all rights are reserved.** You may download and use the released app. The source code can be read here, but not copied into other projects or redistributed without the owner's permission.
 
