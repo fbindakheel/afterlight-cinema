@@ -33,7 +33,8 @@ export function sent() {
   const out = new Set(), not = /^(\{n\} \{m\}$|You translate|\[|Where were|Listening on|Afterlight Cinema couldn't|SELECT|INSERT|UPDATE|DELETE)|\\u|\n/;
   const add = (raw) => { let n = 0; const s = raw.replace(/\\\n\s*/g, "").replace(/\\"/g, '"').replace(/\{(\w*)(?::[^}]*)?\}/g, (_, k) => `{${k || ++n}}`).trim(); if (!not.test(s)) out.add(s); };
   for (const dir of ["crates/engine/src", "crates/server/src", "apps/desktop/src-tauri/src"]) for (const f of files(join(root, dir), /\.rs$/)) {
-    if (/main\.rs$/.test(f) && dir.startsWith("crates")) continue;
+    // Said to whoever runs a server by itself, in a console or in Server Hub, never in the app.
+    if (/(main|admin|private)\.rs$/.test(f) && dir.startsWith("crates")) continue;
     const s = readFileSync(f, "utf8").split(/#\[cfg\(test\)\]\s*mod /)[0].replace(/^\s*\/\/.*$/gm, "").replace(/(?:tracing::)?(?:info|warn|debug|error|trace)!\([\s\S]*?\);/g, "").replace(/\.expect\("[^"]*"\)/g, "");
     for (const m of s.matchAll(/"((?:[^"\\]|\\[\s\S])*)"/g)) if (/^\s?(\{\w*\})?[A-Z{][^\n]*\s\S[\s\S]*(?:\.|[:.] \{\w*\}|\{said\}\))$/.test(m[1]) && /[a-z]{2} /.test(m[1])) add(m[1]);
     // Notes on single subtitle lines, and what a check of a track found.

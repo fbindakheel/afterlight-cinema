@@ -57,7 +57,9 @@ pub fn read(text: &str) -> Said {
             said.fp = Some(hex);
             continue;
         }
-        for w in line.split(|c: char| c.is_whitespace() || c == ',').map(|w| w.trim_matches(['"', '\'', '(', ')', '.', ';'])) {
+        for w in
+            line.split(|c: char| c.is_whitespace() || c == ',').map(|w| w.trim_matches(['\u{22}', '\u{27}', '(', ')', '.', ';']))
+        {
             let groups: Vec<&str> = w.split('-').collect();
             if groups.len() == 4 && groups.iter().all(|g| g.len() == 4 && g.bytes().all(|b| b.is_ascii_alphanumeric())) {
                 said.code = Some(w.to_uppercase());

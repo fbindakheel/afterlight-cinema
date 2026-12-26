@@ -1002,7 +1002,9 @@ impl Engine {
                 // Nobody can use it while this PC is closed to every network.
                 let closed = self.link()?.host.lock().own && self.open.lock().is_empty();
                 let l = InviteLink::decode(&link).ok_or_else(|| anyhow!("no link"))?;
-                Ok(json!({"code": c, "link": link, "addrs": l.h, "fp": l.f, "web": web, "expires": r["expires"], "closed": closed}))
+                Ok(
+                    json!({"code": c, "link": link, "addrs": l.h, "fp": l.f, "web": web, "expires": r["expires"], "closed": closed}),
+                )
             }
 
             "host.status" => Ok(self.host_status().await),

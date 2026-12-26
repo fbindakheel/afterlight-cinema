@@ -69,7 +69,7 @@ describe("app", () => {
   });
   it("asks for the second step, and says so when someone has to be let in", async () => {
     signedIn = false; const base = answer; answer = (q, p) => (q === "conn.join" ? (!p.username ? { needs: "account" } : p.second !== "123456" ? { needs: "second" } : { waiting: true }) : base(q, p));
-    await start(); await userEvent.click(await screen.findByText("Join a friend")); await userEvent.type(screen.getByLabelText(/Invitation link/), "afterlight://join/abc"); await userEvent.click(screen.getByRole("button", { name: "Continue" })); await userEvent.click(await screen.findByText("I already have an account here"));
+    await start(); await userEvent.click(await screen.findByText("Join a friend")); await userEvent.type(screen.getByLabelText(/Invitation, address/), "afterlight://join/abc"); await userEvent.click(screen.getByRole("button", { name: "Continue" })); await userEvent.click(await screen.findByText("I already have an account here"));
     await userEvent.type(screen.getByLabelText("Username"), "omar"); await userEvent.type(screen.getByLabelText(/Password/), "long enough"); await userEvent.click(screen.getByRole("button", { name: "Sign in and join" })); await userEvent.type(await screen.findByLabelText(/Code from your authenticator app/), "123456"); await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByText("You're at the door.")).toBeTruthy(); expect(calls.filter((c) => c.m === "conn.join").at(-1)?.p).toMatchObject({ username: "omar", password: "long enough", second: "123456" });
   });
@@ -79,7 +79,7 @@ describe("app", () => {
   });
   it("asks for an account when a link is from a new host", async () => {
     signedIn = false; const base = answer; answer = (q, p) => (q === "conn.join" ? (p.username ? { id: "r1" } : { needs: "account" }) : base(q, p));
-    await start(); await userEvent.click(await screen.findByText("Join a friend")); await userEvent.type(screen.getByLabelText(/Invitation link/), "afterlight://join/abc"); await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await start(); await userEvent.click(await screen.findByText("Join a friend")); await userEvent.type(screen.getByLabelText(/Invitation, address/), "afterlight://join/abc"); await userEvent.click(screen.getByRole("button", { name: "Continue" }));
     await userEvent.type(await screen.findByLabelText("Your name"), "Omar"); await userEvent.type(screen.getByLabelText("Username"), "omar"); await userEvent.type(screen.getByLabelText(/Password/), "long enough"); await userEvent.click(screen.getByRole("button", { name: "Create account and join" }));
     await waitFor(() => expect(calls.filter((c) => c.m === "conn.join").at(-1)?.p).toMatchObject({ link: "afterlight://join/abc", username: "omar", existing: false }));
   });
