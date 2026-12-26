@@ -27,6 +27,27 @@ async fn strangers_get_little() {
     let (s, r) = d.ask("register", owner).await;
     assert_eq!(s, 200, "{r}");
     let token = serde_json::from_str::<Value>(&r).unwrap()["token"].as_str().unwrap().to_string();
+    // A server on its own does nothing for its owner before the second step is on.
+    let own = |m: &'static str, b: Value| {
+        let q = web.post(format!("https://{}/api/{m}", h.addr)).bearer_auth(&token).json(&b);
+        async move {
+            let r = q.send().await.unwrap();
+            (r.status().as_u16(), r.json::<Value>().await.unwrap())
+        }
+    };
+    assert_eq!(own("room.list", json!({})).await.0, 403);
+    let (_, two) = own("two.begin", json!({"password": "moonlight-88"})).await;
+    let bits = two["key"].as_str().unwrap().bytes().map(|c| if c >= b'A' { c - b'A' } else { c - b'2' + 26 });
+    let (mut key, mut held, mut n) = (vec![], 0u32, 0);
+    for b in bits {
+        (held, n) = (held << 5 | b as u32, n + 5);
+        if n >= 8 {
+            n -= 8;
+            key.push((held >> n) as u8);
+        }
+    }
+    let code = afterlight_server::auth::totp_now(&key, afterlight_protocol::now_ms() / 1000);
+    assert_eq!(own("two.confirm", json!({"code": code})).await.0, 200);
 
     // An app from before today's protections gets one sentence and nothing else, even with a good session.
     let old = any().build().unwrap();
