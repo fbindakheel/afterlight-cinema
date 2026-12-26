@@ -504,6 +504,9 @@ pub struct Transfers {
     clients: Mutex<HashMap<String, reqwest::Client>>,
     pub down: Throttle,
     pub up: Throttle,
+    /// Film bytes fetched since the host was last told: straight from friends, and passed on by the host.
+    pub direct: AtomicU64,
+    pub relayed: AtomicU64,
     order: Order,
     /// Per person, under the shared limit.
     person: Mutex<HashMap<String, Arc<Throttle>>>,
@@ -520,6 +523,10 @@ pub struct Transfers {
     pub relay_only: AtomicBool,
 }
 impl Transfers {
+    fn count(&self, r: &Route, bytes: usize) {
+        let to = if matches!(r, Route::Direct(..)) { &self.direct } else { &self.relayed };
+        to.fetch_add(bytes as u64, SeqCst);
+    }
     fn is_cut(&self, p: &Pass) -> bool {
         self.cuts.lock().get(&(p.host.clone(), p.who.clone())).is_some_and(|c| p.iat <= c.0)
     }
@@ -1145,6 +1152,7 @@ impl Engine {
                 bail!("Lost the connection to the source. Retrying.");
             }
         };
+        self.transfers.count(&route, b.len());
         let hold = t.st.lock().hold.clone();
         if keep && !hold.is_empty() && b.len() as u64 != n {
             *t.sources.lock() = None;
@@ -1680,6 +1688,7 @@ impl Engine {
                 bail!("too much");
             }
         }
+        self.transfers.count(&route, got.len());
         if let Some(l) = self.low(&m.hash) {
             l.judge.lock().learn(got.len(), t.elapsed().as_secs_f64());
         }

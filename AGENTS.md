@@ -13,7 +13,7 @@ Rust engine and server, Tauri 2 shell, React and TypeScript interface, libmpv fo
 | `apps/desktop/src` | Interface. Pages in `features/`, shared parts in `components/`, engine calls in `lib/bridge.ts` |
 | `apps/desktop/src-tauri` | Thin Windows shell: IPC, the window, the video surface |
 | `crates/engine` | Everything on a user's PC. `lib.rs` dispatches calls; `session` playback, `transfer` streaming and downloads, `quality` smaller versions, `paths` and `net` connections, `check` own-copy comparison, `subgen`, `ollama`, `subs`, `timing`, `subshare`, `find` subtitles; `live` making them piece by piece; `intro` openings and credits; `doors` which networks may come in; `tools` starting other programs with limits, on Windows inside `container` |
-| `crates/server` | The host: accounts, rooms, permissions, chat, ratings. Calls in `rpc.rs`, sign-ins and host controls in `account.rs`, who may connect in `gate.rs`, evenings in `together.rs`, the year in `wrapped.rs`, migrations in `db.rs` |
+| `crates/server` | The host: accounts, rooms, permissions, chat, ratings. Calls in `rpc.rs`, sign-ins and host controls in `account.rs`, who may connect in `gate.rs`, evenings in `together.rs`, the year in `wrapped.rs`, migrations in `db.rs`. On its own as `afterlight-server`: `main.rs`, `private.rs` Tailscale only, `claim.rs` the setup code, `admin.rs` what 123 Server Hub may ask |
 | `crates/protocol` | Types sent over the network. `cargo test` regenerates `packages/shared-types`; never edit those by hand |
 | `crates/synchronization` | Pure timing maths, no I/O |
 | `crates/devbridge` | Test harness: the real engine over local HTTP, so the interface runs in a browser. Never shipped |
@@ -59,6 +59,7 @@ Then the interface tests for what you touched. They need Linux with Google Chrom
 | Ratings | `node tests/ui/ratings.mjs /tmp/media /tmp/shots` |
 | Watched together, Wrapped | `node tests/ui/together.mjs /tmp/media /tmp/shots` |
 | Interface text or layout | `npm run locales`, `node tests/ui/languages.mjs /tmp/media /tmp/shots [language ...]` |
+| The room server on its own, joining by address | `node tests/ui/address.mjs /tmp/shots`, `node tests/room_server.mjs target/debug/afterlight-server target/debug/afterlight-devbridge`; Linux only: `sudo python3 tests/tailscale_only.py`, `node tests/relay.mjs` |
 | Events, or anything that asks the engine by itself | `node tests/ui/idle.mjs` |
 | Invitation links | `node tests/ui/invite.mjs /tmp/shots` |
 | The small window | `node tests/ui/pip.mjs /tmp/media /tmp/shots`; its looks only on Windows |

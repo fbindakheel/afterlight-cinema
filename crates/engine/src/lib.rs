@@ -6,6 +6,7 @@ pub mod container;
 pub mod doors;
 pub mod find;
 mod intro;
+pub mod knock;
 mod live;
 pub mod media;
 pub mod net;
@@ -120,6 +121,10 @@ fn arg<T: DeserializeOwned>(v: Value) -> Result<T> {
 /// The host wants the second step of a sign-in. Asking for it isn't a failure.
 fn second(r: &Result<()>) -> Option<Value> {
     r.as_ref().err().filter(|e| e.to_string() == afterlight_server::account::SECOND).map(|_| json!({"needs": "second"}))
+}
+/// The owner of a server that runs by itself has to turn on two-step sign-in before anything else.
+fn two_first(e: &anyhow::Error) -> bool {
+    e.to_string() == afterlight_server::account::TWO_FIRST
 }
 /// Private, CGNAT and link-local ranges can't be reached from the public internet.
 pub fn address_kind(ip: IpAddr) -> &'static str {
@@ -463,7 +468,7 @@ impl Engine {
                 k
             }
         };
-        let o = afterlight_server::Options { here: self.here.clone(), seal: Some(k) };
+        let o = afterlight_server::Options { here: self.here.clone(), seal: Some(k), ..Default::default() };
         afterlight_server::start_with(Some(&self.dirs.data.join("server")), at, o).await
     }
     /// Starting again is the person's own wish, which ends an emergency stop.
@@ -777,7 +782,7 @@ impl Engine {
             "conn.status" => {
                 let cur = self.link.lock().as_ref().map(|l| l.0.clone());
                 Ok(
-                    json!({"current": cur.as_ref().map(|l| { let h = l.host.lock(); json!({"fp": h.fp, "name": h.name, "user": h.user, "username": h.username, "own": h.own, "up": l.up.load(SeqCst), "rtt": l.clock.lock().rtt()}) }), "hosts": self.store.hosts().iter().map(|h| json!({"fp": h.fp, "name": h.name, "username": h.username, "own": h.own})).collect::<Vec<_>>()}),
+                    json!({"current": cur.as_ref().map(|l| { let h = l.host.lock(); json!({"fp": h.fp, "name": h.name, "user": h.user, "username": h.username, "own": h.own, "addr": l.addr(), "other": l.other.load(SeqCst), "two": l.two.load(SeqCst), "up": l.up.load(SeqCst), "rtt": l.clock.lock().rtt()}) }), "hosts": self.store.hosts().iter().map(|h| json!({"fp": h.fp, "name": h.name, "username": h.username, "own": h.own, "addr": h.addrs.first(), "signed": self.store.secret(&h.fp).is_some()})).collect::<Vec<_>>()}),
                 )
             }
             "conn.host" => {
@@ -818,10 +823,39 @@ impl Engine {
                 }
                 ok()
             }
+            // Asks who is at an address. The person compares and confirms before anything about them is sent.
+            "conn.look" => {
+                #[derive(Deserialize)]
+                struct A {
+                    text: String,
+                }
+                self.knock(&arg::<A>(v)?.text).await
+            }
+            // Takes a server off the list. The account there stays.
+            "conn.forget" => {
+                #[derive(Deserialize)]
+                struct A {
+                    fp: String,
+                }
+                let a: A = arg(v)?;
+                if self.link().is_ok_and(|l| l.fp() == a.fp) || self.store.hosts().iter().any(|h| h.fp == a.fp && h.own) {
+                    bail!("Switch to another host first.");
+                }
+                self.store.forget_host(&a.fp)?;
+                ok()
+            }
             "conn.join" => {
                 #[derive(Deserialize)]
                 struct A {
+                    #[serde(default)]
                     link: String,
+                    /// Instead of a link: where it is, the fingerprint the person confirmed, and a code if they have one.
+                    #[serde(default)]
+                    addr: String,
+                    #[serde(default)]
+                    fp: String,
+                    #[serde(default)]
+                    code: String,
                     username: Option<String>,
                     display_name: Option<String>,
                     password: Option<String>,
@@ -832,9 +866,20 @@ impl Engine {
                     second: String,
                 }
                 let a: A = arg(v)?;
-                let l = InviteLink::decode(&a.link);
+                let l = if a.addr.is_empty() {
+                    let said = knock::read(&a.link);
+                    match (said.addrs.is_empty(), said.fp, said.code) {
+                        (false, Some(f), Some(c)) => Some(InviteLink { h: said.addrs, f, c }),
+                        _ => None,
+                    }
+                } else {
+                    if !is_address(&a.addr) || !is_hash(&a.fp) {
+                        bail!("That isn't an address or an invitation.");
+                    }
+                    Some(InviteLink { h: vec![a.addr], f: a.fp, c: a.code.trim().to_uppercase() })
+                };
                 // Short codes hold no more than letters, digits and dashes.
-                if l.is_none() && a.link.trim().len() > 16 {
+                if l.is_none() && a.link.trim().len() > 24 {
                     bail!("That invitation link isn't complete. Copy the whole link, or ask for a new one.");
                 }
                 if let Some(l) = &l {
@@ -865,14 +910,33 @@ impl Engine {
                     }
                 }
                 let code = l.map(|l| l.c).unwrap_or(a.link.trim().to_uppercase());
-                self.link()
+                // Signed in with an account they have, and no room named: their rooms are there already.
+                if code.is_empty() {
+                    let me = self.link()?.call("room.list", json!({})).await;
+                    return match me {
+                        Err(e) if two_first(&e) => {
+                            self.link()?.needs_two(self, true);
+                            Ok(json!({"needs": "two"}))
+                        }
+                        r => r.map(|_| json!({})),
+                    };
+                }
+                let r = self
+                    .link()
                     .map_err(|_| {
                         anyhow!(
                             "A short code only works after you've joined that host once. Paste the full invitation link instead."
                         )
                     })?
                     .call("room.join", json!({"code": code, "password": a.room_password, "knock": true}))
-                    .await
+                    .await;
+                match r {
+                    Err(e) if two_first(&e) => {
+                        self.link()?.needs_two(self, true);
+                        Ok(json!({"needs": "two"}))
+                    }
+                    r => r,
+                }
             }
             "conn.login" => {
                 #[derive(Deserialize)]
@@ -937,7 +1001,10 @@ impl Engine {
                 let web = web.map(|p| link.replacen("afterlight://join/", &format!("{p}#"), 1));
                 // Nobody can use it while this PC is closed to every network.
                 let closed = self.link()?.host.lock().own && self.open.lock().is_empty();
-                Ok(json!({"code": c, "link": link, "web": web, "expires": r["expires"], "closed": closed}))
+                let l = InviteLink::decode(&link).ok_or_else(|| anyhow!("no link"))?;
+                Ok(
+                    json!({"code": c, "link": link, "addrs": l.h, "fp": l.f, "web": web, "expires": r["expires"], "closed": closed}),
+                )
             }
 
             "host.status" => Ok(self.host_status().await),

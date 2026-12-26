@@ -178,7 +178,7 @@ pub fn open(path: Option<&Path>) -> Result<Connection> {
         Some(p) => Connection::open(p)?,
         None => Connection::open_in_memory()?,
     };
-    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000;")?;
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000; PRAGMA temp_store=MEMORY;")?;
     migrate(&mut c, MIGRATIONS)?;
     Ok(c)
 }

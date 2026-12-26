@@ -11,6 +11,10 @@ Voice uses UDP chosen by WebRTC.
 
 **Versions.** Every request and answer carries `x-afterlight-wire`. Host and file server refuse older apps with a sentence they can show, and the app asks a host for its edition before it sends a name, password or sign-in.
 
+**A server on its own** (`afterlight-server`) listens on 127.0.0.1 unless told otherwise. With `tailscale` it listens on each Tailscale address of the PC, IPv4 and IPv6, looks for changes, and accepts only 100.64.0.0/10 and fd7a:115c:a1e0::/48. A Tailscale address opens the way to the sign-in and nothing more. Whoever runs the program can ask it things through its standard input; there is no such way over the network.
+
+**Joining by address.** The app first fetches the certificate and asks for the edition, without any name or sign-in. A new fingerprint is confirmed by the person or by the invitation, kept with the address, and pinned for every connection after that. A different one is refused.
+
 **Closing** a network, or narrowing it, ends the connections that no longer belong there, live ones included.
 
 **Finding a path.** An invitation lists only addresses that are open. All are tried at the same time, and only the PC with the pinned certificate counts. Once one has answered, the others get 0.06 to 1.2 s more, so a dead address costs nobody time.
@@ -21,7 +25,7 @@ Voice uses UDP chosen by WebRTC.
 
 **New addresses.** The host tells connected friends when its addresses change. They are kept beside the old ones, and the certificate still has to match.
 
-**Files** go straight between the two PCs by the same rules, or through the host when that isn't possible. With a PC shared in Tailscale only the friend can open connections, which is exactly what fetching from the host needs.
+**Files** go straight between the two PCs by the same rules, or through the host when that isn't possible. The host then passes pieces on from memory, at most 72 MB for everyone together, and writes nothing to disk. With a PC shared in Tailscale only the friend can open connections, which is exactly what fetching from the host needs.
 
 **Tailscale.** The app runs `tailscale status --json`, at most every few seconds and only when needed, to learn whether it is connected and whether the host is reached directly. If that says nothing, the app says nothing. Addresses in 100.64.0.0/10 and fd7a:115c:a1e0::/48 count as Tailscale. No Tailscale account data is read or stored.
 

@@ -11,7 +11,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll},
 };
@@ -38,6 +38,12 @@ impl Net {
             _ => false,
         }
     }
+}
+
+/// Every address there is, for a server whose owner chose where it listens.
+pub fn everyone() -> Vec<Net> {
+    let all = [std::net::Ipv4Addr::UNSPECIFIED.into(), std::net::Ipv6Addr::UNSPECIFIED.into()];
+    all.map(|ip| Net { ip, bits: 0 }).to_vec()
 }
 
 #[derive(Default)]
@@ -79,7 +85,13 @@ impl Cut {
     }
 }
 #[derive(Clone, Default)]
-pub struct Gate(Arc<Mutex<Inside>>);
+pub struct Gate(Arc<Mutex<Inside>>, Arc<Traffic>);
+/// Everything that went over its connections since the start, encrypted as it was.
+#[derive(Default)]
+struct Traffic {
+    read: AtomicU64,
+    sent: AtomicU64,
+}
 /// Apps keep a handful of connections open. A household behind one address still fits.
 const EACH: usize = 96;
 const ALL: usize = 400;
@@ -108,6 +120,10 @@ impl Gate {
         l.sort_by_key(|x| -x.1.1);
         json!({"open": g.total, "total": g.refused.values().map(|x| x.0).sum::<u64>(),
             "from": l.iter().take(20).map(|(ip, x)| json!({"addr": ip.to_string(), "times": x.0, "at": x.1, "why": x.2})).collect::<Vec<_>>()})
+    }
+    /// Bytes received and sent since the start.
+    pub fn traffic(&self) -> (u64, u64) {
+        (self.1.read.load(Ordering::Relaxed), self.1.sent.load(Ordering::Relaxed))
     }
     pub fn refuse(&self, ip: IpAddr, why: &'static str) {
         let mut g = self.0.lock();
@@ -144,6 +160,13 @@ struct Place {
     id: u64,
     cut: Arc<Cut>,
 }
+impl Place {
+    fn sent(&self, r: &Poll<io::Result<usize>>) {
+        if let Poll::Ready(Ok(n)) = r {
+            self.gate.1.sent.fetch_add(*n as u64, Ordering::Relaxed);
+        }
+    }
+}
 impl Drop for Place {
     fn drop(&mut self) {
         let mut g = self.gate.0.lock();
@@ -162,17 +185,24 @@ pub struct Held(TcpStream, Place);
 impl AsyncRead for Held {
     fn poll_read(mut self: Pin<&mut Self>, c: &mut Context<'_>, b: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         self.1.cut.check(&self.1.cut.reading, c)?;
-        Pin::new(&mut self.0).poll_read(c, b)
+        let had = b.filled().len();
+        let r = Pin::new(&mut self.0).poll_read(c, b);
+        self.1.gate.1.read.fetch_add((b.filled().len() - had) as u64, Ordering::Relaxed);
+        r
     }
 }
 impl AsyncWrite for Held {
     fn poll_write(mut self: Pin<&mut Self>, c: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> {
         self.1.cut.check(&self.1.cut.writing, c)?;
-        Pin::new(&mut self.0).poll_write(c, b)
+        let r = Pin::new(&mut self.0).poll_write(c, b);
+        self.1.sent(&r);
+        r
     }
     fn poll_write_vectored(mut self: Pin<&mut Self>, c: &mut Context<'_>, b: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
         self.1.cut.check(&self.1.cut.writing, c)?;
-        Pin::new(&mut self.0).poll_write_vectored(c, b)
+        let r = Pin::new(&mut self.0).poll_write_vectored(c, b);
+        self.1.sent(&r);
+        r
     }
     fn is_write_vectored(&self) -> bool {
         self.0.is_write_vectored()

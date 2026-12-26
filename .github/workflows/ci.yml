@@ -40,6 +40,14 @@ jobs:
         run: node tests/ui/security.mjs shots
       - name: Attacked from seven points of view, over networks made for it
         run: sudo env "PATH=$PATH" python3 tests/attack.py
+      - name: The room server on Tailscale only, on its own, and passing films on
+        run: |
+          cargo build --locked -p afterlight-server
+          sudo env "PATH=$PATH" python3 tests/tailscale_only.py
+          node tests/room_server.mjs target/debug/afterlight-server target/debug/afterlight-devbridge
+          node tests/relay.mjs
+      - name: Joining by address, and noticing another server there
+        run: node tests/ui/address.mjs shots
       - name: An open app at rest stays quiet
         run: node tests/ui/idle.mjs
       - name: Evenings together and the year in review

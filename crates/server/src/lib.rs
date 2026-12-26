@@ -1,11 +1,15 @@
 //! Afterlight coordination server: accounts, rooms, chat, presence, playback authority, signalling.
 //! It never stores media. It can relay bytes between two members when they cannot reach each other.
 pub mod account;
+pub mod admin;
 pub mod auth;
 pub mod catalog;
+pub mod claim;
 pub mod db;
 pub mod gate;
 pub mod library;
+pub mod private;
+pub mod relay;
 pub mod rpc;
 pub mod together;
 pub mod wrapped;
@@ -76,6 +80,8 @@ pub(crate) struct Conn {
     pub room: Option<String>,
     pub endpoint: Option<Endpoint>,
     pub net: Option<Net>,
+    /// Bytes it fetched from others directly and through this PC in its last report.
+    pub flow: (u64, u64),
 }
 #[derive(Default, Clone)]
 pub(crate) struct Seat {
@@ -105,7 +111,7 @@ pub(crate) struct Live {
     pub keeping: HashMap<(String, String), Keeping>,
     pub relays: HashMap<String, (String, oneshot::Sender<Body>)>,
     /// Films passing through this PC now: who receives each, and what ends it when dropped.
-    pub flows: HashMap<String, (String, oneshot::Sender<()>)>,
+    pub flows: HashMap<String, (String, oneshot::Sender<()>, std::time::Instant)>,
     pub next_conn: u64,
 }
 pub struct Inner {
@@ -123,10 +129,15 @@ pub struct Inner {
     pub(crate) seal: [u8; 32],
     /// Known only to the app this server runs inside. It shows that a request comes from there, which an address can't.
     pub(crate) here: String,
-    pub(crate) setup_code: String,
+    pub(crate) setup: Mutex<claim::Setup>,
+    /// Runs by itself, away from its owner's PC. Then the owner needs two-step sign-in, and apps have to be recent.
+    pub(crate) standalone: bool,
+    pub relay: relay::Relay,
     pub catalog: catalog::Catalog,
     /// Where members can reach this host, as far as its owner allows.
     pub addrs: Mutex<Vec<String>>,
+    /// Names for this host beside its numbers, such as one from Tailscale.
+    pub names: Mutex<Vec<String>>,
 }
 pub type App = Arc<Inner>;
 #[cfg(test)]
@@ -143,7 +154,10 @@ pub(crate) fn test_app() -> App {
         live: Default::default(),
         limiter: Default::default(),
         key: auth::signing_key(),
-        setup_code: "SETUP".into(),
+        setup: Mutex::new(claim::Setup::fixed("SETUP")),
+        standalone: false,
+        relay: Default::default(),
+        names: Default::default(),
         catalog: Default::default(),
     })
 }
@@ -188,6 +202,12 @@ impl Inner {
         account::From { ip: ip.ip(), here: here && ip.ip().to_canonical().is_loopback() }
     }
     pub(crate) fn user_of(self: &Arc<Self>, h: &HeaderMap, ip: SocketAddr) -> R<Who> {
+        let who = self.signed_in(h, ip)?;
+        account::settled(self, &who.user)?;
+        Ok(who)
+    }
+    /// The same for an owner who still has to turn on two-step sign-in. Only what that takes may use it.
+    fn signed_in(self: &Arc<Self>, h: &HeaderMap, ip: SocketAddr) -> R<Who> {
         let t = h
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -233,8 +253,11 @@ pub fn wire_of(h: &HeaderMap) -> u32 {
 /// Nothing is served to an app from before these protections, whatever it asks for. An app that lies about its edition
 /// gains nothing by it: every rule is still checked here.
 pub fn only_current(r: Router) -> Router {
-    async fn look(q: axum::extract::Request, next: axum::middleware::Next) -> Response {
-        let mut a = if wire_of(q.headers()) < afterlight_protocol::OLDEST {
+    only_from(r, afterlight_protocol::OLDEST)
+}
+fn only_from(r: Router, oldest: u32) -> Router {
+    let look = move |q: axum::extract::Request, next: axum::middleware::Next| async move {
+        let mut a = if wire_of(q.headers()) < oldest {
             // Version 0.5 shows this sentence as it is.
             let t = "This host needs a newer version of Afterlight Cinema. Update the app on this PC, then try again.";
             (StatusCode::UPGRADE_REQUIRED, Json(json!({"error": t}))).into_response()
@@ -243,7 +266,7 @@ pub fn only_current(r: Router) -> Router {
         };
         a.headers_mut().insert(WIRE_HEADER, afterlight_protocol::WIRE.into());
         a
-    }
+    };
     r.layer(axum::middleware::from_fn(look))
 }
 
@@ -289,7 +312,7 @@ async fn api(
         .unwrap()
         .map(Json);
     }
-    let who = app.user_of(&h, ip)?;
+    let who = if account::before_two(&method) { app.signed_in(&h, ip)? } else { app.user_of(&h, ip)? };
     let user = who.user.clone();
     if !app.limiter.lock().allow(&user, 120.0, 40.0) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Slow down a little.".into()));
@@ -342,7 +365,7 @@ async fn relay_down(
         if mine >= RELAYS_EACH || l.flows.len() >= RELAYS {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too much is being passed on at once. Try again soon.".into()));
         }
-        l.flows.insert(id.clone(), (user.clone(), stop));
+        l.flows.insert(id.clone(), (user.clone(), stop, std::time::Instant::now()));
         l.relays.insert(id.clone(), (source.clone(), tx));
     }
     // Gives the place back however this ends, also when the downloader hangs up while waiting.
@@ -350,16 +373,38 @@ async fn relay_down(
     app.send(&source, &json!({"t":"relay","id":id,"ticket":ticket,"hash":hash,"range":range,"need":need,"part":part}));
     match tokio::time::timeout(Duration::from_secs(if part.is_empty() { 12 } else { 45 }), rx).await {
         Ok(Ok(body)) => {
-            let mut left = RELAY_MOST;
-            let s = body.into_data_stream().take_until(stopped).take_while(move |x| {
-                let _ = &flow;
-                left = left.saturating_sub(x.as_ref().map_or(0, |b| b.len()));
-                std::future::ready(left > 0)
+            // One piece at a time, and the next is only taken once this one is gone, so a film never piles up here.
+            let from = Box::pin(body.into_data_stream().take_until(stopped));
+            let s = futures_util::stream::unfold((from, flow, RELAY_MOST), async |(mut from, flow, left)| {
+                let end = || std::io::Error::other("the sender stopped");
+                let b = match tokio::time::timeout(relay::QUIET, from.next()).await {
+                    Ok(Some(Ok(b))) => b,
+                    Ok(None) => return None,
+                    Ok(Some(Err(_))) | Err(_) => {
+                        flow.0.relay.ended.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        return Some((Err(end()), (from, flow, 0)));
+                    }
+                };
+                let left = left.checked_sub(b.len()).filter(|l| *l > 0)?;
+                if let Some(t) = flow.0.relay.turn(b.len()) {
+                    tokio::time::sleep_until(t.into()).await;
+                }
+                if let Some(f) = flow.0.live.lock().flows.get_mut(&flow.1) {
+                    f.2 = std::time::Instant::now();
+                }
+                Some((Ok(b), (from, flow, left)))
             });
             Ok((StatusCode::PARTIAL_CONTENT, Body::from_stream(s)).into_response())
         }
         _ => Err(ApiError(StatusCode::GATEWAY_TIMEOUT, "The source didn't answer.".into())),
     }
+}
+/// Whoever stopped taking what they asked for loses the place, so a few of them can't keep everyone else out.
+fn unstick(app: &App) {
+    let mut l = app.live.lock();
+    let before = l.flows.len();
+    l.flows.retain(|_, f| f.2.elapsed() < relay::STUCK);
+    app.relay.ended.fetch_add((before - l.flows.len()) as u64, std::sync::atomic::Ordering::Relaxed);
 }
 /// Apps ask for a film four megabytes at a time, a few pieces at once.
 const RELAYS_EACH: usize = 24;
@@ -437,6 +482,7 @@ pub struct Running {
     pub fingerprint: String,
     pub setup_code: String,
     pub app: App,
+    pub(crate) dir: std::path::PathBuf,
     doors: gate::Doors,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -446,7 +492,10 @@ impl Running {
         for t in &self.tasks {
             t.abort();
         }
-        self.app.live.lock().conns.clear();
+        let mut l = self.app.live.lock();
+        l.conns.clear();
+        l.flows.clear();
+        l.relays.clear();
     }
     /// Takes back every session, invitation and ticket, then closes. The next start makes a new signing key.
     pub fn stop_everything(&self, dir: &Path) -> Result<()> {
@@ -474,6 +523,34 @@ impl Running {
     /// Whether the host's own account has two-step sign-in. Recommended, since others can reach the sign-in.
     pub fn owner_two(&self) -> bool {
         account::owner_two(&self.app.db.lock())
+    }
+    /// Whether nobody has an account here yet, so that whoever has the setup code becomes the owner.
+    pub fn unclaimed(&self) -> bool {
+        self.app.db.lock().query_row("SELECT count(*)=0 FROM users", [], |r| r.get(0)).unwrap_or(false)
+    }
+    /// Puts everything into the one database file, so that a copy of the folder made after stopping is complete.
+    pub fn save(&self) -> Result<()> {
+        Ok(self.app.db.lock().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
+    }
+    /// Keeps the database file as it is while somebody copies it; everything new goes to the file beside it, and a
+    /// copy of both is complete at any moment. It ends by itself after a quarter of an hour.
+    pub fn still(&self, on: bool) -> Result<()> {
+        static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let turn = TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        self.app.db.lock().pragma_update(None, "wal_autocheckpoint", 0)?;
+        self.save()?;
+        if on {
+            let app = self.app.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+                if TURN.load(std::sync::atomic::Ordering::SeqCst) == turn {
+                    let _ = app.db.lock().pragma_update(None, "wal_autocheckpoint", 1000);
+                }
+            });
+        } else {
+            self.app.db.lock().pragma_update(None, "wal_autocheckpoint", 1000)?;
+        }
+        Ok(())
     }
     pub fn drop_connections(&self, user: &str) {
         if let Some(v) = self.app.live.lock().conns.get_mut(user) {
@@ -538,7 +615,12 @@ pub fn write_private(p: &Path, b: &[u8]) -> std::io::Result<()> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    {
+        // Run under an account of its own, the program that looks after it still has to read these for a backup. It
+        // then prepares the folder so that nobody else belongs to the group.
+        let shared = std::env::var_os("AFTERLIGHT_SHARE").is_some_and(|v| v == "group");
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, if shared { 0o640 } else { 0o600 });
+    }
     std::io::Write::write_all(&mut o.open(p)?, b)
 }
 
@@ -555,12 +637,15 @@ pub struct Options {
     pub here: String,
     /// Locks secrets in the database. Without one, a key file beside it does.
     pub seal: Option<[u8; 32]>,
+    /// It runs by itself: see `Inner::standalone`.
+    pub standalone: bool,
+    /// Listens nowhere until `Running::listen` says where. The address only names the port.
+    pub closed: bool,
 }
 /// Who may reach a standalone server is decided by the address it is given.
 pub async fn start(dir: Option<&Path>, addr: SocketAddr) -> Result<Running> {
-    let r = start_with(dir, addr, Default::default()).await?;
-    let all = [std::net::Ipv4Addr::UNSPECIFIED.into(), std::net::Ipv6Addr::UNSPECIFIED.into()];
-    r.app.gate.allow_any(all.map(|ip| gate::Net { ip, bits: 0 }).to_vec());
+    let r = start_with(dir, addr, Options { standalone: true, ..Default::default() }).await?;
+    r.app.gate.allow_any(gate::everyone());
     Ok(r)
 }
 fn private_key(at: Option<std::path::PathBuf>) -> Result<[u8; 32]> {
@@ -584,8 +669,14 @@ pub async fn start_with(dir: Option<&Path>, addr: SocketAddr, o: Options) -> Res
         Some(k) => k,
         None => private_key(dir.map(|d| d.join("seal.key")))?,
     };
+    let db = db::open(dir.map(|d| d.join("server.db")).as_deref())?;
+    if o.standalone {
+        // Better to stop here than to go on writing into it, and to copy the damage into every backup.
+        let sound: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        anyhow::ensure!(sound == "ok", "the database is damaged ({sound}). Restore a backup of the data folder");
+    }
     let app: App = Arc::new(Inner {
-        db: Mutex::new(db::open(dir.map(|d| d.join("server.db")).as_deref())?),
+        db: Mutex::new(db),
         live: Default::default(),
         limiter: Default::default(),
         key,
@@ -595,7 +686,10 @@ pub async fn start_with(dir: Option<&Path>, addr: SocketAddr, o: Options) -> Res
         gate: Default::default(),
         seal,
         here: o.here,
-        setup_code: auth::invite_code(),
+        setup: Mutex::new(claim::Setup::new(o.standalone.then_some(claim::LIFE))),
+        standalone: o.standalone,
+        relay: Default::default(),
+        names: Default::default(),
         catalog: Default::default(),
         addrs: Default::default(),
     });
@@ -607,8 +701,12 @@ pub async fn start_with(dir: Option<&Path>, addr: SocketAddr, o: Options) -> Res
         .route("/relay-up/{id}", post(relay_up).layer(DefaultBodyLimit::disable()))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .with_state(app.clone());
-    let doors = gate::Doors::new(tls, app.gate.clone(), only_current(router));
-    let addr = doors.first(addr)?;
+    let doors = gate::Doors::new(
+        tls,
+        app.gate.clone(),
+        if o.standalone { only_from(router, afterlight_protocol::WIRE) } else { only_current(router) },
+    );
+    let addr = if o.closed { addr } else { doors.first(addr)? };
     let a = app.clone();
     let t2 = tokio::spawn(async move {
         loop {
@@ -618,5 +716,14 @@ pub async fn start_with(dir: Option<&Path>, addr: SocketAddr, o: Options) -> Res
             catalog::cleanup(&a);
         }
     });
-    Ok(Running { addr, fingerprint, setup_code: app.setup_code.clone(), app, doors, tasks: vec![t2] })
+    let a = app.clone();
+    let t3 = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            unstick(&a);
+        }
+    });
+    let setup_code = app.setup.lock().view().map(|x| x.0.to_string()).unwrap_or_default();
+    let dir = dir.map(Path::to_path_buf).unwrap_or_default();
+    Ok(Running { addr, fingerprint, setup_code, app, dir, doors, tasks: vec![t2, t3] })
 }

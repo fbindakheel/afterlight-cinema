@@ -258,3 +258,18 @@ What could still happen, most serious first.
 3. **A friend's PC is taken over.** The attacker sees and downloads what that friend may, reads the chat, and pretends to be them, until you remove them. They don't reach other rooms, unshared files or host controls.
 4. **The host's PC is taken over.** Everything in its rooms can be read, and everyone who streams gets what it sends. Guests' files stay out of reach, apart from the first case.
 5. **The host opened Afterlight to the internet, and a flaw in it becomes known.** This is why it is closed by default.
+
+# Added in 0.7.0-beta, 26 December 2026
+Covers the server on its own, joining by address, and running it from 123 Server Hub. The same way of working: one AI agent wrote and tested it, another that hadn't seen the work read the changes and attacked them. **Still nobody from outside has audited it.**
+
+| Attack | Result |
+|---|---|
+| Reaching a Tailscale-only server from another network, or with a made-up sender | Dropped before encryption. 600 silent connections cost it 16 MB |
+| Guessing or reusing the setup code | Once, 30 minutes, 20 tries. It is in no log |
+| Another server at a known address | Noticed by its certificate before a name or password is sent |
+| Using the owner's account without a second step | Refused for everything but setting it up |
+| Orders to the server from the network, or hidden in names and messages | There is no such address, and logs go to another output than answers |
+| Filling the relay with viewers who don't read | Ended after about a minute, 22 MB for 24 of them |
+| An app from before 0.7 | Refused with a sentence that says to update |
+
+**Found by the second agent:** nothing critical or high. Making an invitation from the dashboard now also asks for password and code, as it suggested. **Not tried:** a real Tailscale network between two homes, and IPv6 where the test machine had none.

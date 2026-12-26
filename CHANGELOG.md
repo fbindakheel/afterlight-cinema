@@ -1,6 +1,32 @@
 # Changelog
 
-## 0.6.0-beta, not released yet
+## 0.7.0-beta, 26 December 2026
+A release about servers that are always on. Friends join them by address, over Tailscale, and 123 Server Hub can run one for you.
+
+**Join by address**
+- *Join a friend* takes an invitation, a room code or an address: `100.64.1.2:47800`, a Tailscale name with or without port, or IPv6. The port is 47800 unless you say otherwise.
+- The first time, the app shows the server's fingerprint and asks. An invitation holds it, so then the app compares it by itself. Nothing about you is sent before that.
+- If another server answers at an address you know, the app says so and sends nothing.
+- Servers you used are listed, and one click joins again.
+- Messages say what is wrong: Tailscale is off, the PC doesn't answer, no server is running there, a firewall may be in the way, or a version doesn't fit.
+
+**Films passed on by the server**
+- *Library* shows whether a film comes directly or through the server, and the server can limit how much it passes on.
+- One person who stops reading no longer holds memory or a place on the server.
+
+**`afterlight-server`, for a PC that is always on**
+- Every release has it as one file for Windows and one for Linux.
+- `AFTERLIGHT_LISTEN=tailscale` opens it only on this PC's Tailscale addresses. Everyone else is turned away before any encryption starts, and it waits if Tailscale is off.
+- Its owner needs two-step sign-in before anything else. Hosting inside the app doesn't change: there it stays a choice.
+- The setup code works once and for 30 minutes, and ends after 20 wrong tries.
+- [123 Server Hub](HOSTING_GUIDE.md#with-123-server-hub) can install, watch, back up, update and manage it from a dashboard. It accepts no such orders over the network.
+- It accepts only version 0.7 or newer. Hosting inside the app still accepts 0.6.
+- Prints a link that makes you the owner in the app, and only while nobody has an account. Before, there was no way to claim such a server in the app.
+- Invitations name its Tailscale and home network addresses by themselves.
+- Stops cleanly when the system asks for it, not only after Ctrl+C, and leaves a complete database file.
+- Says plainly when the port is taken, the address is wrong, or another server uses the same data.
+
+## 0.6.0-beta, 26 December 2026
 A release about security. How it was tested and what is left is in [SECURITY_AUDIT.md](SECURITY_AUDIT.md). **Everyone has to update, the host first: 0.6 doesn't connect to 0.5 or older, in either direction.** The app says so on both sides.
 
 **After updating, check who can reach your PC**

@@ -58,13 +58,21 @@ pub fn register(app: &App, from: &account::From, v: Value) -> R<Value> {
         return Err(ApiError::bad("Usernames are 3 to 24 letters, digits, dots, dashes or underscores."));
     }
     account::good_password(&a.password, &a.username)?;
+    if app.standalone && a.password.chars().count() < 12 && app.setup.lock().is(&a.code) {
+        return Err(ApiError::bad("The owner of a server needs a password of at least 12 characters."));
+    }
     let name = need(&a.display_name, 40, "Display name")?;
     let invited = |c: &Connection| -> R<()> {
         let empty: bool = c.query_row("SELECT count(*)=0 FROM users", [], |r| r.get(0))?;
-        if if empty { a.code == app.setup_code } else { invite_has_room(c, &a.code)? } {
+        if if empty { app.setup.lock().opens(&a.code) } else { invite_has_room(c, &a.code)? } {
             return Ok(());
         }
-        Err(ApiError(StatusCode::FORBIDDEN, "That invitation is invalid or has expired. Ask for a new one.".into()))
+        let t = if empty && app.standalone {
+            "That setup code is wrong, has run out, or was used. Make a new one in 123 Server Hub, or restart the server."
+        } else {
+            "That invitation is invalid or has expired. Ask for a new one."
+        };
+        Err(ApiError(StatusCode::FORBIDDEN, t.into()))
     };
     // Asked first, so a stranger can't make this PC do the slow work of protecting a password.
     invited(&app.db.lock())?;
@@ -918,6 +926,10 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             let a: A = de(v)?;
             if !app.limiter.lock().allow(&format!("join:{me}"), 10.0, 0.1) {
                 return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into()));
+            }
+            // The app joins right after making an account. The owner's setup code leads to no room: there may be none yet.
+            if app.setup.lock().is(&a.code) && account::admin(&app.db.lock())? == me {
+                return ok();
             }
             // The same answer for a wrong code, one that ran out, and one that isn't for this person any more.
             let bad = || ApiError(StatusCode::NOT_FOUND, "That invitation is invalid or has expired. Ask for a new one.".into());
@@ -2961,6 +2973,7 @@ mod tests {
             room: Some(room.into()),
             endpoint: None,
             net: None,
+            flow: (0, 0),
         });
         entered_room(a, who, room);
     }

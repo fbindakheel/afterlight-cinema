@@ -65,7 +65,8 @@ If something is off, [open an issue](https://github.com/fbindakheel/afterlight-c
 
 | They see | It means |
 |---|---|
-| This host uses an older version, or your version is too old | Everyone needs 0.6 or newer |
+| This host uses an older version, or your version is too old | Everyone needs 0.6 or newer, and 0.7 for an always-on server |
+| A different server now answers at this address | Its certificate changed. Ask the host for the fingerprint before you go on; nothing was sent |
 | Tailscale isn't installed, or isn't connected | The next step is in the message |
 | Tailscale is on, but the host's PC didn't answer | Your Afterlight is closed, Tailscale is off in *Settings*, *Security*, you haven't shared your PC in Tailscale, or Windows Firewall blocks it |
 | *Tailscale, relayed* and a low speed | Works, but download before watching |
@@ -73,7 +74,37 @@ If something is off, [open an issue](https://github.com/fbindakheel/afterlight-c
 **Windows Firewall:** open *Firewall & network protection*, *Allow an app through firewall*, and check that Afterlight Cinema is allowed on private networks. A refusal given to an older version still counts after updating.
 
 ## Always-on server (optional)
-Run `afterlight-server` with `AFTERLIGHT_DATA` set, and `AFTERLIGHT_ADDRS` to a comma-separated list of addresses friends can use. It listens on `127.0.0.1:47800` unless you name another address. It prints a setup code for the first account. The app has no screen for claiming such a server yet.
+`afterlight-server` (`afterlight-server.exe` on Windows) is the same host without a window. It is one file, takes no arguments, runs as an ordinary user and changes nothing on the PC: opening a firewall is up to you.
+
+| Variable | Meaning | Without it |
+|---|---|---|
+| `AFTERLIGHT_LISTEN` | `tailscale` or `tailscale:47800`: only this computer's Tailscale addresses. Or an address and port | `127.0.0.1:47800`, this PC only |
+| `AFTERLIGHT_DATA` | Folder for the database, certificate and keys. Made if it isn't there; nothing is written elsewhere | `afterlight-data` in the current folder |
+| `AFTERLIGHT_ADDRS` | What invitations name as this host's addresses, separated by commas | This computer's Tailscale and home network addresses |
+
+- It prints `Listening on` once it accepts connections, with the certificate's fingerprint. The fingerprint stays the same as long as the folder does.
+- Until somebody has an account, it also prints a setup code and a link. **Whoever pastes the link under *Join a friend* first becomes the owner**, so keep it to yourself. Then make a room and invite friends as usual.
+- Ctrl+C, or being asked to stop by the system, saves everything and ends with code 0. If it can't start, it says why and ends with code 1.
+- The owner turns on two-step sign-in in the app before anything else works.
+- *Settings*, *Security* in the app can't manage such a server from another PC, on purpose. 123 Server Hub can, on the server's own PC.
+
+### With 123 Server Hub
+It runs on Windows and Ubuntu, and does the rest for you.
+
+**You, once**
+1. On the server's PC, install Tailscale and sign in.
+2. In Server Hub, turn on two-step sign-in for your account under *Settings*.
+3. *Create server*, *Afterlight Cinema*. It downloads the room server and checks it. On Ubuntu, run `sudo server-hub-agent cinema-account` first, so that Cinema gets an account of its own that can reach nothing but its folder.
+4. Start it, open its *Cinema* page and press *Make a setup code*, then *Copy setup link*.
+5. In Afterlight Cinema on your own PC: *Join a friend*, paste the link, choose a name and password, and turn on two-step sign-in. Make a room.
+6. On the *Cinema* page, *Rooms and invitations*, press *Invite* and send the text to your friend.
+
+**Each friend**
+1. Install Tailscale and accept your share of the server's PC.
+2. Install Afterlight Cinema 0.7 or newer.
+3. Open the invitation, or paste it under *Join a friend*.
+
+Backups, updates, going back to an earlier version, blocking someone and the emergency shutdown are on the same page.
 
 ## Back up
 `%LOCALAPPDATA%\app.afterlight.cinema\data\server` while Afterlight is closed.
