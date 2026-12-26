@@ -13,7 +13,7 @@ Windows will show *Windows protected your PC*, because the app isn't signed (a c
 - **Your servers are remembered.** One click joins again.
 - **Clear messages** when Tailscale is off, the PC doesn't answer, a firewall may be in the way or a version doesn't fit.
 - **The room server is in every release**, as one file for Windows (`afterlight-server-windows-x64.exe`) and one for Linux (`afterlight-server-linux-x64`). It can open on Tailscale only, and its owner needs two-step sign-in.
-- **It passes films on** when two PCs can't reach each other, from memory and without keeping them. The player shows whether a film comes directly or through the server.
+- **It passes films on** when two PCs can't reach each other, from memory and without keeping them. *Library* shows whether a film comes directly or through the server.
 
 How to run one, by hand or with 123 Server Hub: [hosting guide](https://github.com/fbindakheel/afterlight-cinema/blob/main/HOSTING_GUIDE.md#always-on-server-optional).
 

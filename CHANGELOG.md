@@ -11,7 +11,7 @@ A release about servers that are always on. Friends join them by address, over T
 - Messages say what is wrong: Tailscale is off, the PC doesn't answer, no server is running there, a firewall may be in the way, or a version doesn't fit.
 
 **Films passed on by the server**
-- The player shows whether a film comes directly or through the server, and the server can limit how much it passes on.
+- *Library* shows whether a film comes directly or through the server, and the server can limit how much it passes on.
 - One person who stops reading no longer holds memory or a place on the server.
 
 **`afterlight-server`, for a PC that is always on**
