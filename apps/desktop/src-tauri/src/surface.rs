@@ -89,6 +89,11 @@ pub fn set_active(on: bool) {
 /// Tells whether the player is what the person is looking at. Waits until the window has followed, so the
 /// page can turn transparent (or solid) knowing what is behind it.
 pub fn set_in_view(on: bool) {
+    if on {
+        // Coming back from the small window, the app's page can be faster than that window is closed. The film would
+        // still be behind it then, and the desktop behind the app.
+        PIP.store(0, SeqCst);
+    }
     IN_VIEW.store(on, SeqCst);
     unsafe { SendMessageW(APP.load(SeqCst) as HWND, WM_SYNC, 0, 0) };
 }
