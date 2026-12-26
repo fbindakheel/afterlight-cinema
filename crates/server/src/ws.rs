@@ -36,6 +36,11 @@ enum In {
     Net {
         net: Net,
     },
+    /// Film bytes fetched since the last time, straight from friends and through this PC.
+    Flow {
+        direct: u64,
+        relayed: u64,
+    },
     /// The room this window is showing; null when none.
     Active {
         room: Option<String>,
@@ -90,6 +95,7 @@ async fn run(app: App, who: Who, sock: WebSocket, ip: SocketAddr) {
             room: None,
             endpoint: None,
             net: None,
+            flow: (0, 0),
         });
         (id, v.len() == 1)
     };
@@ -204,6 +210,15 @@ fn handle(app: &App, user: &str, id: u64, m: In, ip: SocketAddr) {
             };
             if let Some(r) = room {
                 app.broadcast(&r, json!({"t":"net","room":r,"user":user,"net":net}));
+            }
+        }
+        In::Flow { direct, relayed } => {
+            // Only shown to whoever runs the server. Nobody gets more than a fast line's worth into it.
+            const MOST: u64 = 20 << 30;
+            let (direct, relayed) = (direct.min(MOST), relayed.min(MOST));
+            app.relay.direct.fetch_add(direct, std::sync::atomic::Ordering::Relaxed);
+            if let Some(c) = app.live.lock().conns.get_mut(user).and_then(|v| v.iter_mut().find(|c| c.id == id)) {
+                c.flow = (direct, relayed);
             }
         }
         In::Active { room } => {

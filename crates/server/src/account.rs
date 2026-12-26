@@ -99,6 +99,20 @@ pub fn cleanup(c: &Connection) {
 pub fn owner_two(c: &Connection) -> bool {
     c.query_row("SELECT totp IS NOT NULL FROM users ORDER BY created LIMIT 1", [], |r| r.get(0)).unwrap_or(false)
 }
+/// What the interface looks for to have the owner set up two-step sign-in.
+pub const TWO_FIRST: &str = "Turn on two-step sign-in first. The owner of this server needs it.";
+/// What an owner may do before two-step sign-in is on: turn it on, or leave.
+pub fn before_two(m: &str) -> bool {
+    matches!(m, "me" | "server.info" | "logout" | "two.status" | "two.begin" | "two.confirm" | "session.renew")
+}
+/// On a server that runs by itself, the owner's account does nothing until it has two-step sign-in.
+pub fn settled(app: &App, user: &str) -> R<()> {
+    let c = app.db.lock();
+    if app.standalone && admin(&c)? == user && !owner_two(&c) {
+        return Err(ApiError(StatusCode::FORBIDDEN, TWO_FIRST.into()));
+    }
+    Ok(())
+}
 pub fn admin(c: &Connection) -> R<String> {
     Ok(c.query_row("SELECT id FROM users ORDER BY created LIMIT 1", [], |r| r.get(0))?)
 }
@@ -513,6 +527,9 @@ pub fn call(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
                 ));
             }
             app.wrong.lock().clear(&key, &net);
+            if method == "two.off" && app.standalone && admin(&c)? == me {
+                return Err(ApiError::bad("The owner of this server needs two-step sign-in, so it stays on."));
+            }
             if method == "two.codes" {
                 note(&c, "codes", Some(me), &who.from.shown(), "");
                 return Ok(json!({"codes": new_codes(&c, me)?}));
@@ -531,11 +548,23 @@ pub fn call(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
 /// password or session of theirs gives nobody any of this over the network.
 fn host(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
     let me = who.user.as_str();
-    let ok = || Ok(json!({}));
     if !who.from.here || admin(&app.db.lock())? != me {
         note(&app.db.lock(), "denied", Some(me), &who.from.shown(), "");
-        return Err(ApiError(StatusCode::FORBIDDEN, "Only the host can do that, on the host's own PC.".into()));
+        let t = if app.standalone {
+            "This server is managed in 123 Server Hub, not from the app."
+        } else {
+            "Only the host can do that, on the host's own PC."
+        };
+        return Err(ApiError(StatusCode::FORBIDDEN, t.into()));
     }
+    rule(app, Some(who), method, v)
+}
+/// The same without asking who: `None` is the program that runs this server.
+pub(crate) fn rule(app: &App, who: Option<&Who>, method: &str, v: Value) -> R<Value> {
+    let ok = || Ok(json!({}));
+    let (me, session) = who.map_or(("", ""), |w| (w.user.as_str(), w.session.as_str()));
+    let by = if who.is_some() { "" } else { "Server Hub" };
+    let mine = who.map(|w| w.user.as_str());
     #[derive(Deserialize)]
     struct U {
         user: String,
@@ -602,29 +631,29 @@ fn host(app: &App, who: &Who, method: &str, v: Value) -> R<Value> {
                 end(app, "user=?", &[&a.user])?;
                 app.db.lock().execute("DELETE FROM invites WHERE by=?", [&a.user])?;
             }
-            note(&app.db.lock(), if a.on { "blocked" } else { "unblocked" }, Some(&a.user), "", "");
+            note(&app.db.lock(), if a.on { "blocked" } else { "unblocked" }, Some(&a.user), by, "");
             rpc::presence(app, &a.user);
             ok()
         }
         "host.admin.signout" => {
             let a: U = de(v)?;
-            let n = end(app, "user=? AND id<>?", &[&a.user, &who.session])?;
-            note(&app.db.lock(), "ended", Some(&a.user), "", &n.to_string());
+            let n = end(app, "user=? AND id<>?", &[&a.user, &session])?;
+            note(&app.db.lock(), "ended", Some(&a.user), by, &n.to_string());
             Ok(json!({"ended": n}))
         }
         // Closes their connections. They may come back with the session they have.
         "host.admin.disconnect" => {
-            app.hang_up(|_, s| s != who.session);
+            app.hang_up(|_, s| s != session);
             ok()
         }
         "host.admin.signout_all" => {
-            let n = end(app, "id<>?", &[&who.session])?;
-            note(&app.db.lock(), "ended-all", Some(me), "", &n.to_string());
+            let n = end(app, "id<>?", &[&session])?;
+            note(&app.db.lock(), "ended-all", mine, by, &n.to_string());
             Ok(json!({"ended": n}))
         }
         "host.admin.links" => {
             let n = app.db.lock().execute("DELETE FROM invites", [])?;
-            note(&app.db.lock(), "links", Some(me), "", &n.to_string());
+            note(&app.db.lock(), "links", mine, by, &n.to_string());
             Ok(json!({"removed": n}))
         }
         _ => Err(ApiError::bad(format!("Unknown method {method}."))),

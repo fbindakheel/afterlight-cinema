@@ -40,6 +40,12 @@ impl Net {
     }
 }
 
+/// Every address there is, for a server whose owner chose where it listens.
+pub fn everyone() -> Vec<Net> {
+    let all = [std::net::Ipv4Addr::UNSPECIFIED.into(), std::net::Ipv6Addr::UNSPECIFIED.into()];
+    all.map(|ip| Net { ip, bits: 0 }).to_vec()
+}
+
 #[derive(Default)]
 struct Inside {
     /// Whom each open door lets in. An address without an entry lets in only this PC itself.

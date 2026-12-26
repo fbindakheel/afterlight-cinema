@@ -1,30 +1,39 @@
 //! Standalone coordination server for an always-on machine. The desktop app embeds the same library.
 //! It takes no arguments and asks nothing: `HOSTING_GUIDE.md` lists the environment variables.
 use afterlight_protocol::{InviteLink, is_address};
-use afterlight_server::Running;
-use anyhow::{Context, Result, bail};
+use afterlight_server::{
+    Options, Running, admin,
+    gate::{Net, everyone},
+    private::{self, Listen, PORT},
+};
+use anyhow::{Context, Result, anyhow, bail};
 use std::{
-    io::{IsTerminal, Write},
+    io::{BufRead, IsTerminal, Read, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
 };
+use tokio::sync::mpsc;
 
-const PORT: u16 = 47800;
 /// `println!` ends the program when nobody reads its output any more, and then nothing would be saved.
 macro_rules! say { ($($x:tt)*) => {{ let _ = writeln!(std::io::stdout(), $($x)*); }} }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
+    let log = tracing_subscriber::fmt()
         .with_ansi(std::io::stdout().is_terminal())
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()));
+    // Answers to whoever runs this server have the normal output to themselves.
+    if std::env::var_os("AFTERLIGHT_ADMIN").is_some() {
+        log.with_writer(std::io::stderr).init()
+    } else {
+        log.init()
+    }
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Afterlight Cinema server can't start: {e:#}");
+            let _ = writeln!(std::io::stderr(), "Afterlight Cinema server can't start: {e:#}");
             ExitCode::FAILURE
         }
     }
@@ -34,33 +43,75 @@ async fn run() -> Result<()> {
     // Asked for first, so that a stop that comes early is a clean one too.
     let stop = stop_asked()?;
     let set = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let at = address(&set("AFTERLIGHT_LISTEN").unwrap_or_else(|| format!("127.0.0.1:{PORT}")))?;
+    let listen =
+        Listen::parse(&set("AFTERLIGHT_LISTEN").unwrap_or_else(|| format!("127.0.0.1:{PORT}"))).map_err(|e| anyhow!(e))?;
     let dir = PathBuf::from(set("AFTERLIGHT_DATA").unwrap_or_else(|| "afterlight-data".into()));
     let given = given_addresses(&set("AFTERLIGHT_ADDRS").unwrap_or_default());
-    free(at)?;
+    let managed = match set("AFTERLIGHT_ADMIN").as_deref() {
+        None => false,
+        Some("stdio") => true,
+        Some(x) => bail!("AFTERLIGHT_ADMIN is \"{x}\". The only thing it can be is \"stdio\"."),
+    };
+    if let Listen::At(l) = &listen {
+        l.iter().try_for_each(|a| free(*a))?;
+    }
     std::fs::create_dir_all(&dir).with_context(|| format!("the data folder {} can't be created", dir.display()))?;
     let _alone = only_one(&dir)?;
-    let s = afterlight_server::start(Some(&dir), at).await.map_err(|e| match e.downcast_ref::<std::io::Error>() {
-        Some(io) if io.kind() == std::io::ErrorKind::AddrInUse => in_use(at),
-        Some(io) if io.kind() == std::io::ErrorKind::AddrNotAvailable => {
-            anyhow::anyhow!("this computer doesn't have the address {}. Check AFTERLIGHT_LISTEN.", at.ip())
+
+    let port = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), listen.port());
+    let s = match &listen {
+        Listen::At(l) => {
+            let s = afterlight_server::start(Some(&dir), l[0]).await.map_err(|e| explain(e, l[0], &dir))?;
+            let rest: Vec<(SocketAddr, Vec<Net>)> = l[1..].iter().map(|a| (*a, everyone())).collect();
+            if let Some((a, e)) = s.listen(&rest).into_iter().next() {
+                bail!("listening on {a} doesn't work: {e}");
+            }
+            s
         }
-        _ => e.context(format!("starting on {at} with the data in {}", dir.display())),
-    })?;
-    let addrs = move || if given.is_empty() { own_addresses(at) } else { given.clone() };
-    s.set_addrs(addrs());
-    say!("Listening on {}\nCertificate fingerprint: {}", s.addr, s.fingerprint);
+        Listen::Private { .. } => {
+            let o = Options { standalone: true, closed: true, ..Default::default() };
+            afterlight_server::start_with(Some(&dir), port, o).await.map_err(|e| explain(e, port, &dir))?
+        }
+    };
+    if let Some(m) = set("AFTERLIGHT_RELAY_MBPS") {
+        let m = m.trim().parse().map_err(|_| anyhow!("AFTERLIGHT_RELAY_MBPS is \"{m}\", which isn't a whole number."))?;
+        s.app.relay.limit(m);
+    }
+    let mut net = Network { listen, given, open: vec![], told: false };
+    if let Listen::At(l) = &net.listen {
+        l.iter().enumerate().for_each(|(i, a)| say!("Listening on {}", if i == 0 { s.addr } else { *a }));
+    }
+    net.look(&s);
+    say!("Certificate fingerprint: {}", s.fingerprint);
     if s.unclaimed() {
-        first_steps(&s);
+        if managed { say!("Nobody owns this server yet. Server Hub shows how to set it up.") } else { first_steps(&s) }
     }
     let _ = std::io::stdout().flush();
 
+    let mut asked = if managed { requests() } else { mpsc::channel(1).1 };
     tokio::pin!(stop);
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
     loop {
         tokio::select! {
             () = &mut stop => break,
-            // Tailscale and other networks may come up later than this server.
-            () = tokio::time::sleep(Duration::from_secs(30)) => s.set_addrs(addrs()),
+            // Tailscale and other networks may come up later than this server, or change.
+            _ = tick.tick() => net.look(&s),
+            r = asked.recv(), if managed => match r {
+                Some(line) => {
+                    let s = &s;
+                    // Some of it is slow on purpose, such as protecting a password.
+                    let a = tokio::task::block_in_place(|| admin::answer(s, &line));
+                    if let Some(a) = a {
+                        say!("{a}");
+                        let _ = std::io::stdout().flush();
+                    }
+                    if line.contains("\"names\"") {
+                        net.look(s);
+                    }
+                }
+                // Whoever runs this server is gone, so nobody could stop it any more.
+                None => break,
+            },
         }
     }
     say!("Stopping");
@@ -71,7 +122,80 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
-/// Only while nobody has an account: whoever has this code becomes the owner.
+/// Reads requests on a thread of its own: standard input can't be waited for in any other way everywhere.
+fn requests() -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel(16);
+    std::thread::spawn(move || {
+        let mut r = std::io::stdin().lock();
+        loop {
+            let mut l = vec![];
+            // Nothing asked here is long, so a line without an end can't fill the memory.
+            match (&mut r).take(64 * 1024).read_until(b'\n', &mut l) {
+                Ok(n) if n > 0 => {}
+                _ => return,
+            }
+            if tx.blocking_send(String::from_utf8_lossy(&l).trim().to_string()).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// What is open now, and what friends are told about it.
+struct Network {
+    listen: Listen,
+    given: Vec<String>,
+    open: Vec<SocketAddr>,
+    told: bool,
+}
+impl Network {
+    fn look(&mut self, s: &Running) {
+        let mut l = match &self.listen {
+            Listen::At(at) => {
+                if self.given.is_empty() {
+                    at.iter()
+                        .flat_map(|a| {
+                            own_addresses(SocketAddr::new(a.ip(), if a.port() == 0 { s.addr.port() } else { a.port() }))
+                        })
+                        .collect()
+                } else {
+                    vec![]
+                }
+            }
+            Listen::Private { home, port } => {
+                let want: Vec<_> =
+                    private::addresses(*home).into_iter().map(|(ip, who)| (SocketAddr::new(ip, *port), who)).collect();
+                let bad = s.listen(&want);
+                let now: Vec<SocketAddr> = want.iter().map(|w| w.0).filter(|a| !bad.iter().any(|b| b.0 == *a)).collect();
+                for a in now.iter().filter(|a| !self.open.contains(a)) {
+                    say!("Listening on {a}");
+                }
+                for a in self.open.iter().filter(|a| !now.contains(a)) {
+                    say!("No longer listening on {a}");
+                }
+                if now.is_empty() && !self.told {
+                    match bad.first() {
+                        Some((a, e)) => say!("Waiting: {a} can't be opened yet ({e})"),
+                        None => {
+                            say!("Waiting for Tailscale. This server opens as soon as Tailscale is connected on this computer.")
+                        }
+                    }
+                }
+                self.told = now.is_empty();
+                self.open.clone_from(&now);
+                now.iter().map(ToString::to_string).collect()
+            }
+        };
+        l.extend(self.given.iter().cloned());
+        l.extend(s.app.names.lock().iter().cloned());
+        let mut seen = std::collections::HashSet::new();
+        l.retain(|a: &String| seen.insert(a.clone()));
+        s.set_addrs(l);
+    }
+}
+
+/// Only while nobody has an account, and only without a program that shows it: whoever has this becomes the owner.
 fn first_steps(s: &Running) {
     say!("First-run setup code (needed for the first account only): {}", s.setup_code);
     let mut h = vec![];
@@ -82,25 +206,16 @@ fn first_steps(s: &Running) {
     h.dedup();
     let link = InviteLink { h, f: s.fingerprint.clone(), c: s.setup_code.clone() }.encode();
     say!("To become the owner, paste this under \"Join a friend\" in Afterlight Cinema. Don't share it: {link}");
+    say!("It works once and for 30 minutes. Restarting this server makes a new one.");
 }
 
-fn address(text: &str) -> Result<SocketAddr> {
-    let t = text.trim();
-    if let Ok(a) = t.parse::<SocketAddr>() {
-        return Ok(a);
-    }
-    if let Ok(ip) = t.trim_matches(['[', ']']).parse::<IpAddr>() {
-        return Ok(SocketAddr::new(ip, PORT));
-    }
-    bail!("AFTERLIGHT_LISTEN is \"{t}\", which isn't an address and port. Use for example 127.0.0.1:{PORT} or 0.0.0.0:{PORT}.")
-}
 fn given_addresses(list: &str) -> Vec<String> {
     let mut l = vec![];
     for a in list.split(',').map(str::trim).filter(|a| !a.is_empty()) {
         if is_address(a) {
-            l.push(a.to_string())
+            l.push(a.to_string());
         } else {
-            tracing::warn!("AFTERLIGHT_ADDRS: \"{a}\" isn't an address and port, so it isn't used")
+            tracing::warn!("AFTERLIGHT_ADDRS: \"{a}\" isn't an address and port, so it isn't used");
         }
     }
     l
@@ -111,27 +226,21 @@ fn own_addresses(at: SocketAddr) -> Vec<String> {
     if !at.ip().is_unspecified() {
         return vec![at.to_string()];
     }
-    let mut l: Vec<IpAddr> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|i| i.ip())
-        .filter(|ip| (at.is_ipv6() || ip.is_ipv4()) && rank(*ip).is_some())
-        .collect();
-    l.sort_by_key(|ip| (rank(*ip), *ip));
-    l.dedup();
-    l.into_iter().map(|ip| SocketAddr::new(ip, at.port()).to_string()).collect()
-}
-fn rank(ip: IpAddr) -> Option<u8> {
-    match ip {
-        IpAddr::V4(a) if u32::from(a) >> 22 == u32::from(Ipv4Addr::new(100, 64, 0, 0)) >> 22 => Some(0),
-        IpAddr::V4(a) if a.is_private() => Some(2),
-        IpAddr::V6(a) if a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0] => Some(1),
-        _ => None,
-    }
+    let l = private::addresses(true).into_iter().filter(|x| at.is_ipv6() || x.0.is_ipv4());
+    l.map(|x| SocketAddr::new(x.0, at.port()).to_string()).collect()
 }
 
+fn explain(e: anyhow::Error, at: SocketAddr, dir: &Path) -> anyhow::Error {
+    match e.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+        Some(std::io::ErrorKind::AddrInUse) => in_use(at),
+        Some(std::io::ErrorKind::AddrNotAvailable) => {
+            anyhow!("this computer doesn't have the address {}. Check AFTERLIGHT_LISTEN.", at.ip())
+        }
+        _ => e.context(format!("starting on {at} with the data in {}", dir.display())),
+    }
+}
 fn in_use(at: SocketAddr) -> anyhow::Error {
-    anyhow::anyhow!(
+    anyhow!(
         "port {} is already in use by another program. Stop that program, or choose another port in AFTERLIGHT_LISTEN.",
         at.port()
     )
@@ -190,32 +299,12 @@ fn stop_asked() -> Result<impl Future<Output = ()>> {
 mod tests {
     use super::*;
     #[test]
-    fn addresses_to_listen_on() {
-        for (t, want) in [
-            ("127.0.0.1:47800", "127.0.0.1:47800"),
-            (" 0.0.0.0:9000 ", "0.0.0.0:9000"),
-            ("100.64.1.2", "100.64.1.2:47800"),
-            ("[::]:47800", "[::]:47800"),
-            ("::1", "[::1]:47800"),
-        ] {
-            assert_eq!(address(t).unwrap().to_string(), want);
-        }
-        for t in ["localhost:47800", "47800", "1.2.3.4:99999", "x"] {
-            assert!(address(t).unwrap_err().to_string().contains("AFTERLIGHT_LISTEN"), "{t}");
-        }
-    }
-    #[test]
     fn addresses_others_are_told() {
         assert_eq!(
             given_addresses("100.64.0.1:47800, ,pc.tail.ts.net:47800,nonsense"),
             ["100.64.0.1:47800", "pc.tail.ts.net:47800"]
         );
         assert_eq!(own_addresses("127.0.0.1:47800".parse().unwrap()), ["127.0.0.1:47800"]);
-        let r = |s: &str| rank(s.parse().unwrap());
-        assert!(r("100.101.1.1") < r("fd7a:115c:a1e0::1") && r("fd7a:115c:a1e0::1") < r("192.168.1.5"));
-        for no in ["8.8.8.8", "127.0.0.1", "169.254.1.1", "2a01::1", "fe80::1", "100.128.0.1"] {
-            assert_eq!(r(no), None, "{no}");
-        }
     }
     #[test]
     fn a_port_or_folder_someone_has() {

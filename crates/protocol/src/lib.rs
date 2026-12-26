@@ -6,7 +6,8 @@ use ts_rs::TS;
 
 /// The edition of the rules apps and hosts follow when they talk. It goes up when both sides have to change together.
 /// 1: up to 0.5, which sends nothing about it. 2: 0.6, with two-step sign-in, letting people in, and tokens that change.
-pub const WIRE: u32 = 2;
+/// 3: 0.7, which can claim a server that runs by itself and set up the two-step sign-in its owner needs.
+pub const WIRE: u32 = 3;
 /// The oldest edition anyone still talks to, as a host, as a guest or as someone who shares a film.
 pub const OLDEST: u32 = 2;
 
