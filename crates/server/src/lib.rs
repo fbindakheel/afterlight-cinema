@@ -615,7 +615,12 @@ pub fn write_private(p: &Path, b: &[u8]) -> std::io::Result<()> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    {
+        // Run under an account of its own, the program that looks after it still has to read these for a backup. It
+        // then prepares the folder so that nobody else belongs to the group.
+        let shared = std::env::var_os("AFTERLIGHT_SHARE").is_some_and(|v| v == "group");
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, if shared { 0o640 } else { 0o600 });
+    }
     std::io::Write::write_all(&mut o.open(p)?, b)
 }
 

@@ -248,13 +248,14 @@ fn status(s: &Running) -> R<Value> {
         r.dedup();
         (l.conns.values().filter(|v| !v.is_empty()).count(), r.len(), l.flows.len())
     };
+    let (read, sent) = app.gate.traffic();
     let setup = (people == 0).then(|| app.setup.lock().view().map_or(0, |x| x.1.unwrap_or(0)));
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"), "wire": afterlight_protocol::WIRE,
         "fingerprint": s.fingerprint, "port": s.addr.port(), "doors": s.doors(), "addrs": *app.addrs.lock(),
         "claimed": people > 0, "ownerTwo": two, "setupSeconds": setup,
         "people": people, "connected": connected, "rooms": rooms, "activeRooms": active, "films": films, "failed": failed,
-        "refused": app.gate.view(),
+        "refused": app.gate.view(), "net": {"read": read, "sent": sent},
         "relay": {"bytes": app.relay.bytes.load(Relaxed), "active": relays, "limitMbps": app.relay.mbps(), "ended": app.relay.ended.load(Relaxed)},
         // As the apps say it. The server never sees these bytes.
         "direct": {"bytes": app.relay.direct.load(Relaxed), "people": app.live.lock().conns.values().flatten().filter(|c| c.flow.0 > 0).count()},
