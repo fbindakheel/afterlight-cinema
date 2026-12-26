@@ -12,6 +12,8 @@ use std::{
 };
 
 const PORT: u16 = 47800;
+/// `println!` ends the program when nobody reads its output any more, and then nothing would be saved.
+macro_rules! say { ($($x:tt)*) => {{ let _ = writeln!(std::io::stdout(), $($x)*); }} }
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -47,7 +49,7 @@ async fn run() -> Result<()> {
     })?;
     let addrs = move || if given.is_empty() { own_addresses(at) } else { given.clone() };
     s.set_addrs(addrs());
-    println!("Listening on {}\nCertificate fingerprint: {}", s.addr, s.fingerprint);
+    say!("Listening on {}\nCertificate fingerprint: {}", s.addr, s.fingerprint);
     if s.unclaimed() {
         first_steps(&s);
     }
@@ -61,17 +63,17 @@ async fn run() -> Result<()> {
             () = tokio::time::sleep(Duration::from_secs(30)) => s.set_addrs(addrs()),
         }
     }
-    println!("Stopping");
+    say!("Stopping");
     s.stop();
     s.gone().await;
     s.save()?;
-    println!("Stopped. Everything is saved.");
+    say!("Stopped. Everything is saved.");
     Ok(())
 }
 
 /// Only while nobody has an account: whoever has this code becomes the owner.
 fn first_steps(s: &Running) {
-    println!("First-run setup code (needed for the first account only): {}", s.setup_code);
+    say!("First-run setup code (needed for the first account only): {}", s.setup_code);
     let mut h = vec![];
     if s.addr.ip().is_unspecified() || s.addr.ip().is_loopback() {
         h.push(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), s.addr.port()).to_string());
@@ -79,7 +81,7 @@ fn first_steps(s: &Running) {
     h.extend(s.app.addrs.lock().iter().cloned());
     h.dedup();
     let link = InviteLink { h, f: s.fingerprint.clone(), c: s.setup_code.clone() }.encode();
-    println!("To become the owner, paste this under \"Join a friend\" in Afterlight Cinema. Don't share it: {link}");
+    say!("To become the owner, paste this under \"Join a friend\" in Afterlight Cinema. Don't share it: {link}");
 }
 
 fn address(text: &str) -> Result<SocketAddr> {
