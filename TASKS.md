@@ -1,27 +1,17 @@
 # Tasks
 What is left to do, for whoever continues the work, person or AI model. Read [AGENTS.md](AGENTS.md) first: its rules apply to everything here.
 
-**State as of 26 December 2026, 13:45 UTC.** GitHub wins over this page. Before starting, look at `main`, the open pull requests, the latest Actions runs and the releases page.
+**State as of 26 December 2026, 14:25 UTC.** 0.7.0-beta is published with all its files, and their checksums and proof of origin were verified. GitHub wins over this page. Before starting, look at `main`, the open pull requests, the latest Actions runs and the releases page.
 
 **Keep it current.** Say which task you take. Update its state in the pull request that finishes it, and take finished tasks off: `CHANGELOG.md` keeps the history. The repository is public, so no addresses, PC names, keys or private links here.
 
 ## Now
 | | Task | State |
 |---|---|---|
-| 1 | Finish the 0.7.0-beta release | The page is published at `ec04c02`. GitHub is building and checking the files; the page had none yet |
-| 2 | Test on two real PCs over Tailscale | Not started. Needs Fahad and task 1 |
-| 3 | Review Dependabot's pull requests, 4 to 13 | Not started. Only after task 1 |
+| 1 | Test on two real PCs over Tailscale | Needs Fahad; the release it waited for is out |
+| 2 | Review Dependabot's pull requests, 4 to 13 | Not started. It waited for 0.7.0-beta, which is out, so it can begin |
 
-### 1. Finish 0.7.0-beta
-The code is merged: pull requests 14, 15 and 16. Left to do:
-1. Look at the *Windows build* run for the tag `v0.7.0-beta`. While it runs, wait: don't delete or publish the page again, and don't start or cancel runs for that tag.
-2. If it failed, find the cause. If GitHub's machine was at fault, repeat only the failed jobs. If the app or a test was, fix it on a branch with a pull request. Never skip or weaken a test.
-3. If the code had to change and the page still has no files, ask Fahad before merging, deleting the empty page and tag, and publishing again. If the page has files, delete nothing.
-4. **Done when** the page has the installer, the portable version, the MSI, `afterlight-server-windows-x64.exe`, `afterlight-server-linux-x64` and `SHA256SUMS.txt`, and every download matches its checksum. 123 Server Hub looks for those two server names exactly.
-
-If you may not create releases, give Fahad a prefilled `releases/new` link and say what to press.
-
-### 2. Two real PCs
+### 1. Two real PCs
 No version has been tried between two homes. [docs/TWO_PC_TEST.md](docs/TWO_PC_TEST.md) covers hosting in the app. It doesn't cover what 0.7 adds yet, so give Fahad short steps for these too:
 - Run the always-on server, claim it, and join it by address and by Tailscale name.
 - Check that the app shows the server's fingerprint on the first visit only.
@@ -30,7 +20,7 @@ No version has been tried between two homes. [docs/TWO_PC_TEST.md](docs/TWO_PC_T
 
 Fix each fault on its own branch. **Done when** Fahad has reported the results and *Not proven yet* in `KNOWN_ISSUES.md` says what is now proven.
 
-### 3. Dependabot
+### 2. Dependabot
 Read each update's notes for breaking changes, and tell Fahad which are safe. Merge none without a yes.
 - **4** (`upload-artifact`): *Page switching in a real browser* failed once, on "every click answered within 100 ms". That may be a slow machine, which isn't confirmed. Repeat it before judging.
 - **12** (`minisign`): doesn't compile. A function called in the engine's `update` test now takes an argument. It touches update signatures, so read it closely, together with **10** (`minisign-verify`).
@@ -53,5 +43,6 @@ Don't reopen these without a new reason. Technical choices are in [docs/DECISION
 - Never ask anyone to turn off Windows Firewall or Defender, and never open router ports automatically.
 - 123 Server Hub is a separate, private project. Don't change or release it as part of work here.
 - Older releases stay available.
+- If you may not create releases, give Fahad a prefilled `releases/new` link and say what to press. Keep the names `afterlight-server-windows-x64.exe` and `afterlight-server-linux-x64`: 123 Server Hub looks for exactly those.
 - From the release after 0.7.0-beta on, Alhariri-1 is no longer credited in the README, the app or the release notes. Entries for older versions stay as they are.
 - Report plainly, in simple English: what changed, which checks ran, what is untested, and what Fahad must do.
