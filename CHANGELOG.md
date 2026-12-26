@@ -14,6 +14,9 @@ A release about servers that are always on. Friends join them by address, over T
 - *Library* shows whether a film comes directly or through the server, and the server can limit how much it passes on.
 - One person who stops reading no longer holds memory or a place on the server.
 
+**Playing**
+- A short film no longer fails now and then with *Can't play this* for a friend who starts it just as the last piece arrives.
+
 **The small window**
 - Switching to it and back no longer lets the desktop flash through for a moment.
 

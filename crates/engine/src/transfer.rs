@@ -381,6 +381,18 @@ impl Transfer {
         }
         Ok(f.insert(Arc::new(h)).clone())
     }
+    /// The same for whoever only reads. A complete file is on its way to its place, and opening the partial one again
+    /// would make a new, empty one there: the player would get nothing but zeros.
+    fn reader(&self) -> Result<Arc<File>> {
+        if let Some(f) = &*self.file.lock() {
+            return Ok(f.clone());
+        }
+        if !self.complete() {
+            return self.handle();
+        }
+        let dest = self.dest.lock().clone();
+        Ok(Arc::new(File::open(&self.part).or_else(|_| File::open(dest))?))
+    }
     fn measure(&self) {
         let (mut s, flow) = (self.st.lock(), self.flow.load(SeqCst));
         let dt = s.meter.0.elapsed().as_secs_f64();
@@ -1917,7 +1929,7 @@ pub async fn serve_loopback(eng: Arc<Engine>) -> Result<u16> {
             Some(x) => (true, x),
             None => (false, (0, size - 1)),
         };
-        let Ok(f) = t.handle() else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+        let Ok(f) = t.reader() else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
         let s = stream::unfold((a, t, f), move |(pos, t, f)| async move {
             if pos > b {
                 return None;
