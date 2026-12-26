@@ -368,15 +368,16 @@ mod tests {
     }
     #[tokio::test]
     async fn a_damaged_database_is_not_opened() {
-        let d = tempfile::tempdir().unwrap();
-        drop(server(d.path()).await);
-        let p = d.path().join("server.db");
-        let mut b = std::fs::read(&p).unwrap();
+        let (d, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let s = server(d.path()).await;
+        // A copy, because Windows keeps files that are still open. Everything is in the main file first.
+        ask(&s, "backup_begin", json!({})).unwrap();
+        let mut b = std::fs::read(d.path().join("server.db")).unwrap();
+        let p = to.path().join("server.db");
         let n = b.len();
         b[4096..n].iter_mut().step_by(7).for_each(|x| *x ^= 0x5a);
         std::fs::write(&p, b).unwrap();
-        let _ = std::fs::remove_file(d.path().join("server.db-wal"));
         let o = Options { standalone: true, closed: true, ..Default::default() };
-        assert!(start_with(Some(d.path()), "127.0.0.1:47800".parse().unwrap(), o).await.is_err());
+        assert!(start_with(Some(to.path()), "127.0.0.1:47800".parse().unwrap(), o).await.is_err());
     }
 }
