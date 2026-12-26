@@ -3,7 +3,7 @@ The project has **no license yet**, so by default nobody but its owner may copy 
 
 **Set up.** Follow *Build it* in the README. On Linux, the tests need `ffmpeg` and `libmpv2`. **Layout and reasons:** `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`.
 
-**Using a coding agent?** Have it read `AGENTS.md` first.
+**Using a coding agent?** Have it read `AGENTS.md` first, then `TASKS.md`.
 
 **Before a pull request**, run what CI runs:
 ```
