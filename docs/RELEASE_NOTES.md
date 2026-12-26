@@ -19,9 +19,6 @@ How to run one, by hand or with 123 Server Hub: [hosting guide](https://github.c
 
 Everything else: [changelog](https://github.com/fbindakheel/afterlight-cinema/blob/main/CHANGELOG.md). To go back, install 0.6.0-beta again; the [guide](https://github.com/fbindakheel/afterlight-cinema#install) says how to bring its data back.
 
-## Credits
-The Ratings system was inspired by a community suggestion from @Alhariri-1. Thank you for helping improve Afterlight Cinema!
-
 ## What was checked
 **Tested automatically with this version's code:** on Windows 11, installing without administrator rights, upgrading from 0.6.0-beta, the MSI, watching with a second copy on the same PC, uninstalling, the portable version, and the room server from first start to restart. On Linux, joining by address, another server at a known address, a Tailscale-only server attacked from other networks, and four people watching through the relay at once.
 

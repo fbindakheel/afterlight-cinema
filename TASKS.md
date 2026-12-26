@@ -53,4 +53,5 @@ Don't reopen these without a new reason. Technical choices are in [docs/DECISION
 - Never ask anyone to turn off Windows Firewall or Defender, and never open router ports automatically.
 - 123 Server Hub is a separate, private project. Don't change or release it as part of work here.
 - Older releases stay available.
+- From the release after 0.7.0-beta on, Alhariri-1 is no longer credited in the README, the app or the release notes. Entries for older versions stay as they are.
 - Report plainly, in simple English: what changed, which checks ran, what is untested, and what Fahad must do.
