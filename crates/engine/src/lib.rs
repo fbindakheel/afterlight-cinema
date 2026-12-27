@@ -114,8 +114,10 @@ pub struct Engine {
     pub(crate) path_past: Mutex<Option<HashMap<String, paths::Past>>>,
 }
 
+pub use afterlight_protocol::diagnostic_target;
+
 fn arg<T: DeserializeOwned>(v: Value) -> Result<T> {
-    serde_json::from_value(v).map_err(|e| anyhow!("Invalid request: {e}"))
+    serde_json::from_value(v).map_err(|_| anyhow!("Invalid request."))
 }
 
 /// The host wants the second step of a sign-in. Asking for it isn't a failure.
@@ -363,8 +365,8 @@ impl Engine {
                 && let Ok(v) = l.call("server.info", json!({})).await
             {
                 l.hear_key(&self, v["ticket_key"].as_str().unwrap_or(""));
-                if let Err(e) = l.renew(&self).await {
-                    tracing::info!("exchanging the sign-in: {e}");
+                if l.renew(&self).await.is_err() {
+                    tracing::info!("couldn't exchange the sign-in");
                 }
                 l.hear_addrs(&self, serde_json::from_value(v["addrs"].clone()).unwrap_or_default());
             }
@@ -398,8 +400,8 @@ impl Engine {
             Some("relay") => {
                 let (e, v2) = (self.clone(), v);
                 tokio::spawn(async move {
-                    if let Err(x) = e.relay_answer(v2).await {
-                        tracing::info!("relay: {x}");
+                    if e.relay_answer(v2).await.is_err() {
+                        tracing::info!("couldn't answer a relay request");
                     }
                 });
                 return;
@@ -438,8 +440,8 @@ impl Engine {
                 let (e, get) = (self.clone(), |k: &str| v[k].as_str().unwrap_or("").to_string());
                 let (m, h) = (get("media"), get("hash"));
                 tokio::spawn(async move {
-                    if let Err(x) = e.print_answer(m, h).await {
-                        tracing::info!("sound comparison: {x}");
+                    if e.print_answer(m, h).await.is_err() {
+                        tracing::info!("couldn't answer a sound comparison request");
                     }
                 });
                 return;
@@ -733,6 +735,8 @@ impl Engine {
 
     // ── Requests from the interface ────────────────────────────────────────────
     pub async fn dispatch(self: &Arc<Self>, method: &str, v: Value) -> Result<Value> {
+        use afterlight_protocol::request::{MAX_REQUEST_BYTES, valid_method, valid_params};
+        anyhow::ensure!(valid_method(method) && valid_params(&v, MAX_REQUEST_BYTES), "Invalid request.");
         let ok = || Ok(json!({}));
         #[derive(Deserialize)]
         struct Id {
@@ -745,12 +749,14 @@ impl Engine {
         match method {
             "api" => {
                 #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
                 struct A {
                     method: String,
                     #[serde(default)]
                     params: Value,
                 }
                 let a: A = arg(v)?;
+                anyhow::ensure!(valid_method(&a.method), "Invalid request.");
                 if ["register", "login", "logout"].contains(&a.method.as_str()) {
                     bail!("Use the connection calls.");
                 }
@@ -787,6 +793,7 @@ impl Engine {
             }
             "conn.host" => {
                 #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
                 struct A {
                     username: String,
                     display_name: String,
@@ -1469,7 +1476,7 @@ impl Engine {
                 ok()
             }
             m if m.starts_with("update.") => self.update_call(m, v).await,
-            _ => bail!("Unknown method {method}."),
+            _ => bail!("Invalid request."),
         }
     }
 

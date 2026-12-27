@@ -266,7 +266,7 @@ pub fn validate(mut cues: Vec<Cue>, lang: &str, duration: f64) -> (Vec<Cue>, Rep
         let before = c.text.clone();
         // NFKC folds pre-shaped Arabic letters back to normal ones so the renderer can shape them.
         c.text = c.text.chars().flat_map(|c| if ('\u{fb50}'..='\u{fdff}').contains(&c) || ('\u{fe70}'..='\u{fefc}').contains(&c) { c.nfkc().collect::<Vec<_>>() } else { vec![c] })
-            .filter(|c| !(c.is_control() && *c != '\n') && !matches!(c, '\u{fffd}' | '\u{feff}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}')).collect::<String>().trim().into();
+            .filter(|c| !(matches!(c, '\u{fffd}' | '\u{feff}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}') || c.is_control() && *c != '\n')).collect::<String>().trim().into();
         if c.text != before.trim() {
             chars += 1;
         }

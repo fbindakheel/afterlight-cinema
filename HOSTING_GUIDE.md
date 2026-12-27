@@ -83,7 +83,7 @@ If something is off, [open an issue](https://github.com/fbindakheel/afterlight-c
 | `AFTERLIGHT_ADDRS` | What invitations name as this host's addresses, separated by commas | This computer's Tailscale and home network addresses |
 
 - It prints `Listening on` once it accepts connections, with the certificate's fingerprint. The fingerprint stays the same as long as the folder does.
-- Until somebody has an account, it also prints a setup code and a link. **Whoever pastes the link under *Join a friend* first becomes the owner**, so keep it to yourself. Then make a room and invite friends as usual.
+- Until somebody has an account, it also prints a setup code and a link in an interactive terminal. **Whoever pastes the link under *Join a friend* first becomes the owner**, so keep it to yourself. For unattended setup, use Server Hub or set `AFTERLIGHT_SETUP_STDOUT=1` while capturing stdout privately. Then make a room and invite friends as usual.
 - Ctrl+C, or being asked to stop by the system, saves everything and ends with code 0. If it can't start, it says why and ends with code 1.
 - The owner turns on two-step sign-in in the app before anything else works.
 - *Settings*, *Security* in the app can't manage such a server from another PC, on purpose. 123 Server Hub can, on the server's own PC.

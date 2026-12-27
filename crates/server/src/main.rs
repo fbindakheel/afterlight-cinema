@@ -15,27 +15,57 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
+use tracing_subscriber::{EnvFilter, Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt};
 
 /// `println!` ends the program when nobody reads its output any more, and then nothing would be saved.
 macro_rules! say { ($($x:tt)*) => {{ let _ = writeln!(std::io::stdout(), $($x)*); }} }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let log = tracing_subscriber::fmt()
-        .with_ansi(std::io::stdout().is_terminal())
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()));
     // Answers to whoever runs this server have the normal output to themselves.
-    if std::env::var_os("AFTERLIGHT_ADMIN").is_some() {
-        log.with_writer(std::io::stderr).init()
-    } else {
-        log.init()
-    }
+    let managed = std::env::var_os("AFTERLIGHT_ADMIN").is_some();
+    let output = move || -> Box<dyn Write> { if managed { Box::new(std::io::stderr()) } else { Box::new(std::io::stdout()) } };
+    tracing_subscriber::registry()
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(std::io::stdout().is_terminal())
+                .with_writer(output)
+                .with_filter(filter_fn(|meta| afterlight_protocol::diagnostic_target(meta.target()))),
+        )
+        .init();
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "Afterlight Cinema server can't start: {e:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[test]
+    fn verbose_logging_drops_dependency_wire_output() {
+        use std::io::{Seek, SeekFrom};
+        let mut captured = tempfile::tempfile().unwrap();
+        let subscriber = tracing_subscriber::registry().with(EnvFilter::new("trace")).with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(captured.try_clone().unwrap())
+                .with_filter(filter_fn(|meta| afterlight_protocol::diagnostic_target(meta.target()))),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::trace!(target: "tungstenite::handshake::client", "synthetic-bearer-marker");
+            tracing::debug!(target: "afterlight_server::test", "application-diagnostic-marker");
+        });
+        captured.seek(SeekFrom::Start(0)).unwrap();
+        let mut logged = String::new();
+        captured.read_to_string(&mut logged).unwrap();
+        assert!(logged.contains("application-diagnostic-marker"));
+        assert!(!logged.contains("synthetic-bearer-marker"));
     }
 }
 
@@ -197,6 +227,10 @@ impl Network {
 
 /// Only while nobody has an account, and only without a program that shows it: whoever has this becomes the owner.
 fn first_steps(s: &Running) {
+    if !std::io::stdout().is_terminal() && std::env::var("AFTERLIGHT_SETUP_STDOUT").as_deref() != Ok("1") {
+        say!("Nobody owns this server yet. Run it in a terminal or use Server Hub to set it up.");
+        return;
+    }
     say!("First-run setup code (needed for the first account only): {}", s.setup_code);
     let mut h = vec![];
     if s.addr.ip().is_unspecified() || s.addr.ip().is_loopback() {
@@ -215,7 +249,7 @@ fn given_addresses(list: &str) -> Vec<String> {
         if is_address(a) {
             l.push(a.to_string());
         } else {
-            tracing::warn!("AFTERLIGHT_ADDRS: \"{a}\" isn't an address and port, so it isn't used");
+            tracing::warn!("an entry in AFTERLIGHT_ADDRS is not an address and port");
         }
     }
     l

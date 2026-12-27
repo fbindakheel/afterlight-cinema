@@ -277,6 +277,7 @@ impl Engine {
         } else if let Some(y) = m.year {
             q.push(("year", y.to_string()));
         }
+        let key = crate::net::private_header(&key).map_err(|_| anyhow!("Invalid request."))?;
         let r = afterlight_server::catalog::web().get(format!("{base}/subtitles")).query(&q).header("Api-Key", key).send().await;
         let r = r.map_err(|_| anyhow!("{name} can't be reached. Check your internet connection, or try again later."))?;
         if !r.status().is_success() {
@@ -539,7 +540,7 @@ impl Engine {
             let ask = json!({"file_id": h.id.parse::<u64>()?, "sub_format": "srt"});
             let r = web
                 .post(format!("{base}/download"))
-                .header("Api-Key", key)
+                .header("Api-Key", crate::net::private_header(&key).map_err(|_| anyhow!("Invalid request."))?)
                 .header("accept", "application/json")
                 .json(&ask)
                 .send()
@@ -628,7 +629,7 @@ mod tests {
         let same = s(hit("The.Salt.Road.2021.1080p.BluRay.x264-DUNE")).unwrap();
         let source = s(hit("The.Salt.Road.2021.720p.BluRay.x264-OTHER")).unwrap();
         let other = s(hit("The.Salt.Road.2021.WEB-DL.AMZN")).unwrap();
-        assert!(same > source && source > other, "{same} {source} {other}");
+        assert!(same > source && source > other, "subtitle matches should rank by release fit");
         assert!(s(Hit { exact: true, ..hit("whatever") }).unwrap() > same);
         assert!(s(Hit { machine: true, ..hit("The.Salt.Road.2021.1080p.BluRay.x264-DUNE") }).unwrap() < other);
         assert!(s(hit("The.Salt.Road.2021.EXTENDED.BluRay")).unwrap() < source, "another cut");

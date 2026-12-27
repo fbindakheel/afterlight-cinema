@@ -1,6 +1,9 @@
 # Changelog
 
-## Not released yet
+## 0.7.1-beta
+- Bound JSON requests before processing them and kept existing sign-in and room permissions.
+- Kept credentials, upstream error details and media names out of diagnostic logging paths.
+- First-run standalone setup prints credentials only to an interactive terminal unless explicitly enabled for redirected output. Server Hub setup works as before.
 - *Settings*, *About* no longer has the *Community contributions* section.
 
 ## 0.7.0-beta, 26 December 2026

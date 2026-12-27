@@ -840,7 +840,7 @@ impl Engine {
                 if let Err(x) = r
                     && t.status() != Status::Paused
                 {
-                    tracing::warn!("transfer {}: {x:#}", t.media.name);
+                    tracing::warn!("transfer failed");
                     t.set(Status::Failed, Some(x.to_string()));
                 }
                 if e.transfers.map.lock().contains_key(&t.media.hash) {
@@ -1160,7 +1160,7 @@ impl Engine {
                     self.learn(a, |p| p.fails += 1);
                 }
                 *t.sources.lock() = None;
-                tracing::debug!("chunk {i}: {e:?}");
+                tracing::debug!(chunk = i, timeout = e.is_timeout(), connect = e.is_connect(), "source request failed");
                 bail!("Lost the connection to the source. Retrying.");
             }
         };
@@ -1863,8 +1863,8 @@ pub fn serve_peers(eng: Arc<Engine>, port: u16) -> Result<Peers> {
                 });
                 respond(false, 0, n - 1, n, Body::from_stream(s))
             }
-            Err(x) => {
-                tracing::info!("lower quality, {part}: {x}");
+            Err(_) => {
+                tracing::info!("couldn't serve a lower quality piece");
                 StatusCode::SERVICE_UNAVAILABLE.into_response()
             }
         }

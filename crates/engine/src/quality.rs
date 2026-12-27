@@ -362,9 +362,8 @@ impl Engine {
         let (me, weak) = (Arc::downgrade(self), Arc::downgrade(e));
         let task = tokio::spawn(async move {
             let said = tokio::spawn(async move {
-                let mut s = String::new();
-                let _ = (&mut err).take(4000).read_to_string(&mut s).await;
-                s
+                // Drain without retaining output, which may contain a private media name or path.
+                let _ = tokio::io::copy(&mut err, &mut tokio::io::sink()).await;
             });
             let (mut cut, mut b, mut left) = (Cutter::new(first), vec![0u8; 188 * 700], 0usize);
             let (mut made, mut busy) = (0usize, Instant::now());
@@ -401,7 +400,7 @@ impl Engine {
                     e.keep(turn, n, cut.tables.clone(), Duration::ZERO).await;
                 }
             }
-            let said = said.await.unwrap_or_default();
+            let _ = said.await;
             {
                 let mut s = e.s.lock();
                 if s.turn != turn {
@@ -409,7 +408,7 @@ impl Engine {
                 }
                 s.run = None;
                 if !ok {
-                    tracing::warn!("encoding with {kind} stopped after {made} pieces: {}", said.trim());
+                    tracing::warn!(encoder = %kind, pieces = made, "encoding stopped");
                     if made == 0 {
                         s.error = Some("encoder".into());
                         // A driver that refuses this film: use the next best from here on.
@@ -701,11 +700,11 @@ impl Engine {
                 r => {
                     fails += 1;
                     let why = match r {
-                        Ok(Err(e)) => e.to_string(),
-                        Ok(Ok(_)) => "nothing useful came back".into(),
-                        Err(_) => "too slow".into(),
+                        Ok(Err(_)) => "request failed",
+                        Ok(Ok(_)) => "invalid video",
+                        Err(_) => "timed out",
                     };
-                    tracing::info!("piece {n} at {h}p: {why}");
+                    tracing::info!(piece = n, height = h, reason = why, "lower quality piece unavailable");
                     if fails.is_multiple_of(2) || t.elapsed() > Duration::from_secs(15) {
                         l.judge.lock().bar(h);
                     }
