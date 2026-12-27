@@ -5,10 +5,7 @@ import glob
 import json
 import sys
 
-ACCEPTED: dict[tuple[str, str], str] = {
-    ("rust/unsafe-deserialization", "crates/engine/src/lib.rs"): "serde fills in plain fields of a fixed type; JSON can't create anything else",
-    ("rust/cleartext-logging", "crates/engine/src/find.rs"): "the message of a failed test, about made-up film names",
-}
+ACCEPTED: dict[tuple[str, str], str] = {}
 
 bad = 0
 for path in glob.glob(f"{sys.argv[1]}/**/*.sarif", recursive=True):

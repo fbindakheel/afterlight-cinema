@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 [dependencies]
 afterlight-engine.workspace = true
+afterlight-protocol.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 serde_json.workspace = true

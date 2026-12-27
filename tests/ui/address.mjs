@@ -11,7 +11,7 @@ const root = resolve(import.meta.dirname, "../.."), { chromium } = createRequire
 const shots = resolve(process.argv[2]); mkdirSync(shots, { recursive: true });
 const dir = mkdtempSync(join(tmpdir(), "alc-")), kids = [], at = "127.0.0.1:48681", step = (s) => console.log("•", s);
 const server = async (data) => {
-  const k = spawn(join(root, "target/debug/afterlight-server"), [], { cwd: dir, env: { ...process.env, AFTERLIGHT_LISTEN: at, AFTERLIGHT_DATA: join(dir, data) }, stdio: ["ignore", "pipe", "inherit"] }); kids.push(k);
+  const k = spawn(join(root, "target/debug/afterlight-server"), [], { cwd: dir, env: { ...process.env, AFTERLIGHT_LISTEN: at, AFTERLIGHT_DATA: join(dir, data), AFTERLIGHT_SETUP_STDOUT: "1" }, stdio: ["ignore", "pipe", "inherit"] }); kids.push(k);
   let out = ""; k.stdout.on("data", (d) => { out += d; });
   for (let i = 0; i < 100 && !/fingerprint: \w{64}/.test(out); i++) await new Promise((r) => setTimeout(r, 100));
   return { k, stop: () => new Promise((r) => { k.on("close", r); k.kill("SIGTERM"); }), fp: /fingerprint: (\w{64})/.exec(out)[1], code: /setup code.*: (\S{19})/.exec(out)?.[1] };

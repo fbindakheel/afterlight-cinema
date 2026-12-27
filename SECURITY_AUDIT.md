@@ -273,3 +273,11 @@ Covers the server on its own, joining by address, and running it from 123 Server
 | An app from before 0.7 | Refused with a sentence that says to update |
 
 **Found by the second agent:** nothing critical or high. Making an invitation from the dashboard now also asks for password and code, as it suggested. **Not tried:** a real Tailscale network between two homes, and IPv6 where the test machine had none.
+
+## 0.7.1-beta security changes
+
+- CodeQL alert #5 traced the loopback development harness to the engine's typed argument decoder. The harness now checks the browser origin and HTTP host and bounds JSON before decoding. The shipped room API keeps its authentication and permission checks and also applies structural limits before dispatch.
+- CodeQL alert #6 traced numerical scores from synthetic subtitle fixtures to a test assertion. The assertion now uses a fixed message. Production diagnostic output separately excludes dependency wire traces and omits private media names, raw subprocess output and upstream error details from the reviewed paths.
+- Room settings changes are validated before any write and applied in one database transaction.
+- Standalone first-run codes and links are shown in an interactive terminal. Capturing them from redirected stdout requires `AFTERLIGHT_SETUP_STDOUT=1`. Server Hub still retrieves setup information over its managed command channel.
+- The two previous CodeQL gate exceptions for these files have been removed.

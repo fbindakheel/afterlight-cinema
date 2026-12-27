@@ -1469,7 +1469,6 @@
  "{name} pointed somewhere else, so nothing was downloaded.": "{name} указывает на другое место, поэтому ничего не скачано.",
  "SubDL can't be reached. Try again later.": "Не удаётся связаться с SubDL. Попробуйте позже.",
  "Paused for low-resource mode.": "Приостановлено из-за экономного режима.",
- "Invalid request: {e}": "Неверный запрос: {e}",
  "You aren't connected to a host yet.": "Вы ещё не подключены к хосту.",
  "Unknown host.": "Неизвестный хост.",
  "Sign in to {1} again.": "Войдите в {1} снова.",

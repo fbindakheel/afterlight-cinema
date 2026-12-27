@@ -287,7 +287,7 @@ impl Engine {
                     e.emit(json!({"t":"subsync"}));
                 }
                 Err(x) => {
-                    tracing::warn!("subtitle timing for {}: {x:#}", m.name);
+                    tracing::warn!("subtitle timing failed");
                     say(&id, json!({"stage": "failed", "error": x.to_string()}))
                 }
             }

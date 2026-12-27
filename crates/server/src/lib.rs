@@ -277,15 +277,19 @@ async fn api(
     h: HeaderMap,
     body: Body,
 ) -> R<Json<Value>> {
+    use afterlight_protocol::request::{MAX_REQUEST_BYTES, MAX_SIGN_IN_BYTES, parse_params, valid_method};
+    if !valid_method(&method) {
+        return Err(ApiError::bad("Invalid request."));
+    }
     let read = async |body: Body, most: usize, secs: u64| -> R<Value> {
         let b = tokio::time::timeout(Duration::from_secs(secs), axum::body::to_bytes(body, most)).await;
         let b = b.map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "That took too long to arrive.".into()))?;
         let b = b.map_err(|_| ApiError::bad("That's too large to send."))?;
-        serde_json::from_slice(&b).map_err(|_| ApiError::bad("Invalid request."))
+        parse_params(&b, most).ok_or_else(|| ApiError::bad("Invalid request."))
     };
     if matches!(method.as_str(), "register" | "login") {
         // Whoever isn't signed in gets little room, and little of this PC's time.
-        let v = read(body, 16 * 1024, 15).await?;
+        let v = read(body, MAX_SIGN_IN_BYTES, 15).await?;
         // Per account when signing in, so guessing one password is slow without locking out a household.
         let (from, net) = (app.from(&h, ip), account::network(ip.ip()));
         let (key, burst) = if method == "login" {
@@ -317,7 +321,7 @@ async fn api(
     if !app.limiter.lock().allow(&user, 120.0, 40.0) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Slow down a little.".into()));
     }
-    let v = read(body, 8 * 1024 * 1024, 120).await?;
+    let v = read(body, MAX_REQUEST_BYTES, 120).await?;
     // Anything that may ask a film database first is asynchronous; the rest is quick local work.
     if method.starts_with("cat.") || method == "lib.save" {
         return catalog::call(&app, &user, &method, v).await.map(Json);

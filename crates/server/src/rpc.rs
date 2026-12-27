@@ -15,7 +15,7 @@ const COUNTDOWN: i64 = 5000;
 const NEXT: i64 = 8000;
 
 pub(crate) fn de<T: DeserializeOwned>(v: Value) -> R<T> {
-    serde_json::from_value(v).map_err(|e| ApiError::bad(format!("Invalid request: {e}")))
+    serde_json::from_value(v).map_err(|_| ApiError::bad("Invalid request."))
 }
 pub(crate) fn js<T: serde::Serialize>(v: T) -> R<Value> {
     Ok(serde_json::to_value(v).unwrap())
@@ -874,9 +874,12 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             }
             let a: A = de(v)?;
             allow(&app.db.lock(), &a.room, me, |p| p.manage, "change room settings")?;
+            if a.rules.as_ref().is_some_and(|rules| !(rules.stream || rules.download || rules.local)) {
+                return Err(ApiError::bad("Leave at least one way to watch turned on."));
+            }
             // Slow on purpose, so everybody else goes on meanwhile.
             let pass = a.password.map(|p| if p.is_empty() { None } else { Some(auth::hash_password(&p)) });
-            let c = app.db.lock();
+            let mut c = app.db.lock();
             let r = allow(&c, &a.room, me, |p| p.manage, "change room settings")?;
             let old = perms(&c, &a.room)?;
             // Only the owner may hand out rights, otherwise a moderator could lower `manage` for everyone.
@@ -889,18 +892,17 @@ pub fn call(app: &App, me: &str, method: &str, v: Value) -> R<Value> {
             if r != Role::Owner && (a.temporary != temporary || a.ask.is_some_and(|x| x != ask)) {
                 return Err(ApiError::denied("change who gets in, or how long the room lasts"));
             }
-            c.execute("UPDATE rooms SET name=?,description=?,artwork=?,member_limit=?,autoplay=?,smart_pause=?,pause_on_leave=?,temporary=?,perms=?,ask=? WHERE id=?", params![need(&a.name, 60, "Room name")?, text(&a.description, 300, "Description")?, picture(a.artwork, 700_000)?, a.member_limit.clamp(2, 50), a.autoplay, a.smart_pause, a.pause_on_leave, a.temporary, serde_json::to_string(&a.perms).unwrap(), a.ask.unwrap_or(ask), a.room])?;
+            let tx = c.transaction()?;
+            tx.execute("UPDATE rooms SET name=?,description=?,artwork=?,member_limit=?,autoplay=?,smart_pause=?,pause_on_leave=?,temporary=?,perms=?,ask=? WHERE id=?", params![need(&a.name, 60, "Room name")?, text(&a.description, 300, "Description")?, picture(a.artwork, 700_000)?, a.member_limit.clamp(2, 50), a.autoplay, a.smart_pause, a.pause_on_leave, a.temporary, serde_json::to_string(&a.perms).unwrap(), a.ask.unwrap_or(ask), a.room])?;
             if let Some(mut x) = a.rules {
                 x.max_downloads = x.max_downloads.min(50);
-                if !(x.stream || x.download || x.local) {
-                    return Err(ApiError::bad("Leave at least one way to watch turned on."));
-                }
-                c.execute("UPDATE rooms SET rules=? WHERE id=?", params![serde_json::to_string(&x).unwrap(), a.room])?;
+                tx.execute("UPDATE rooms SET rules=? WHERE id=?", params![serde_json::to_string(&x).unwrap(), a.room])?;
             }
             if let Some(p) = pass {
-                c.execute("UPDATE rooms SET pass=? WHERE id=?", params![p, a.room])?;
+                tx.execute("UPDATE rooms SET pass=? WHERE id=?", params![p, a.room])?;
             }
-            activity(&c, &a.room, me, "updated the room settings")?;
+            activity(&tx, &a.room, me, "updated the room settings")?;
+            tx.commit()?;
             drop(c);
             app.changed(&a.room, "room");
             ok()

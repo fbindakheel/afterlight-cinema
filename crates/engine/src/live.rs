@@ -212,8 +212,8 @@ fn read<T: serde::de::DeserializeOwned>(p: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(p).ok()?).ok()
 }
 fn write(p: &Path, v: &impl Serialize) {
-    if let Err(e) = serde_json::to_vec(v).map_err(Into::into).and_then(|b| atomic_write(p, &b)) {
-        tracing::warn!("couldn't save the subtitles so far: {e:#}");
+    if serde_json::to_vec(v).map_err(Into::into).and_then(|b| atomic_write(p, &b)).is_err() {
+        tracing::warn!("couldn't save the subtitles so far");
     }
 }
 
@@ -326,7 +326,7 @@ impl Live<'_> {
                     let full = e.downcast_ref::<Fault>().is_some_and(|f| f.kind == Kind::Memory);
                     let died = e.to_string().contains("stopped unexpectedly");
                     if self.turn.is_none() && !self.heard_out && (full || died) && !self.j.cancelled() {
-                        tracing::info!("the models don't fit together, so they take turns now: {e}");
+                        tracing::info!("the models don't fit together, so they take turns now");
                         self.rest().await;
                         self.turn = Some(Turn::first());
                         continue;
@@ -736,7 +736,7 @@ impl Live<'_> {
         } else {
             e.to_string()
         };
-        tracing::warn!("translating into {}: {e:#}", self.targets[t].lang);
+        tracing::warn!(fault = ?e.downcast_ref::<Fault>().map(|f| f.kind), "translation failed");
         for (i, x) in self.targets.iter_mut().enumerate() {
             if i == t || (gone && !x.ready && x.failed.is_none()) {
                 x.failed = Some(why.clone());

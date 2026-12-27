@@ -51,6 +51,13 @@ pub struct Link {
 
 pub const OLD_HOST: &str = "This host uses an older version of Afterlight Cinema, without today's protections. Ask them to update their app, then try again.";
 
+/// Keep custom credential headers out of HTTP Debug output.
+pub(crate) fn private_header(text: &str) -> Result<reqwest::header::HeaderValue, reqwest::header::InvalidHeaderValue> {
+    let mut value = reqwest::header::HeaderValue::from_str(text)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
 /// Finds the best address that answers with the pinned certificate.
 pub async fn locate(eng: &Engine, http: &reqwest::Client, addrs: &[String]) -> Result<String> {
     if addrs.is_empty() {
@@ -173,7 +180,7 @@ impl Link {
         loop {
             match self.session(&eng, &mut rx).await {
                 Ok(()) => wait = 400,
-                Err(e) => tracing::info!("host link: {e}"),
+                Err(_) => tracing::debug!("host link disconnected"),
             }
             // Whoever answers next may run another version.
             *self.sure.lock() = None;
@@ -273,10 +280,10 @@ impl Link {
     async fn session(&self, eng: &Arc<Engine>, rx: &mut mpsc::Receiver<Value>) -> Result<()> {
         let addr = self.sure().await?;
         let mut req = format!("wss://{addr}/ws").into_client_request()?;
-        req.headers_mut().insert("authorization", format!("Bearer {}", self.token()).parse()?);
+        req.headers_mut().insert("authorization", private_header(&format!("Bearer {}", self.token()))?);
         req.headers_mut().insert(afterlight_server::WIRE_HEADER, WIRE.into());
         if self.host.lock().own {
-            req.headers_mut().insert(afterlight_server::HERE, eng.here.parse()?);
+            req.headers_mut().insert(afterlight_server::HERE, private_header(&eng.here)?);
         }
         let conn = Connector::Rustls(Arc::new(tls::config(&self.fp())));
         let r = tokio::time::timeout(

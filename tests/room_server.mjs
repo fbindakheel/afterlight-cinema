@@ -49,7 +49,13 @@ const print = (s) => /fingerprint: ([0-9a-f]{64})/.exec(s.out)?.[1];
 
 try {
   mkdirSync(join(work, "cwd"));
-  const env = { AFTERLIGHT_LISTEN: at, AFTERLIGHT_DATA: data }, cwd = join(work, "cwd");
+  const env = { AFTERLIGHT_LISTEN: at, AFTERLIGHT_DATA: data, AFTERLIGHT_SETUP_STDOUT: "1" }, cwd = join(work, "cwd");
+  const hidden = start({ ...env, AFTERLIGHT_DATA: join(work, "hidden"), AFTERLIGHT_SETUP_STDOUT: "0" }, cwd);
+  await until(() => hidden.out.includes("Nobody owns this server yet") || hidden.code !== undefined);
+  check("redirected output omits setup credentials by default",
+    hidden.out.includes("Nobody owns this server yet") && !/setup code.*:|afterlight:\/\/join\//.test(hidden.out + hidden.err));
+  hidden.p.kill();
+  await hidden.end;
   console.log("\n1. First start, with a data folder that doesn't exist yet");
   let s = start(env, cwd);
   await until(() => s.out.includes("Listening on") || s.code !== undefined);
@@ -91,6 +97,27 @@ try {
   check("the friend is in the room", !!(await until(async () => { const v = await api(b, "room.get", { room: room.id }); return !v.error; }, 5)));
   const said = await api(b, "chat.send", { room: room.id, text: "ready" });
   check("the friend writes in the chat", !said.error, said.error);
+  const bridgeRequest = (body, headers = {}) => fetch(`http://127.0.0.1:${b}/rpc/conn.host`, {
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body,
+  });
+  check("bridge rejects a different browser origin before reading the body",
+    (await bridgeRequest("not JSON", { origin: "http://127.0.0.1:1" })).status === 403);
+  check("bridge rejects bodies above its byte limit",
+    (await bridgeRequest(JSON.stringify({ password: "x".repeat(2 * 1024 * 1024) }))).status === 413);
+  const marker = "synthetic-sensitive-value";
+  const malformed = await bridgeRequest(JSON.stringify({ username: "test", display_name: "Test", password: [marker] }));
+  check("bridge returns a fixed error for invalid credential types",
+    malformed.status === 400 && (await malformed.json()).error === "Invalid request.");
+  const before = await api(a, "room.get", { room: room.id });
+  const update = { ...before, room: room.id };
+  const invalid = await api(b, "room.update", { ...update, name: { marker } });
+  const denied = await api(b, "room.update", { ...update, name: "Unauthorized change" });
+  const noPlayback = await api(a, "room.update", { ...update, name: "Invalid change",
+    rules: { ...before.rules, stream: false, download: false, local: false } });
+  const after = await api(a, "room.get", { room: room.id });
+  check("invalid and unauthorized requests from a signed-in member leave the room unchanged",
+    invalid.error === "Invalid request." && /change room settings/.test(denied.error ?? "") &&
+    /at least one way to watch/.test(noPlayback.error ?? "") && before.name === "Friday film" && after.name === before.name);
 
   const list = (await rpc(b, "conn.status")).hosts;
   check("the friend's app remembers the server", list.length === 1 && list[0].addr === at && list[0].signed, JSON.stringify(list));

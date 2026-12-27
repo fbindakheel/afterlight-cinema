@@ -4,6 +4,23 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+pub mod request;
+
+/// Dependency traces can contain raw HTTP headers and WebSocket messages.
+pub fn diagnostic_target(target: &str) -> bool {
+    matches!(
+        target.split("::").next(),
+        Some(
+            "afterlight_cinema"
+                | "afterlight_devbridge"
+                | "afterlight_engine"
+                | "afterlight_protocol"
+                | "afterlight_server"
+                | "afterlight_sync"
+        )
+    )
+}
+
 /// The edition of the rules apps and hosts follow when they talk. It goes up when both sides have to change together.
 /// 1: up to 0.5, which sends nothing about it. 2: 0.6, with two-step sign-in, letting people in, and tokens that change.
 /// 3: 0.7, which can claim a server that runs by itself and set up the two-step sign-in its owner needs.

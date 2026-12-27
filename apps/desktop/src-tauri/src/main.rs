@@ -8,6 +8,7 @@ use afterlight_engine::{Dirs, Engine, update::Kind};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Emitter, Manager, State, WindowEvent};
+use tracing_subscriber::{EnvFilter, Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt};
 
 type Eng = Arc<Engine>;
 
@@ -127,10 +128,14 @@ fn main() {
                 .filename_prefix("afterlight")
                 .filename_suffix("log")
                 .build(&logs)?;
-            tracing_subscriber::fmt()
-                .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,mdns=off".into()))
-                .with_ansi(false)
-                .with_writer(std::sync::Mutex::new(file))
+            tracing_subscriber::registry()
+                .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+                .with(
+                    tracing_subscriber::fmt::layer()
+                        .with_ansi(false)
+                        .with_writer(std::sync::Mutex::new(file))
+                        .with_filter(filter_fn(|meta| afterlight_engine::diagnostic_target(meta.target()))),
+                )
                 .init();
             let dirs = Dirs {
                 data: data.join("data"),

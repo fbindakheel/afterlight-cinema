@@ -249,7 +249,7 @@ impl Talk<'_> {
             };
             (self.check)()?;
             let Some(f) = e.downcast_ref::<Fault>().cloned() else { return Err(e) };
-            tracing::warn!("Ollama, after {:.0} s: {:?}: {f}", t.elapsed().as_secs_f64(), f.kind);
+            tracing::warn!(elapsed_seconds = t.elapsed().as_secs(), kind = ?f.kind, "Ollama request failed");
             self.eng.talked.lock().fault = Some((now_ms(), f.text.clone()));
             tries += 1;
             // Silence already cost minutes and a crash tends to repeat, so those get fewer chances.
@@ -408,7 +408,7 @@ impl Engine {
                 }
             };
             if !o.status.success() {
-                tracing::error!("uv: {}", String::from_utf8_lossy(&o.stderr));
+                tracing::error!(exit_code = o.status.code(), "subtitle worker dependency install failed");
                 bail!("Couldn't install the subtitle engine. Check your internet connection and disk space, then try again.");
             }
         }
@@ -554,7 +554,7 @@ impl Engine {
             match r {
                 Ok(note) => j.say("done", Some(1.0), json!({"note": note})),
                 Err(e) => {
-                    tracing::warn!("subtitles for {}: {e:#}", j.media.name);
+                    tracing::warn!("subtitle generation failed");
                     j.say("failed", None, json!({"error": e.to_string()}))
                 }
             }

@@ -1469,7 +1469,6 @@
  "{name} pointed somewhere else, so nothing was downloaded.": "{name}에서 다른 곳을 가리켜서 아무것도 다운로드하지 않았어요.",
  "SubDL can't be reached. Try again later.": "SubDL에 연결할 수 없어요. 나중에 다시 시도하세요.",
  "Paused for low-resource mode.": "저자원 모드 때문에 일시 정지됐어요.",
- "Invalid request: {e}": "잘못된 요청: {e}",
  "You aren't connected to a host yet.": "아직 호스트에 연결되지 않았어요.",
  "Unknown host.": "알 수 없는 호스트예요.",
  "Sign in to {1} again.": "{1}에 다시 로그인하세요.",
