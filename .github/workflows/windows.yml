@@ -26,7 +26,7 @@ jobs:
       - run: cargo build --locked --release -p afterlight-server
         env: { CARGO_PROFILE_RELEASE_STRIP: "true" }
       - run: mkdir server && cp target/release/afterlight-server server/afterlight-server-linux-x64
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: server-linux, path: server, retention-days: 7 }
   build:
     needs: linux
@@ -60,7 +60,7 @@ jobs:
         with: { name: server-linux, path: release }
       - name: Collect files
         run: bash scripts/package.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: release, path: release, retention-days: 7 }
       - name: The same MSI with a higher number, to test upgrading (never released)
         working-directory: apps/desktop
@@ -68,13 +68,13 @@ jobs:
           rm ../../target/release/bundle/msi/*.msi
           npx tauri bundle --bundles msi --config '{"bundle":{"windows":{"wix":{"version":"99.0.0"}}}}'
           mkdir -p ../../later; cp ../../target/release/bundle/msi/*.msi ../../later/later.msi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: later-msi, path: later, retention-days: 7 }
       - name: A second person for the tests (never released)
         run: cargo build --locked --release -p afterlight-devbridge
       - name: The room server as its owner uses it
         run: node tests/room_server.mjs release/afterlight-server-windows-x64.exe target/release/afterlight-devbridge.exe
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: friend, path: target/release/afterlight-devbridge.exe, retention-days: 7 }
   limits:
     # What only Windows can show: the limits on programs that open films, the marks on downloads, the networks.
@@ -105,7 +105,7 @@ jobs:
           for i in 1 2 3; do timeout 200 sudo apt-get -o Acquire::http::Timeout=20 update && timeout 400 sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=5 install -y --no-install-recommends ffmpeg espeak-ng && break; done
           espeak-ng -v en-us -s 150 -w speech.wav "The lamps were lit early that evening. She waited by the harbor wall, and nobody came. Did you hear that? I told him we would leave at dawn. He never listens to anyone. You said the same thing last winter, and the winter before. Close the door, please. There is a letter for you on the table. It arrived this morning. I have not opened it."
           python3 tests/make_speech_film.py speech.wav speech 5
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: speech, path: speech, retention-days: 7 }
   check:
     if: always() && (needs.build.result == 'success' || inputs.from_run)
@@ -129,7 +129,7 @@ jobs:
           reg add 'HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments' //v afterlight-cinema.exe //t REG_SZ //d '--remote-debugging-port=9333 --autoplay-policy=no-user-gesture-required' //f
           powershell -NoProfile -Command "Start-Process -Wait -FilePath (Get-ChildItem release/*-setup.exe).FullName -ArgumentList '/S'"
           node tests/windows_app.mjs "$(cygpath -m "$LOCALAPPDATA")/Afterlight Cinema/afterlight-cinema.exe" shots
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: windows-check, path: shots, retention-days: 7, if-no-files-found: ignore }
   lifecycle:
@@ -167,7 +167,7 @@ jobs:
           # Lets the test see inside the window. This policy exists on this build machine only, never in the app.
           reg add 'HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments' //v afterlight-cinema.exe //t REG_SZ //d '--remote-debugging-port=9333 --autoplay-policy=no-user-gesture-required' //f
           OLD=$(find old -name "*-setup.exe" 2>/dev/null | head -1); node tests/windows_release.mjs release "${OLD:--}" friend/afterlight-devbridge.exe speech shots
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: windows-lifecycle, path: shots, retention-days: 7, if-no-files-found: ignore }
   msi:
@@ -192,7 +192,7 @@ jobs:
         run: |
           reg add 'HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments' //v afterlight-cinema.exe //t REG_SZ //d '--remote-debugging-port=9333 --autoplay-policy=no-user-gesture-required' //f
           node tests/windows_msi.mjs release later/later.msi shots
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: windows-msi, path: shots, retention-days: 7, if-no-files-found: ignore }
   security:
